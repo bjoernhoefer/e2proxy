@@ -22,13 +22,18 @@ from http.client import HTTPException
 from e2proxy import extensions, iptv
 from e2proxy.logs import log
 
-MAX_RESPONSE = 16 * 1024 * 1024
+# Total hard cap for the three staged JSON lists, independent of the provider setting.
+MAX_RESPONSE = 256 * 1024 * 1024
+MAX_IMPORT_DB_BYTES = 512 * 1024 * 1024
+MAX_ITEM_CHARS = 1024 * 1024
+STAGED_CATALOG_TTL = 3600
 MAX_EPG = 64 * 1024 * 1024
 KINDS = {"live": ("get_live_streams", "stream_id"),
          "movies": ("get_vod_streams", "stream_id"),
          "series": ("get_series", "series_id")}
 _job_lock = threading.Lock()
 _jobs = {}
+_staged_catalogues = {}
 
 
 class CatalogueError(ValueError):
@@ -142,39 +147,281 @@ def get_live_item(provider_id, item_id):
     return {"id": row[0], "name": row[1], "extension": row[2]} if row else None
 
 
-def _fetch(provider, kind):
-    action, id_key = KINDS[kind]
+def _catalog_request(provider, kind):
+    action = KINDS[kind][0]
     query = urllib.parse.urlencode({"username": provider["username"],
                                     "password": provider["password"], "action": action})
-    request = urllib.request.Request(provider["url"] + "/player_api.php?" + query,
-                                     headers={"User-Agent": "e2proxy"})
+    return urllib.request.Request(provider["url"] + "/player_api.php?" + query,
+                                  headers={"User-Agent": "e2proxy"})
+
+
+def _cleanup_staged_catalogue(staged):
+    if not staged:
+        return
+    timer = staged.get("expiry_timer")
+    if timer:
+        timer.cancel()
+    for path in staged.get("files", {}).values():
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            log.warning("Could not remove temporary IPTV catalogue file")
+    directory = staged.get("directory")
+    if directory:
+        try:
+            os.rmdir(directory)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            log.warning("Could not remove temporary IPTV catalogue directory")
+
+
+def _expire_staged_catalogues():
+    now = time.monotonic()
+    expired = [provider_id for provider_id, staged in _staged_catalogues.items()
+               if now - staged["created"] > STAGED_CATALOG_TTL]
+    for provider_id in expired:
+        _cleanup_staged_catalogue(_staged_catalogues.pop(provider_id))
+
+
+def _expire_staged_catalogue(provider_id, staged):
+    with _job_lock:
+        if _staged_catalogues.get(provider_id) is staged:
+            _staged_catalogues.pop(provider_id, None)
+            _cleanup_staged_catalogue(staged)
+
+
+def _cleanup_orphaned_stage_directories():
+    cutoff = time.time() - STAGED_CATALOG_TTL
+    try:
+        entries = os.scandir(iptv.DATA_DIR)
+    except FileNotFoundError:
+        return
+    with entries:
+        for entry in entries:
+            if not entry.name.startswith(".iptv-catalog-stage-") or not entry.is_dir(follow_symlinks=False):
+                continue
+            try:
+                if entry.stat(follow_symlinks=False).st_mtime >= cutoff:
+                    continue
+                with os.scandir(entry.path) as files:
+                    for child in files:
+                        if child.name in {kind + ".json" for kind in KINDS} and child.is_file(follow_symlinks=False):
+                            os.unlink(child.path)
+                os.rmdir(entry.path)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                log.warning("Could not remove expired temporary IPTV catalogue data")
+
+
+def _cleanup_orphaned_import_databases():
+    cutoff = time.time() - STAGED_CATALOG_TTL
+    try:
+        entries = os.scandir(iptv.DATA_DIR)
+    except FileNotFoundError:
+        return
+    with entries:
+        for entry in entries:
+            if not entry.name.startswith(".iptv-import-") or not entry.is_file(follow_symlinks=False):
+                continue
+            try:
+                if entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                    os.unlink(entry.path)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                log.warning("Could not remove expired temporary IPTV import database")
+
+
+def _download_catalogue(provider, kind, path, byte_limit, progress):
+    request = _catalog_request(provider, kind)
     with urllib.request.build_opener(iptv.NoRedirect).open(request, timeout=15) as response:
-        data = response.read(MAX_RESPONSE + 1)
-    if len(data) > MAX_RESPONSE:
-        raise CatalogueError("catalog_too_large", limit_bytes=MAX_RESPONSE)
-    entries = json.loads(data)
-    if not isinstance(entries, list):
+        raw_length = response.headers.get("Content-Length")
+        try:
+            declared_length = int(raw_length) if raw_length is not None else None
+        except ValueError:
+            declared_length = None
+        if declared_length is not None and declared_length > byte_limit:
+            raise CatalogueError("catalog_too_large", limit_bytes=byte_limit,
+                                 declared_bytes=declared_length)
+        total = 0
+        with open(path, "wb") as target:
+            while True:
+                chunk = response.read(min(65536, byte_limit - total + 1))
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > byte_limit:
+                    raise CatalogueError("catalog_too_large", limit_bytes=byte_limit,
+                                         at_least_bytes=total)
+                target.write(chunk)
+                progress(total)
+    return total
+
+
+def _iter_json_array(source):
+    """Decode a top-level JSON array one bounded item at a time."""
+    decoder = json.JSONDecoder()
+    buffer = ""
+    position = 0
+    eof = False
+
+    def compact():
+        nonlocal buffer, position
+        if position:
+            buffer = buffer[position:]
+            position = 0
+
+    def fill():
+        nonlocal buffer, eof
+        chunk = source.read(65536)
+        if chunk:
+            buffer += chunk
+            return True
+        eof = True
+        return False
+
+    def skip_whitespace():
+        nonlocal position
+        while True:
+            while position < len(buffer) and buffer[position].isspace():
+                position += 1
+            if position < len(buffer) or eof:
+                return
+            compact()
+            fill()
+
+    def next_char():
+        nonlocal position
+        skip_whitespace()
+        if position >= len(buffer):
+            raise CatalogueError("invalid_json")
+        char = buffer[position]
+        position += 1
+        return char
+
+    def ensure_end():
+        while True:
+            skip_whitespace()
+            if position < len(buffer):
+                raise CatalogueError("invalid_json")
+            if eof:
+                return
+            compact()
+            fill()
+
+    skip_whitespace()
+    if position >= len(buffer) and not eof:
+        fill()
+        skip_whitespace()
+    if next_char() != "[":
         raise CatalogueError("invalid_catalog")
-    result = []
-    seen = set()
-    for item_index, entry in enumerate(entries, start=1):
-        if not isinstance(entry, dict):
-            raise CatalogueError("invalid_item", item_index=item_index)
-        ident = _field(entry.get(id_key), 100, id_key, item_index)
-        name = _field(entry.get("name"), 500, "name", item_index)
-        if not ident or not re.fullmatch(r"[A-Za-z0-9._-]+", ident):
-            raise CatalogueError("invalid_identifier", item_index=item_index)
-        if not name:
-            raise CatalogueError("missing_name", item_index=item_index)
-        if ident in seen:
-            raise CatalogueError("duplicate_identifier", item_index=item_index)
-        seen.add(ident)
-        category = _field(entry.get("category_id"), 100, "category_id", item_index)
-        epg_id = _field(entry.get("epg_channel_id"), 250, "epg_channel_id", item_index)
-        extension = _field(entry.get("container_extension"), 20, "container_extension", item_index)
-        result.append((provider["id"], kind, ident, name, category, epg_id,
-                       extension, _normalize(name)))
-    return result
+
+    item_index = 0
+    separator = next_char()
+    if separator == "]":
+        ensure_end()
+        return
+    position -= 1
+    while True:
+        skip_whitespace()
+        compact()
+        while True:
+            try:
+                item_start = position
+                entry, end = decoder.raw_decode(buffer, position)
+                position = end
+                if end - item_start > MAX_ITEM_CHARS:
+                    raise CatalogueError("catalog_item_too_large", item_index=item_index + 1)
+                break
+            except json.JSONDecodeError as exc:
+                if eof:
+                    raise exc
+                if len(buffer) - position > MAX_ITEM_CHARS:
+                    raise CatalogueError("catalog_item_too_large", item_index=item_index + 1)
+                compact()
+                fill()
+            except RecursionError as exc:
+                raise CatalogueError("invalid_json") from exc
+        item_index += 1
+        yield item_index, entry
+        separator = next_char()
+        if separator == "]":
+            ensure_end()
+            return
+        if separator != ",":
+            raise CatalogueError("invalid_json")
+
+
+def _catalogue_rows(provider, kind, path):
+    id_key = KINDS[kind][1]
+    try:
+        with open(path, encoding="utf-8") as source:
+            for item_index, entry in _iter_json_array(source):
+                if not isinstance(entry, dict):
+                    raise CatalogueError("invalid_item", item_index=item_index)
+                ident = _field(entry.get(id_key), 100, id_key, item_index)
+                name = _field(entry.get("name"), 500, "name", item_index)
+                if not ident or not re.fullmatch(r"[A-Za-z0-9._-]+", ident):
+                    raise CatalogueError("invalid_identifier", item_index=item_index)
+                if not name:
+                    raise CatalogueError("missing_name", item_index=item_index)
+                category = _field(entry.get("category_id"), 100, "category_id", item_index)
+                epg_id = _field(entry.get("epg_channel_id"), 250, "epg_channel_id", item_index)
+                extension = _field(entry.get("container_extension"), 20, "container_extension", item_index)
+                yield (provider["id"], kind, ident, name, category, epg_id,
+                       extension, _normalize(name))
+    except UnicodeError as exc:
+        raise CatalogueError("invalid_encoding") from exc
+
+
+def _import_catalogue_kind(provider, kind, path):
+    """Validate a staged list off to the side, then replace its cache atomically."""
+    _cleanup_orphaned_import_databases()
+    fd, staging_path = tempfile.mkstemp(prefix=".iptv-import-", dir=iptv.DATA_DIR)
+    os.close(fd)
+    count = 0
+    try:
+        with closing(sqlite3.connect(staging_path)) as staging, staging:
+            staging.execute("""CREATE TABLE items (
+                provider TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT NOT NULL,
+                name TEXT NOT NULL, category TEXT NOT NULL, epg_id TEXT NOT NULL,
+                extension TEXT NOT NULL, search TEXT NOT NULL,
+                PRIMARY KEY(provider, kind, item_id))""")
+            for row in _catalogue_rows(provider, kind, path):
+                try:
+                    staging.execute("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?)", row)
+                except sqlite3.IntegrityError as exc:
+                    raise CatalogueError("duplicate_identifier", item_index=count + 1) from exc
+                count += 1
+                if count % 500 == 0:
+                    staging.commit()
+                    if os.path.getsize(staging_path) > MAX_IMPORT_DB_BYTES:
+                        raise CatalogueError("catalog_storage_too_large",
+                                             limit_bytes=MAX_IMPORT_DB_BYTES)
+            staging.commit()
+            if os.path.getsize(staging_path) > MAX_IMPORT_DB_BYTES:
+                raise CatalogueError("catalog_storage_too_large",
+                                     limit_bytes=MAX_IMPORT_DB_BYTES)
+        with closing(_db()) as db, db:
+            if not count and db.execute(
+                    "SELECT 1 FROM items WHERE provider = ? AND kind = ? LIMIT 1",
+                    (provider["id"], kind)).fetchone():
+                raise CatalogueError("empty_catalog_preserved")
+            db.execute("DELETE FROM items WHERE provider = ? AND kind = ?",
+                       (provider["id"], kind))
+            with closing(sqlite3.connect(staging_path)) as staging:
+                db.executemany("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                               staging.execute("SELECT * FROM items"))
+        return count
+    finally:
+        try:
+            os.unlink(staging_path)
+        except FileNotFoundError:
+            pass
 
 
 def epg_path(provider_id):
@@ -238,7 +485,67 @@ def _fetch_epg(provider):
             os.unlink(temp)
 
 
-def _run(provider):
+def _inspect(provider):
+    provider_id = provider["id"]
+    staged = {"directory": None, "files": {}, "sizes": {},
+              "created": time.monotonic(),
+              "account": tuple(provider.get(k) for k in ("url", "username", "password"))}
+    total_bytes = 0
+    stage = "live"
+    started = time.monotonic()
+    try:
+        os.makedirs(iptv.DATA_DIR, exist_ok=True)
+        _cleanup_orphaned_stage_directories()
+        directory = tempfile.mkdtemp(prefix=".iptv-catalog-stage-", dir=iptv.DATA_DIR)
+        staged["directory"] = directory
+        log.info("IPTV catalogue size check started provider=%s", provider_id)
+        for kind in KINDS:
+            stage = kind
+            with _job_lock:
+                _jobs[provider_id].update(stage=stage, bytes_read=0)
+            path = os.path.join(directory, kind + ".json")
+            staged["files"][kind] = path
+
+            def progress(count):
+                with _job_lock:
+                    _jobs[provider_id]["bytes_read"] = count
+
+            size = _download_catalogue(provider, kind, path, MAX_RESPONSE - total_bytes, progress)
+            total_bytes += size
+            staged["files"][kind] = path
+            staged["sizes"][kind] = size
+            log.info("IPTV catalogue size provider=%s kind=%s bytes=%d",
+                     provider_id, kind, size)
+        if not _same_account(provider):
+            raise CatalogueError("account_changed")
+        expiry = threading.Timer(STAGED_CATALOG_TTL, _expire_staged_catalogue,
+                                 args=(provider_id, staged))
+        expiry.daemon = True
+        staged["expiry_timer"] = expiry
+        with _job_lock:
+            _expire_staged_catalogues()
+            for old_id, old_stage in list(_staged_catalogues.items()):
+                _cleanup_staged_catalogue(old_stage)
+                del _staged_catalogues[old_id]
+            _staged_catalogues[provider_id] = staged
+            _jobs[provider_id].update(running=False, ok=True, stage=None, sizes=dict(staged["sizes"]),
+                                      total_bytes=total_bytes, bytes_read=0)
+        expiry.start()
+        log.info("IPTV catalogue size check complete provider=%s total_bytes=%d duration_s=%.1f",
+                 provider_id, total_bytes, time.monotonic() - started)
+    except (OSError, ValueError, UnicodeError, sqlite3.Error, HTTPException, ET.ParseError,
+            EOFError, zlib.error) as exc:
+        _cleanup_staged_catalogue(staged)
+        reason, details = _failure(exc)
+        log.warning("IPTV catalogue size check failed provider=%s stage=%s reason=%s details=%s",
+                    provider_id, stage, reason, json.dumps(details, sort_keys=True))
+        with _job_lock:
+            _jobs[provider_id].update(running=False, ok=False, stage=stage, reason=reason,
+                                      details=details, sizes=dict(staged["sizes"]),
+                                      total_bytes=total_bytes, bytes_read=0)
+
+
+def _run(provider, staged):
     provider_id = provider["id"]
     stage = "live"
     started = time.monotonic()
@@ -250,16 +557,9 @@ def _run(provider):
                 _jobs[provider_id]["stage"] = stage
             stage_started = time.monotonic()
             log.info("IPTV catalogue import provider=%s stage=%s started", provider_id, stage)
-            rows = _fetch(provider, kind)
             if not _same_account(provider):
                 raise CatalogueError("account_changed")
-            with closing(_db()) as db, db:
-                if not rows and db.execute(
-                        "SELECT 1 FROM items WHERE provider = ? AND kind = ? LIMIT 1",
-                        (provider_id, kind)).fetchone():
-                    raise CatalogueError("empty_catalog_preserved")
-                db.execute("DELETE FROM items WHERE provider = ? AND kind = ?", (provider_id, kind))
-                db.executemany("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+            count = _import_catalogue_kind(provider, kind, staged["files"][kind])
             if kind == "live":
                 from e2proxy import channels
                 with channels.channel_cache_lock:
@@ -267,7 +567,7 @@ def _run(provider):
             with _job_lock:
                 _jobs[provider_id]["completed"].append(kind)
             log.info("IPTV catalogue import provider=%s stage=%s items=%d duration_s=%.1f",
-                     provider_id, stage, len(rows), time.monotonic() - stage_started)
+                     provider_id, stage, count, time.monotonic() - stage_started)
         stage = "epg"
         with _job_lock:
             _jobs[provider_id]["stage"] = stage
@@ -288,7 +588,35 @@ def _run(provider):
                     time.monotonic() - started)
         with _job_lock:
             _jobs[provider_id].update(running=False, ok=False, error="Catalogue import failed",
-                                      stage=stage, reason=reason, details=details)
+                                      stage=stage, reason=reason, details=details,
+                                      sizes=dict(staged["sizes"]), total_bytes=sum(staged["sizes"].values()))
+    finally:
+        with _job_lock:
+            if _staged_catalogues.get(provider_id) is staged:
+                _staged_catalogues.pop(provider_id, None)
+        _cleanup_staged_catalogue(staged)
+
+
+@extensions.route("POST", "/api/iptv/catalog/inspect")
+def inspect(req):
+    provider_id = req.data.get("id")
+    if not isinstance(provider_id, str) or not provider_id:
+        return {"ok": False, "error": "Provider id is required"}, 400
+    provider = iptv.get_provider(provider_id)
+    if not provider:
+        return {"ok": False, "error": "Provider not found"}, 404
+    with _job_lock:
+        if any(job["running"] for job in _jobs.values()):
+            return {"ok": False, "error": "A catalogue operation is already running"}, 409
+        _expire_staged_catalogues()
+        for old_stage in _staged_catalogues.values():
+            _cleanup_staged_catalogue(old_stage)
+        _staged_catalogues.clear()
+        _jobs[provider_id] = {"running": True, "ok": None, "mode": "inspect",
+                              "completed": [], "sizes": {}, "total_bytes": 0}
+    threading.Thread(target=_inspect, args=(provider,), daemon=True,
+                     name="iptv-catalog-size").start()
+    return {"ok": True, "max_catalog_bytes": MAX_RESPONSE}
 
 
 @extensions.route("POST", "/api/iptv/catalog/refresh")
@@ -300,25 +628,50 @@ def refresh(req):
     if not provider:
         return {"ok": False, "error": "Provider not found"}, 404
     with _job_lock:
+        _expire_staged_catalogues()
         if any(job["running"] for job in _jobs.values()):
-            return {"ok": False, "error": "A catalogue import is already running"}, 409
-        _jobs[provider_id] = {"running": True, "ok": None, "completed": [], "stage": None}
-    threading.Thread(target=_run, args=(provider,), daemon=True, name="iptv-catalog").start()
+            return {"ok": False, "error": "A catalogue operation is already running"}, 409
+        staged = _staged_catalogues.get(provider_id)
+        if not staged:
+            return {"ok": False, "error": "Check catalogue sizes before importing",
+                    "reason": "catalogue_not_inspected"}, 409
+        account = tuple(provider.get(k) for k in ("url", "username", "password"))
+        if account != staged["account"]:
+            _staged_catalogues.pop(provider_id, None)
+            _cleanup_staged_catalogue(staged)
+            return {"ok": False, "error": "Provider account changed; check catalogue sizes again",
+                    "reason": "account_changed"}, 409
+        limit_bytes = iptv.catalog_limit_mb(provider) * 1024 * 1024
+        total_bytes = sum(staged["sizes"].values())
+        if total_bytes > limit_bytes:
+            return {"ok": False, "error": "Catalogue exceeds this provider's configured size limit",
+                    "reason": "catalog_too_large", "limit_bytes": limit_bytes,
+                    "sizes": dict(staged["sizes"]), "total_bytes": total_bytes}, 413
+        _jobs[provider_id] = {"running": True, "ok": None, "mode": "import",
+                              "completed": [], "stage": None, "sizes": dict(staged["sizes"]),
+                              "total_bytes": total_bytes}
+    threading.Thread(target=_run, args=(provider, staged), daemon=True,
+                     name="iptv-catalog").start()
     return {"ok": True}
 
 
 @extensions.route("GET", "/api/iptv/catalog/status")
 def status(req):
     provider_id = req.arg("id")
-    if not iptv.get_provider(provider_id):
+    provider = iptv.get_provider(provider_id)
+    if not provider:
         return {"ok": False, "error": "Provider not found"}, 404
     with _job_lock:
+        _expire_staged_catalogues()
         job = dict(_jobs.get(provider_id, {"running": False, "ok": None, "completed": []}))
         job["completed"] = list(job["completed"])
     return {"ok": True, "running": job["running"], "result": job["ok"],
             "completed": job["completed"], "error": job.get("error"),
             "stage": job.get("stage"), "reason": job.get("reason"),
-            "details": job.get("details", {})}
+            "details": job.get("details", {}), "mode": job.get("mode"),
+            "sizes": job.get("sizes", {}), "total_bytes": job.get("total_bytes", 0),
+            "bytes_read": job.get("bytes_read", 0), "max_catalog_bytes": MAX_RESPONSE,
+            "provider_limit_bytes": iptv.catalog_limit_mb(provider) * 1024 * 1024}
 
 
 @extensions.route("GET", "/api/iptv/catalog")

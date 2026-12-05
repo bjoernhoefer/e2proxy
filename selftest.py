@@ -82,13 +82,18 @@ def check_iptv_catalog():
     from e2proxy import iptv, iptv_catalog
     from e2proxy.extensions import Request
 
-    def fake_fetch(provider, kind):
-        return [(provider["id"], kind, "1", "Österreich", "", "", "", "osterreich")]
+    def fake_download(provider, kind, path, byte_limit, progress):
+        id_key = iptv_catalog.KINDS[kind][1]
+        payload = json.dumps([{id_key: "1", "name": "Österreich"}]).encode()
+        with open(path, "wb") as target:
+            target.write(payload)
+        progress(len(payload))
+        return len(payload)
 
     with tempfile.TemporaryDirectory() as d, \
          patch.object(iptv, "DATA_DIR", d), \
          patch.object(iptv, "SETTINGS_FILE", os.path.join(d, "iptv.json")), \
-         patch.object(iptv_catalog, "_fetch", side_effect=fake_fetch), \
+         patch.object(iptv_catalog, "_download_catalogue", side_effect=fake_download), \
          patch.object(iptv_catalog, "_fetch_epg", return_value=(0, 0)), \
          patch.object(iptv_catalog.log, "info"), \
          patch.object(iptv_catalog.log, "warning"):
@@ -96,16 +101,27 @@ def check_iptv_catalog():
                                       "username": "test", "password": "test"}, "127.0.0.1")
         provider_id = iptv.save_provider(req)["provider"]["id"]
         req.data = {"id": provider_id}
-        assert iptv_catalog.refresh(req)["ok"]
+        assert iptv_catalog.inspect(req)["ok"]
         req.query = {"id": provider_id}
+        deadline = time.monotonic() + 10
+        while iptv_catalog.status(req)["running"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert iptv_catalog.status(req)["result"] is True
+        req.data = {"id": provider_id}
+        assert iptv_catalog.refresh(req)["ok"]
         deadline = time.monotonic() + 10
         while iptv_catalog.status(req)["running"] and time.monotonic() < deadline:
             time.sleep(0.05)
         assert iptv_catalog.status(req)["result"] is True
         req.query.update(kind="live", q="osterreich")
         assert iptv_catalog.search(req)["items"][0]["name"] == "Österreich"
-        with patch.object(iptv_catalog, "_fetch",
+        assert iptv_catalog.inspect(req)["ok"]
+        deadline = time.monotonic() + 10
+        while iptv_catalog.status(req)["running"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        with patch.object(iptv_catalog, "_import_catalogue_kind",
                           side_effect=iptv_catalog.CatalogueError("duplicate_identifier", item_index=2)):
+            req.data = {"id": provider_id}
             assert iptv_catalog.refresh(req)["ok"]
             deadline = time.monotonic() + 10
             while iptv_catalog.status(req)["running"] and time.monotonic() < deadline:

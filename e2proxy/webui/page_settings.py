@@ -277,6 +277,7 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
       <div class="card-title" data-i18n="iptv.catalog">Provider catalogue</div>
       <p class="card-desc" data-i18n="iptv.catalog_hint">Import and search channels, movies and series. Live channels can be passed through; provider XMLTV is merged on the next EPG run. Plex VOD is not available yet.</p>
       <div class="flex">
+        <button class="btn" onclick="inspectIptvCatalog()" data-i18n="iptv.inspect">Check catalogue size</button>
         <button class="btn" onclick="refreshIptvCatalog()" data-i18n="iptv.import">Import catalogue</button>
         <select id="iptv-kind" class="input" style="width:auto" onchange="searchIptvCatalog(true)">
           <option value="live" data-i18n="iptv.channels">Channels</option>
@@ -302,6 +303,9 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
         <div class="card-desc" id="iptv-password-hint"></div></div>
       <div class="field"><label class="label" for="iptv-expires" data-i18n="iptv.expires">Expiry date (optional)</label>
         <input class="input" id="iptv-expires" type="date"></div>
+      <div class="field"><label class="label" for="iptv-catalog-limit" data-i18n="iptv.catalog_limit">Maximum catalogue size (MB)</label>
+        <input class="input" id="iptv-catalog-limit" type="number" min="1" max="256" step="1" value="48">
+        <p class="card-desc" data-i18n="iptv.catalog_limit_hint">Total channels, movies and series. Hard safety ceiling: 256 MB. Lists are parsed incrementally; e2proxy has a 512 MB memory budget.</p></div>
       <div class="field"><label><input id="iptv-stream" type="checkbox"> <span data-i18n="iptv.stream">Preferred for streaming</span></label></div>
       <div class="field"><label><input id="iptv-record" type="checkbox"> <span data-i18n="iptv.record">Preferred for recording</span></label></div>
       <p class="card-desc" data-i18n="iptv.role_hint">Streaming and recording each prefer their selected provider when a favorite has alternate sources.</p>
@@ -1476,13 +1480,18 @@ let iptvSelected = null;
 let iptvSearchTimer = null;
 let iptvSearchSerial = 0;
 let iptvOffset = 0;
+let iptvLastCatalogStatus = null;
 function selectIptv(p) {{
-  if (iptvSelected !== p.id) document.getElementById('iptv-catalog-status').textContent = '';
+  if (iptvSelected !== p.id) {{
+    document.getElementById('iptv-catalog-status').textContent = '';
+    iptvLastCatalogStatus = null;
+  }}
   iptvSelected = p.id;
   document.getElementById('iptv-name').value = p.name;
   document.getElementById('iptv-url').value = p.url;
   document.getElementById('iptv-user').value = p.username;
   document.getElementById('iptv-expires').value = p.expires;
+  document.getElementById('iptv-catalog-limit').value = p.catalog_limit_mb || 48;
   document.getElementById('iptv-stream').checked = p.stream;
   document.getElementById('iptv-record').checked = p.record;
   document.getElementById('iptv-password').value = '';
@@ -1491,7 +1500,8 @@ function selectIptv(p) {{
   searchIptvCatalog(true);
 }}
 function newIptv() {{
-  selectIptv({{id:null, name:'', url:'', username:'', expires:'', stream:false, record:false}});
+  selectIptv({{id:null, name:'', url:'', username:'', expires:'', catalog_limit_mb:48,
+    stream:false, record:false}});
 }}
 
 async function saveIptv() {{
@@ -1500,12 +1510,20 @@ async function saveIptv() {{
     username: document.getElementById('iptv-user').value,
     password: document.getElementById('iptv-password').value,
     expires: document.getElementById('iptv-expires').value,
+    catalog_limit_mb: Number(document.getElementById('iptv-catalog-limit').value),
     stream: document.getElementById('iptv-stream').checked,
     record: document.getElementById('iptv-record').checked}};
   try {{
     const d = await apiPost('/api/iptv/providers', data);
     if (!d.ok) {{ showToast(d.error || t('toast.error'), 'error'); return; }}
     iptvSelected = d.provider.id;
+    if (iptvLastCatalogStatus) {{
+      const overLimit = iptvLastCatalogStatus.total_bytes >
+        d.provider.catalog_limit_mb * 1024 * 1024;
+      document.getElementById('iptv-catalog-status').textContent =
+        t('iptv.size_checked') + ' ' + iptvCatalogSizeText(iptvLastCatalogStatus) +
+        (overLimit ? ' ' + t('iptv.size_exceeds_limit') : '');
+    }}
     showToast(t('toast.saved'), 'success');
     await loadIptv();
   }} catch (e) {{ showToast(t('toast.error'), 'error'); }}
@@ -1561,40 +1579,87 @@ async function searchIptvCatalog(reset) {{
   }} catch (e) {{ if (serial === iptvSearchSerial) showToast(t('iptv.catalog_error'), 'error'); }}
 }}
 
+function iptvCatalogSizeText(state) {{
+  const names = {{live:t('iptv.channels'), movies:t('iptv.movies'), series:t('iptv.series')}};
+  const sizes = Object.entries(state.sizes || {{}})
+    .map(([kind, size]) => (names[kind] || kind) + ': ' + _fmtBytes(size));
+  if (state.total_bytes != null) sizes.push(t('iptv.size_total') + ': ' + _fmtBytes(state.total_bytes));
+  return sizes.join(' · ');
+}}
+
+async function pollIptvCatalog(id, mode) {{
+  try {{
+    const r = await fetch('/api/iptv/catalog/status?id=' + encodeURIComponent(id));
+    const state = await r.json();
+    if (!r.ok || !state.ok) throw new Error();
+    const names = {{live:t('iptv.channels'), movies:t('iptv.movies'), series:t('iptv.series'), epg:'EPG'}};
+    if (state.running) {{
+      if (id === iptvSelected) {{
+        const progress = mode === 'inspect' ? ' ' + _fmtBytes(state.bytes_read || 0) : '';
+        document.getElementById('iptv-catalog-status').textContent =
+          (mode === 'inspect' ? t('iptv.inspecting') : t('iptv.importing')) +
+          (state.stage ? ' ' + (names[state.stage] || state.stage) : '') + progress;
+      }}
+      setTimeout(() => pollIptvCatalog(id, mode), 1000);
+      return;
+    }}
+    if (id !== iptvSelected) return;
+    const sizes = iptvCatalogSizeText(state);
+    if (state.result === false) {{
+      const reason = state.reason ? t('iptv.error.' + state.reason) : '';
+      const details = Object.entries(state.details || {{}}).map(([k, v]) => k + '=' + v).join(', ');
+      const completed = state.completed.map(kind => names[kind] || kind).join(', ');
+      document.getElementById('iptv-catalog-status').textContent =
+        t('iptv.catalog_error') +
+        (state.stage ? ' ' + t('iptv.failed_stage') + ': ' + (names[state.stage] || state.stage) + '.' : '') +
+        (reason ? ' ' + t('iptv.error_reason') + ': ' + reason + (details ? ' (' + details + ')' : '') + '.' : '') +
+        (sizes ? ' ' + sizes : '') +
+        (completed ? ' ' + t('iptv.import_completed') + ': ' + completed : '');
+      showToast(t('iptv.catalog_error'), 'error');
+    }} else if (mode === 'inspect') {{
+      iptvLastCatalogStatus = state;
+      const overLimit = state.total_bytes > state.provider_limit_bytes;
+      document.getElementById('iptv-catalog-status').textContent =
+        t('iptv.size_checked') + ' ' + sizes +
+        (overLimit ? ' ' + t('iptv.size_exceeds_limit') : '');
+    }} else {{
+      iptvLastCatalogStatus = null;
+      document.getElementById('iptv-catalog-status').textContent =
+        t('iptv.import_done') + (sizes ? ' ' + sizes : '');
+      await searchIptvCatalog(true);
+    }}
+  }} catch (e) {{
+    if (id === iptvSelected) showToast(t('iptv.catalog_error'), 'error');
+  }}
+}}
+
+async function inspectIptvCatalog() {{
+  if (!iptvSelected) {{ showToast(t('iptv.save_first'), 'error'); return; }}
+  const id = iptvSelected;
+  try {{
+    const d = await apiPost('/api/iptv/catalog/inspect', {{id:id}});
+    if (!d.ok) {{ showToast(d.error || t('toast.error'), 'error'); return; }}
+    document.getElementById('iptv-catalog-status').textContent = t('iptv.inspecting');
+    setTimeout(() => pollIptvCatalog(id, 'inspect'), 500);
+  }} catch (e) {{ showToast(t('iptv.catalog_error'), 'error'); }}
+}}
+
 async function refreshIptvCatalog() {{
   if (!iptvSelected) {{ showToast(t('iptv.save_first'), 'error'); return; }}
   const id = iptvSelected;
   try {{
     const d = await apiPost('/api/iptv/catalog/refresh', {{id:id}});
-    if (!d.ok) {{ showToast(d.error || t('toast.error'), 'error'); return; }}
+    if (!d.ok) {{
+      const message = d.reason === 'catalogue_not_inspected' ? t('iptv.inspect_first')
+        : d.reason === 'catalog_too_large' ? t('iptv.size_exceeds_limit')
+        : d.error || t('toast.error');
+      document.getElementById('iptv-catalog-status').textContent =
+        message + (d.sizes ? ' ' + iptvCatalogSizeText(d) : '');
+      showToast(message, 'error');
+      return;
+    }}
     document.getElementById('iptv-catalog-status').textContent = t('iptv.importing');
-    const poll = async () => {{
-      try {{
-        const r = await fetch('/api/iptv/catalog/status?id=' + encodeURIComponent(id));
-        const state = await r.json();
-        if (!r.ok || !state.ok) throw new Error();
-        const names = {{live:t('iptv.channels'), movies:t('iptv.movies'), series:t('iptv.series'), epg:'EPG'}};
-        if (state.running) {{
-          if (id === iptvSelected)
-            document.getElementById('iptv-catalog-status').textContent =
-              t('iptv.importing') + (state.stage ? ' ' + (names[state.stage] || state.stage) : '');
-          setTimeout(poll, 1000); return;
-        }}
-        if (id === iptvSelected) {{
-          const completed = state.completed.map(kind => names[kind] || kind).join(', ');
-          const reason = state.reason ? t('iptv.error.' + state.reason) : '';
-          const details = Object.entries(state.details || {{}}).map(([k, v]) => k + '=' + v).join(', ');
-          document.getElementById('iptv-catalog-status').textContent = state.result === false
-            ? t('iptv.catalog_error') + (state.stage ? ' ' + t('iptv.failed_stage') + ': ' + (names[state.stage] || state.stage) + '.' : '')
-              + (reason ? ' ' + t('iptv.error_reason') + ': ' + reason + (details ? ' (' + details + ')' : '') + '.' : '')
-              + (completed ? ' ' + t('iptv.import_completed') + ': ' + completed : '')
-            : t('iptv.import_done');
-          await searchIptvCatalog(true);
-        }}
-        if (state.result === false) showToast(t('iptv.catalog_error'), 'error');
-      }} catch (e) {{ showToast(t('iptv.catalog_error'), 'error'); }}
-    }};
-    setTimeout(poll, 1000);
+    setTimeout(() => pollIptvCatalog(id, 'import'), 500);
   }} catch (e) {{ showToast(t('iptv.catalog_error'), 'error'); }}
 }}
 

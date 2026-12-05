@@ -14,6 +14,8 @@ from e2proxy.logs import log
 from e2proxy.paths import DATA_DIR
 
 SETTINGS_FILE = os.path.join(DATA_DIR, "iptv.json")
+DEFAULT_CATALOG_LIMIT_MB = 48
+MAX_CATALOG_LIMIT_MB = 256
 _lock = threading.Lock()
 
 
@@ -48,7 +50,15 @@ def _public(data):
 def _public_provider(data):
     return {"id": data["id"], "name": data["name"],
             "stream": data.get("stream", False), "record": data.get("record", False),
+            "catalog_limit_mb": catalog_limit_mb(data),
             **_public(data)}
+
+
+def catalog_limit_mb(data):
+    value = data.get("catalog_limit_mb", DEFAULT_CATALOG_LIMIT_MB)
+    if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_CATALOG_LIMIT_MB:
+        return value
+    return DEFAULT_CATALOG_LIMIT_MB
 
 
 def get_provider(provider_id):
@@ -247,8 +257,12 @@ def save_provider(req):
                 if not isinstance(value, bool):
                     raise ValueError("Invalid role: " + role)
                 roles[role] = value
+            catalog_limit = req.data.get("catalog_limit_mb", catalog_limit_mb(old))
+            if (isinstance(catalog_limit, bool) or not isinstance(catalog_limit, int) or
+                    not 1 <= catalog_limit <= MAX_CATALOG_LIMIT_MB):
+                raise ValueError(f"Catalogue size limit must be between 1 and {MAX_CATALOG_LIMIT_MB} MiB")
             data = {**_validate(req.data, old), "id": provider_id or uuid.uuid4().hex,
-                    "name": name.strip(), **roles}
+                    "name": name.strip(), "catalog_limit_mb": catalog_limit, **roles}
             updated = [p for p in providers if p.get("id") != provider_id]
             for other in updated:
                 for role, enabled in roles.items():
