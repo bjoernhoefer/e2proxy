@@ -38,13 +38,16 @@ def check_health():
 
 
 def check_ui():
-    for path in ("/", "/settings", "/epg-browser"):
+    for path in ("/", "/settings", "/settings/senders", "/epg-browser"):
         status, body = get(path, timeout=15)
         assert status == 200 and "</html>" in body.lower(), f"{path}: {status}"
         if path == "/settings":   # v5.2/5.3: only receiver roles Stream / Record
             assert "applyReceiverRoles" in body and ">Record</th>" in body, "receiver roles missing"
             assert "<th>Default</th>" not in body, "legacy Default column still shown"
             assert 'id="tab-iptv"' in body and 'id="iptv-password"' in body, "IPTV settings missing"
+        if path == "/settings/senders":
+            assert "Channels &amp; Sources" in body and "/api/favorites" in body
+            assert "addSource(" in body and 'title="Frei benennbarer Favoriten-Ordner"' in body
 
 
 def check_iptv_settings():
@@ -60,7 +63,40 @@ def check_iptv_settings():
         assert iptv.save_settings(req)["ok"]
         public = iptv.get_settings(req)
         assert public["has_password"] and "password" not in public
-        assert iptv.delete_settings(req)["ok"] and not iptv.get_settings(req)["has_password"]
+        req.data = {"name": "Second", "url": "https://example.invalid",
+                    "username": "test2", "password": "test2", "stream": True}
+        assert iptv.save_provider(req)["ok"]
+        providers = iptv.list_providers(req)["providers"]
+        assert len(providers) == 2 and providers[1]["stream"] and "password" not in providers[1]
+        assert iptv.delete_settings(req)["ok"] and iptv.get_settings(req)["has_password"]
+        req.data = {"id": providers[1]["id"]}
+        assert iptv.delete_provider(req)["ok"] and not iptv.get_settings(req)["has_password"]
+
+
+def check_iptv_catalog():
+    from e2proxy import iptv, iptv_catalog
+    from e2proxy.extensions import Request
+
+    def fake_fetch(provider, kind):
+        return [(provider["id"], kind, "1", "Österreich", "", "", "", "osterreich")]
+
+    with tempfile.TemporaryDirectory() as d, \
+         patch.object(iptv, "DATA_DIR", d), \
+         patch.object(iptv, "SETTINGS_FILE", os.path.join(d, "iptv.json")), \
+         patch.object(iptv_catalog, "_fetch", side_effect=fake_fetch), \
+         patch.object(iptv_catalog, "_fetch_epg"):
+        req = Request("POST", "", {}, {"name": "Test", "url": "https://example.invalid",
+                                      "username": "test", "password": "test"}, "127.0.0.1")
+        provider_id = iptv.save_provider(req)["provider"]["id"]
+        req.data = {"id": provider_id}
+        assert iptv_catalog.refresh(req)["ok"]
+        req.query = {"id": provider_id}
+        deadline = time.monotonic() + 10
+        while iptv_catalog.status(req)["running"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert iptv_catalog.status(req)["result"] is True
+        req.query.update(kind="live", q="osterreich")
+        assert iptv_catalog.search(req)["items"][0]["name"] == "Österreich"
 
 
 def check_webui_selfcheck():
@@ -103,6 +139,7 @@ def check_transcode():
 
 def main():
     checks = [("health", check_health), ("ui", check_ui), ("iptv-settings", check_iptv_settings),
+              ("iptv-catalog", check_iptv_catalog),
               ("plex-lineup", check_plex_lineup),
               ("webui-selfcheck", check_webui_selfcheck), ("transcode", check_transcode)]
     failed = 0

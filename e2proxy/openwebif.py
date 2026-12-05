@@ -101,12 +101,32 @@ def _owif_is_fav_bref(value):
 
 def _owif_fav_list():
     """Arrangierte e2proxy-Favoriten als [(ref, name), …] in Reihenfolge."""
+    from e2proxy.favorites import source_refs
+    from e2proxy import iptv, iptv_catalog
+
+    preferred = {p["id"] for p in iptv.get_providers() if p.get("stream")}
+    available = {channel["ref"] for channel in iptv_catalog.get_live_channels()}
     out = []
     for f in load_favorites():
-        ref = (f.get("ref") or "").strip()
+        refs = source_refs(f, preferred)
+        ref = next((candidate for candidate in refs
+                    if not candidate.startswith("iptv:") or candidate in available), "")
         if ref:
+            if ref.startswith("iptv:"):
+                _, provider_id, stream_id = ref.split(":", 2)
+                ref = f"1:0:1:IPTV:{provider_id}:{stream_id}:0:0:0:0:"
             out.append((ref, f.get("name") or ""))
     return out
+
+
+def _owif_sref_to_iptv(sref):
+    match = _OWIF_SREF_CLEAN_RE.match(sref or "")
+    if not match:
+        return ""
+    fields = match.group(1).split(":")
+    if len(fields) >= 6 and fields[3] == "IPTV":
+        return f"iptv:{fields[4]}:{fields[5]}"
+    return ""
 
 
 def _owif_fetch_upstream(path):
@@ -666,6 +686,9 @@ class OpenWebifHandler(http.server.BaseHTTPRequestHandler):
         except Exception:
             pass
 
+    def send_text(self, msg, status=200):
+        self._fail(status, msg)
+
     # ── Reverse-Proxy für Metadaten/EPG ──────────────────
     def _reverse_proxy(self, body):
         r = _owif_metadata_receiver()
@@ -1043,6 +1066,22 @@ class OpenWebifHandler(http.server.BaseHTTPRequestHandler):
                 self._serve_recording_file(remainder)
                 return
         sref = m.group(1) if m else rest
+        iptv_ref = _owif_sref_to_iptv(sref)
+        if iptv_ref:
+            from e2proxy.http_proxy import _serve_iptv_stream
+            if _serve_iptv_stream(self, iptv_ref):
+                return
+            from e2proxy.favorites import source_refs
+            from e2proxy import iptv
+            preferred = {p["id"] for p in iptv.get_providers() if p.get("stream")}
+            favorite = next((fav for fav in load_favorites()
+                             if iptv_ref in source_refs(fav)), None)
+            fallback = next((ref for ref in source_refs(favorite, preferred)
+                             if not ref.startswith("iptv:")), None) if favorite else None
+            if not fallback:
+                self._fail(502, "IPTV provider unavailable")
+                return
+            sref = fallback
         profile_id, ua = self._pick_profile()
         client_ip = self.client_address[0]
 

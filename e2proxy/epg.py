@@ -7,12 +7,13 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from datetime import datetime
 
 from e2proxy.paths import DATA_DIR
 from e2proxy.logs import log
 from e2proxy.config import get_config, get_receivers, is_receiver_usable
-from e2proxy.favorites import load_favorites
+from e2proxy.favorites import load_favorites, normalize_ref, source_refs
 from e2proxy.channels import BOUQUETS, channel_cache, channel_cache_lock
 from e2proxy.logos import get_channel_logo_urls, get_logo_for_epg
 from e2proxy.receivers import is_receiver_unhealthy
@@ -122,7 +123,7 @@ def fetch_epg_from_receiver(favorites_only=False):
 
     # Welche Service-Refs brauchen wir?
     favs = load_favorites()
-    fav_refs = {f["ref"] for f in favs}
+    fav_refs = {normalize_ref(f["ref"]) for f in favs}
     
     # Alle Channels aus Cache für vollständiges EPG
     with channel_cache_lock:
@@ -388,23 +389,25 @@ def run_epg_update(triggered_by="manual"):
 
     try:
         favs = load_favorites()
-        fav_refs = {f["ref"] for f in favs}
+        fav_refs = {normalize_ref(f["ref"]) for f in favs}
         with channel_cache_lock:
-            all_channels = channel_cache.get("channels", [])
+            all_channels = list(channel_cache.get("channels", []))
+        from e2proxy.iptv_catalog import get_live_channels
+        known_refs = {channel["ref"] for channel in all_channels}
+        all_channels.extend(channel for channel in get_live_channels()
+                            if channel["ref"] not in known_refs)
         ref_to_name = {ch["ref"].rstrip("/"): ch["name"] for ch in all_channels}
         target_refs = {r.rstrip("/") for r in fav_refs}
 
         receivers = [r for r in get_receivers() if is_receiver_usable(r)]
         if not receivers:
-            _epg_log("Keine Receiver verfügbar")
-            return False
+            _epg_log("Keine Receiver verfügbar — Provider-EPG wird trotzdem verarbeitet")
         # Ausgefallene Receiver überspringen (sonst läuft jedes Bouquet in den Timeout)
         healthy = [r for r in receivers if not is_receiver_unhealthy(r["id"])]
         for r in receivers:
             if r not in healthy:
                 _epg_log(f"Receiver {r['name']} nicht erreichbar — übersprungen")
-        if healthy:
-            receivers = healthy
+        receivers = healthy
 
         with epg_run_lock:
             epg_run_state["total"] = len(target_refs)
@@ -426,11 +429,14 @@ def run_epg_update(triggered_by="manual"):
         # ── Phase 2: Fehlende Sender per Zap nachladen ──────
         with epg_run_lock:
             epg_run_state["phase"] = "Fehlende Sender nachladen (Zap)"
-        missing = [r for r in target_refs if r not in merged or not merged[r]]
+        sat_target_refs = {ref for ref in target_refs if not ref.startswith("iptv:")}
+        missing = [r for r in sat_target_refs if r not in merged or not merged[r]]
         _epg_log(f"{len(missing)} channels without EPG — trying zap reload")
 
         # Auf beide Receiver verteilen
         for idx, ref in enumerate(missing):
+            if not receivers:
+                break
             rx = receivers[idx % len(receivers)]
             name = ref_to_name.get(ref, ref[:20])
             _epg_log(f"Reload {idx+1}/{len(missing)}: {name}")
@@ -445,7 +451,7 @@ def run_epg_update(triggered_by="manual"):
         # ── Phase 3: Rytec Online-Fallback ──────────────────
         with epg_run_lock:
             epg_run_state["phase"] = "Online-Quelle (Rytec)"
-        still_missing = [r for r in target_refs if r not in merged or not merged[r]]
+        still_missing = [r for r in sat_target_refs if r not in merged or not merged[r]]
         rytec_progs = {}
         if still_missing:
             _epg_log(f"{len(still_missing)} Sender noch ohne EPG — lade Rytec")
@@ -456,7 +462,8 @@ def run_epg_update(triggered_by="manual"):
         # Kein einziges Event (Box aus, Netz weg): vorhandenes EPG behalten statt
         # es durch ein leeres XMLTV zu ersetzen — sonst ist der Guide bis zum
         # nächsten erfolgreichen Lauf leer (Startup-Run mit ausgeschalteter Box).
-        if not any(merged.values()) and not rytec_progs:
+        provider_epg = _provider_epg_available(all_channels)
+        if not any(merged.values()) and not rytec_progs and not provider_epg:
             with epg_cache_lock:
                 have_old = "<programme" in (epg_cache.get("xml") or "")
             if have_old:
@@ -563,7 +570,7 @@ def build_merged_xmltv(all_channels, merged_events, rytec_progs, ref_to_name, fe
     ref_to_category = {}
     try:
         for fav in load_favorites():
-            ref_to_category[fav["ref"].rstrip("/")] = fav.get("category", "")
+            ref_to_category[normalize_ref(fav["ref"]).rstrip("/")] = fav.get("category", "")
     except Exception:
         pass
 
@@ -665,7 +672,7 @@ def build_merged_xmltv(all_channels, merged_events, rytec_progs, ref_to_name, fe
             if ref_raw in merged_events and merged_events[ref_raw]:
                 continue  # hat schon EPG
             rytec_id = RYTEC_CHANNEL_MAP.get(ch_name)
-            if not rytec_id or rytec_id not in rytec_progs:
+            if ref_raw.startswith("iptv:") or not rytec_id or rytec_id not in rytec_progs:
                 continue
             safe_id = ref_raw.replace(":", "_")
             for prog in rytec_progs[rytec_id]:
@@ -680,8 +687,51 @@ def build_merged_xmltv(all_channels, merged_events, rytec_progs, ref_to_name, fe
                     lines.append(f'    <desc lang="de">{esc(desc_el.text)}</desc>')
                 lines.append('  </programme>')
 
+    _append_provider_epg(lines, all_channels, esc)
     lines.append('</tv>')
     return "\n".join(lines)
+
+
+def _provider_epg_channels(channels):
+    from e2proxy import iptv_catalog
+    providers = {}
+    source_to_favorite = {}
+    for favorite in load_favorites():
+        for ref in source_refs(favorite):
+            source_to_favorite[ref] = normalize_ref(favorite.get("ref", ref))
+    for channel in channels:
+        if channel.get("source") == "iptv" and channel.get("epg_id"):
+            target_ref = source_to_favorite.get(channel["ref"], channel["ref"])
+            providers.setdefault(channel["provider_id"], {}).setdefault(
+                channel["epg_id"], []).append(target_ref)
+    return providers, iptv_catalog
+
+
+def _provider_epg_available(channels):
+    from e2proxy import iptv_catalog
+
+    providers, _ = _provider_epg_channels(channels)
+    return any(os.path.isfile(iptv_catalog.epg_path(provider_id))
+               for provider_id in providers)
+
+
+def _append_provider_epg(lines, channels, esc):
+    providers, iptv_catalog = _provider_epg_channels(channels)
+    for provider_id, source_ids in providers.items():
+        path = iptv_catalog.epg_path(provider_id)
+        if not os.path.isfile(path):
+            continue
+        try:
+            for _, element in ET.iterparse(path, events=("end",)):
+                if element.tag == "programme":
+                    refs = source_ids.get(element.get("channel"), ())
+                    if refs:
+                        for ref in refs:
+                            element.set("channel", ref.replace(":", "_"))
+                            lines.append("  " + ET.tostring(element, encoding="unicode"))
+                    element.clear()
+        except (OSError, ET.ParseError) as exc:
+            _epg_log(f"Provider-EPG {provider_id} kann nicht gelesen werden: {exc}")
 
 
 def check_favorite_logos():
@@ -694,7 +744,7 @@ def check_favorite_logos():
     ref_to_name = {ch["ref"]: ch["name"] for ch in all_channels}
     broken = []
     for f in favs:
-        name = ref_to_name.get(f["ref"], "")
+        name = ref_to_name.get(normalize_ref(f["ref"]), "")
         if not name:
             continue
         urls = get_channel_logo_urls(name)

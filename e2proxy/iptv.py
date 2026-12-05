@@ -7,6 +7,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 from e2proxy import extensions
 from e2proxy.logs import log
@@ -21,10 +22,17 @@ def _read():
         with open(SETTINGS_FILE, encoding="utf-8") as f:
             data = json.load(f)
     except FileNotFoundError:
-        return {}
+        return []
     if not isinstance(data, dict):
         raise ValueError("Invalid IPTV settings file")
-    return data
+    if "providers" in data:
+        providers = data["providers"]
+        if not isinstance(providers, list) or not all(isinstance(p, dict) for p in providers):
+            raise ValueError("Invalid IPTV provider list")
+        return providers
+    if not data:
+        return []
+    return [{"id": "legacy", "name": "IPTV 1", "stream": False, "record": False, **data}]
 
 
 def _public(data):
@@ -35,6 +43,24 @@ def _public(data):
         warning = "expired" if days < 0 else "soon" if days <= 7 else ""
     return {"url": data.get("url", ""), "username": data.get("username", ""),
             "expires": expiry, "has_password": bool(data.get("password")), "warning": warning}
+
+
+def _public_provider(data):
+    return {"id": data["id"], "name": data["name"],
+            "stream": data.get("stream", False), "record": data.get("record", False),
+            **_public(data)}
+
+
+def get_provider(provider_id):
+    """Return a private snapshot for internal provider operations."""
+    with _lock:
+        return next((dict(p) for p in _read() if p.get("id") == provider_id), None)
+
+
+def get_providers():
+    """Return private snapshots for internal provider operations."""
+    with _lock:
+        return [dict(p) for p in _read()]
 
 
 def _validate(data, old):
@@ -69,12 +95,12 @@ def _validate(data, old):
     return {"url": url, "username": username, "password": password, "expires": expires}
 
 
-def _write(data):
+def _write(providers):
     os.makedirs(DATA_DIR, exist_ok=True)
     fd, path = tempfile.mkstemp(prefix=".iptv-", dir=DATA_DIR)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False)
+            json.dump({"providers": providers}, f, ensure_ascii=False)
         os.replace(path, SETTINGS_FILE)
     finally:
         if os.path.exists(path):
@@ -84,15 +110,23 @@ def _write(data):
 @extensions.route("GET", "/api/iptv/settings")
 def get_settings(req):
     with _lock:
-        return _public(_read())
+        providers = _read()
+        return _public(providers[0] if providers else {})
 
 
 @extensions.route("POST", "/api/iptv/settings")
 def save_settings(req):
     try:
         with _lock:
-            data = _validate(req.data, _read())
-            _write(data)
+            providers = _read()
+            old = providers[0] if providers else {}
+            data = {**old, **_validate(req.data, old)}
+            if not old:
+                data.update(id=uuid.uuid4().hex, name="IPTV 1", stream=False, record=False)
+                providers.append(data)
+            else:
+                providers[0] = data
+            _write(providers)
             return {"ok": True, "settings": _public(data)}
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}, 400
@@ -105,17 +139,20 @@ def save_settings(req):
 def delete_settings(req):
     try:
         with _lock:
-            try:
-                os.unlink(SETTINGS_FILE)
-            except FileNotFoundError:
-                pass
+            providers = _read()
+            if providers:
+                providers.pop(0)
+                if providers:
+                    _write(providers)
+                else:
+                    os.unlink(SETTINGS_FILE)
         return {"ok": True}
     except OSError:
         log.error("IPTV settings could not be deleted")
         return {"ok": False, "error": "Could not delete IPTV settings"}, 500
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
@@ -123,14 +160,19 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 @extensions.route("POST", "/api/iptv/test")
 def test_connection(req):
     with _lock:
-        data = _read()
+        providers = _read()
+        provider_id = req.data.get("id")
+        if provider_id is None:
+            data = providers[0] if providers else {}
+        else:
+            data = next((p for p in providers if p.get("id") == provider_id), {})
     if not all(data.get(k) for k in ("url", "username", "password")):
         return {"ok": False, "error": "Save IPTV settings first"}, 400
     query = urllib.parse.urlencode({"username": data["username"], "password": data["password"]})
     request = urllib.request.Request(data["url"] + "/player_api.php?" + query,
                                      headers={"User-Agent": "e2proxy"})
     try:
-        with urllib.request.build_opener(_NoRedirect).open(request, timeout=8) as response:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=8) as response:
             raw = response.read(1024 * 1024 + 1)
         if len(raw) > 1024 * 1024:
             raise ValueError("Response too large")
@@ -144,3 +186,69 @@ def test_connection(req):
     except (OSError, ValueError, UnicodeError):
         log.warning("IPTV connection test failed")
         return {"ok": False, "error": "Provider unreachable or invalid response"}, 502
+
+
+@extensions.route("GET", "/api/iptv/providers")
+def list_providers(req):
+    with _lock:
+        return {"providers": [_public_provider(p) for p in _read()]}
+
+
+@extensions.route("POST", "/api/iptv/providers")
+def save_provider(req):
+    try:
+        with _lock:
+            providers = _read()
+            provider_id = req.data.get("id")
+            if provider_id is not None and not isinstance(provider_id, str):
+                raise ValueError("Invalid provider id")
+            old = next((p for p in providers if p.get("id") == provider_id), None)
+            if provider_id and old is None:
+                return {"ok": False, "error": "Provider not found"}, 404
+            old = old or {}
+            name = req.data.get("name", "")
+            if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
+                raise ValueError("Provider name is required (maximum 100 characters)")
+            roles = {}
+            for role in ("stream", "record"):
+                value = req.data.get(role, False)
+                if not isinstance(value, bool):
+                    raise ValueError("Invalid role: " + role)
+                roles[role] = value
+            data = {**_validate(req.data, old), "id": provider_id or uuid.uuid4().hex,
+                    "name": name.strip(), **roles}
+            updated = [p for p in providers if p.get("id") != provider_id]
+            for other in updated:
+                for role, enabled in roles.items():
+                    if enabled:
+                        other[role] = False
+            if old:
+                index = next(i for i, p in enumerate(providers) if p["id"] == provider_id)
+                updated.insert(index, data)
+            else:
+                updated.append(data)
+            _write(updated)
+            return {"ok": True, "provider": _public_provider(data)}
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, 400
+    except OSError:
+        log.error("IPTV provider settings could not be saved")
+        return {"ok": False, "error": "Could not save IPTV settings"}, 500
+
+
+@extensions.route("DELETE", "/api/iptv/providers")
+def delete_provider(req):
+    provider_id = req.data.get("id")
+    if not isinstance(provider_id, str) or not provider_id:
+        return {"ok": False, "error": "Provider id is required"}, 400
+    try:
+        with _lock:
+            providers = _read()
+            updated = [p for p in providers if p.get("id") != provider_id]
+            if len(updated) == len(providers):
+                return {"ok": False, "error": "Provider not found"}, 404
+            _write(updated)
+        return {"ok": True}
+    except OSError:
+        log.error("IPTV provider settings could not be deleted")
+        return {"ok": False, "error": "Could not delete IPTV settings"}, 500

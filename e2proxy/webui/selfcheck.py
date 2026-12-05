@@ -458,6 +458,7 @@ def webui_selfcheck():
         "/ (Live TV)":   lambda: build_web_ui(chans),
         "/help":         build_help_ui,
         "/favorites":    lambda: build_favorites_ui(chans),
+        "/settings/senders": lambda: build_favorites_ui(chans, settings_mode=True),
         "/epg":          build_epg_browser,
         "/settings":     build_settings_ui,
     }

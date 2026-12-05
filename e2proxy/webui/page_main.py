@@ -4,7 +4,7 @@ import urllib.request
 from datetime import datetime
 
 from e2proxy.config import get_config, get_receivers, is_receiver_locked
-from e2proxy.favorites import get_favorites
+from e2proxy.favorites import get_favorites, resolve_favorite_channel
 from e2proxy.receivers import is_receiver_online, receiver_health_snapshot
 from e2proxy.recordings import _active_recordings, _active_recordings_lock
 from e2proxy.webui.base import html_page
@@ -84,8 +84,9 @@ def build_web_ui(channels):
 
     # Channel list
     favs = get_favorites()
-    fav_set = {f["ref"] for f in favs}
-    ch_map = {ch["ref"]: ch for ch in channels}
+    from e2proxy import iptv
+    preferred_providers = {provider["id"] for provider in iptv.get_providers()
+                           if provider.get("stream")}
     bouquet_groups = {}
     for ch in channels:
         b = ch["bouquet"]
@@ -104,7 +105,8 @@ def build_web_ui(channels):
                 f'</div></div>')
 
     channels_html = ""
-    fav_channels = [ch_map[f["ref"]] for f in favs if f["ref"] in ch_map]
+    fav_channels = [channel for fav in favs
+                    if (channel := resolve_favorite_channel(fav, channels, preferred_providers))]
     if fav_channels:
         rows = "\n".join(ch_row(ch) for ch in fav_channels)
         channels_html += f'<div class="group-section open" id="group-favorites"><div class="group-label" onclick="toggleGroup(\'group-favorites\')"><span>⭐ Favoriten</span><span class="group-arrow">▾</span><span class="group-count">{len(fav_channels)}</span></div><div class="group-rows">{rows}</div></div>\n'
@@ -191,7 +193,7 @@ video{width:100%;height:100%;object-fit:contain;}
       {profile_options}
     </select>
     <a class="btn" href="/epg-browser">📺 EPG</a>
-    <a class="btn" href="/favorites">⭐ <span data-i18n="nav.favorites">Favorites</span></a>
+    <a class="btn" href="/settings/senders">⭐ <span data-i18n="nav.favorites">Favorites</span></a>
     <a class="btn" href="/settings">⚙ <span data-i18n="nav.settings">Settings</span></a>
     <a class="btn btn-primary" href="/playlist.m3u?profile={default_profile}&list=favorites" id="m3u-link">↓ M3U</a>
     <a class="btn" href="/help" data-i18n-title="nav.help" title="Help" style="font-size:13px;padding:6px 10px">❓</a>

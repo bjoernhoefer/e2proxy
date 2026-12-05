@@ -3,7 +3,7 @@ import urllib.parse
 import urllib.request
 
 from e2proxy.config import get_proxy_host, get_proxy_port, get_receivers, is_receiver_usable
-from e2proxy.favorites import get_favorites
+from e2proxy.favorites import get_favorites, normalize_ref, resolve_favorite_channel
 from e2proxy.channels import get_channels
 
 # ── HDHomeRun Emulation ───────────────────────────────────
@@ -18,6 +18,8 @@ def build_hdhr_discover():
     port = get_proxy_port()
     base = f"http://{host}:{port}"
     tuner_count = len([r for r in get_receivers() if is_receiver_usable(r)])
+    from e2proxy.iptv_catalog import get_live_channels
+    tuner_count += len({ch["provider_id"] for ch in get_live_channels()})
     return {
         "FriendlyName":    "e2proxy (Enigma2)",
         "Manufacturer":    "e2proxy",
@@ -76,21 +78,24 @@ def build_hdhr_lineup_plex():
     port = get_proxy_port()
     # Nur Favoriten
     favs = get_favorites()
-    fav_refs = {f["ref"] for f in favs}
-    channels = [ch for ch in get_channels() if ch["ref"] in fav_refs]
-    # Reihenfolge aus Favoriten-Liste beibehalten
-    fav_order = {f["ref"]: i for i, f in enumerate(favs)}
-    channels.sort(key=lambda ch: fav_order.get(ch["ref"], 9999))
+    all_channels = get_channels()
+    from e2proxy import iptv
+    preferred_providers = {provider["id"] for provider in iptv.get_providers()
+                           if provider.get("stream")}
     lineup = []
-    for ch in channels:
-        ref_enc = urllib.parse.quote(ch["ref"], safe="")
+    for fav in favs:
+        ch = resolve_favorite_channel(fav, all_channels, preferred_providers)
+        if not ch:
+            continue
+        favorite_ref = normalize_ref(fav.get("ref", ch["ref"]))
+        ref_enc = urllib.parse.quote(favorite_ref, safe="")
         stream_url = (
             f"http://{host}:{port}/stream"
             f"?ref={ref_enc}&profile=plex"
         )
         lineup.append({
-            "GuideNumber": ref_to_channel_id(ch["ref"]),
-            "GuideName":   ch["name"],
+            "GuideNumber":   ref_to_channel_id(favorite_ref),
+            "GuideName":   fav.get("name") or ch["name"],
             "URL":         stream_url,
         })
     return lineup

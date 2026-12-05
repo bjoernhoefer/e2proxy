@@ -268,8 +268,31 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
 
   <div class="tab-panel" id="tab-iptv">
     <div class="card">
+      <div class="card-title">IPTV / VOD · <span data-i18n="iptv.providers">Providers</span></div>
+      <p class="card-desc" data-i18n="iptv.description">Manage IPTV providers and browse their imported catalogues.</p>
+      <div id="iptv-providers" class="action-grid"></div>
+      <div class="flex"><button class="btn" onclick="newIptv()" data-i18n="iptv.add">Add provider</button></div>
+    </div>
+    <div class="card">
+      <div class="card-title" data-i18n="iptv.catalog">Provider catalogue</div>
+      <p class="card-desc" data-i18n="iptv.catalog_hint">Import and search channels, movies and series. Live channels can be passed through; provider XMLTV is merged on the next EPG run. Plex VOD is not available yet.</p>
+      <div class="flex">
+        <button class="btn" onclick="refreshIptvCatalog()" data-i18n="iptv.import">Import catalogue</button>
+        <select id="iptv-kind" class="input" style="width:auto" onchange="searchIptvCatalog(true)">
+          <option value="live" data-i18n="iptv.channels">Channels</option>
+          <option value="movies" data-i18n="iptv.movies">Movies</option>
+          <option value="series" data-i18n="iptv.series">Series</option>
+        </select>
+        <input id="iptv-search" class="input" style="max-width:320px" type="search" data-i18n-ph="common.search" placeholder="Search..." oninput="scheduleIptvSearch()">
+      </div>
+      <p id="iptv-catalog-status" class="card-desc" role="status"></p>
+      <div id="iptv-results"></div>
+      <button id="iptv-more" class="btn" style="display:none" onclick="searchIptvCatalog(false)" data-i18n="iptv.more">Load more</button>
+    </div>
+    <div class="card">
       <div class="card-title">IPTV / VOD · Xtream Codes</div>
-      <p class="card-desc" data-i18n="iptv.description">Save the provider account and test the connection. Streaming and Plex VOD are not yet available.</p>
+      <div class="field"><label class="label" for="iptv-name" data-i18n="iptv.name">Provider name</label>
+        <input class="input" id="iptv-name" type="text" maxlength="100" autocomplete="off"></div>
       <div class="field"><label class="label" for="iptv-url" data-i18n="iptv.url">Server URL</label>
         <input class="input" id="iptv-url" type="url" placeholder="https://provider.example" autocomplete="off"></div>
       <div class="field"><label class="label" for="iptv-user" data-i18n="iptv.user">Username</label>
@@ -279,6 +302,9 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
         <div class="card-desc" id="iptv-password-hint"></div></div>
       <div class="field"><label class="label" for="iptv-expires" data-i18n="iptv.expires">Expiry date (optional)</label>
         <input class="input" id="iptv-expires" type="date"></div>
+      <div class="field"><label><input id="iptv-stream" type="checkbox"> <span data-i18n="iptv.stream">Preferred for streaming</span></label></div>
+      <div class="field"><label><input id="iptv-record" type="checkbox"> <span data-i18n="iptv.record">Preferred for recording</span></label></div>
+      <p class="card-desc" data-i18n="iptv.role_hint">Preferences are saved but are not used until IPTV streaming and recording are implemented.</p>
       <div id="iptv-warning" role="status" style="color:var(--amber);font-size:12px"></div>
       <div class="flex">
         <button class="btn btn-primary" onclick="saveIptv()" data-i18n="common.save">Save</button>
@@ -506,6 +532,8 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
 
     <div class="card">
       <div class="card-title">📡 <span data-i18n="set.receivers_card">Receivers</span></div>
+      <p class="card-desc">SAT- und IPTV-Sender in benennbaren, hybriden Favoriten verwalten und alternative Quellen bestätigen.</p>
+      <a class="btn" href="/settings/senders">Sender &amp; Quellen verwalten →</a>
       <table class="table" id="rx-table">
         <thead><tr><th>ID</th><th>Name</th><th>IP</th><th>Port</th><th>Stream-Port</th><th>Status</th><th title="Bevorzugter Receiver für Live-Streams">Stream</th><th title="Bevorzugter Receiver für Aufnahmen">Record</th><th></th></tr></thead>
         <tbody id="rx-tbody">{rx_rows}</tbody>
@@ -1351,26 +1379,72 @@ function switchTab(name, btn) {{
 
 async function loadIptv() {{
   try {{
-    const r = await fetch('/api/iptv/settings');
+    const r = await fetch('/api/iptv/providers');
     if (!r.ok) throw new Error();
     const d = await r.json();
-    document.getElementById('iptv-url').value = d.url;
-    document.getElementById('iptv-user').value = d.username;
-    document.getElementById('iptv-expires').value = d.expires;
-    document.getElementById('iptv-password').value = '';
-    document.getElementById('iptv-password-hint').textContent = d.has_password ? t('iptv.keep_password') : '';
-    document.getElementById('iptv-warning').textContent = d.warning ? t('iptv.' + d.warning) : '';
+    iptvProviders = d.providers;
+    const container = document.getElementById('iptv-providers');
+    container.replaceChildren();
+    iptvProviders.forEach(p => {{
+      const card = document.createElement('div');
+      card.className = 'action-card';
+      const title = document.createElement('strong');
+      title.textContent = p.name;
+      const details = document.createElement('div');
+      details.className = 'card-desc';
+      details.textContent = p.url + (p.warning ? ' · ' + t('iptv.' + p.warning) : '');
+      const roles = document.createElement('div');
+      roles.className = 'card-desc';
+      roles.textContent = [p.stream ? t('iptv.stream') : '', p.record ? t('iptv.record') : ''].filter(Boolean).join(' · ');
+      const edit = document.createElement('button');
+      edit.className = 'btn';
+      edit.textContent = t('iptv.edit');
+      edit.onclick = () => selectIptv(p);
+      card.append(title, details, roles, edit);
+      container.append(card);
+    }});
+    const selected = iptvProviders.find(p => p.id === iptvSelected);
+    if (selected) selectIptv(selected);
+    else if (iptvProviders.length) selectIptv(iptvProviders[0]);
+    else newIptv();
   }} catch (e) {{ showToast(t('iptv.load_error'), 'error'); }}
 }}
 
+let iptvProviders = [];
+let iptvSelected = null;
+let iptvSearchTimer = null;
+let iptvSearchSerial = 0;
+let iptvOffset = 0;
+function selectIptv(p) {{
+  if (iptvSelected !== p.id) document.getElementById('iptv-catalog-status').textContent = '';
+  iptvSelected = p.id;
+  document.getElementById('iptv-name').value = p.name;
+  document.getElementById('iptv-url').value = p.url;
+  document.getElementById('iptv-user').value = p.username;
+  document.getElementById('iptv-expires').value = p.expires;
+  document.getElementById('iptv-stream').checked = p.stream;
+  document.getElementById('iptv-record').checked = p.record;
+  document.getElementById('iptv-password').value = '';
+  document.getElementById('iptv-password-hint').textContent = p.has_password ? t('iptv.keep_password') : '';
+  document.getElementById('iptv-warning').textContent = p.warning ? t('iptv.' + p.warning) : '';
+  searchIptvCatalog(true);
+}}
+function newIptv() {{
+  selectIptv({{id:null, name:'', url:'', username:'', expires:'', stream:false, record:false}});
+}}
+
 async function saveIptv() {{
-  const data = {{url: document.getElementById('iptv-url').value,
+  const data = {{id: iptvSelected, name: document.getElementById('iptv-name').value,
+    url: document.getElementById('iptv-url').value,
     username: document.getElementById('iptv-user').value,
     password: document.getElementById('iptv-password').value,
-    expires: document.getElementById('iptv-expires').value}};
+    expires: document.getElementById('iptv-expires').value,
+    stream: document.getElementById('iptv-stream').checked,
+    record: document.getElementById('iptv-record').checked}};
   try {{
-    const d = await apiPost('/api/iptv/settings', data);
+    const d = await apiPost('/api/iptv/providers', data);
     if (!d.ok) {{ showToast(d.error || t('toast.error'), 'error'); return; }}
+    iptvSelected = d.provider.id;
     showToast(t('toast.saved'), 'success');
     await loadIptv();
   }} catch (e) {{ showToast(t('toast.error'), 'error'); }}
@@ -1378,20 +1452,80 @@ async function saveIptv() {{
 
 async function testIptv() {{
   try {{
-    const d = await apiPost('/api/iptv/test', {{}});
+    if (!iptvSelected) {{ showToast(t('iptv.save_first'), 'error'); return; }}
+    const d = await apiPost('/api/iptv/test', {{id:iptvSelected}});
     showToast(d.ok ? t('iptv.test_ok') : (d.error || t('toast.error')), d.ok ? 'success' : 'error');
   }} catch (e) {{ showToast(t('toast.error'), 'error'); }}
 }}
 
 async function deleteIptv() {{
+  if (!iptvSelected) {{ showToast(t('iptv.save_first'), 'error'); return; }}
   if (!confirm(t('iptv.delete_confirm'))) return;
   try {{
-    const r = await fetch('/api/iptv/settings', {{method: 'DELETE'}});
+    const r = await fetch('/api/iptv/providers', {{method:'DELETE', headers:{{'Content-Type':'application/json'}}, body:JSON.stringify({{id:iptvSelected}})}});
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error();
+    iptvSelected = null;
     showToast(t('toast.saved'), 'success');
     await loadIptv();
   }} catch (e) {{ showToast(t('toast.error'), 'error'); }}
+}}
+
+function scheduleIptvSearch() {{
+  clearTimeout(iptvSearchTimer);
+  iptvSearchTimer = setTimeout(() => searchIptvCatalog(true), 250);
+}}
+
+async function searchIptvCatalog(reset) {{
+  const serial = ++iptvSearchSerial;
+  const results = document.getElementById('iptv-results');
+  const more = document.getElementById('iptv-more');
+  if (reset) {{ iptvOffset = 0; results.replaceChildren(); more.style.display = 'none'; }}
+  if (!iptvSelected) return;
+  const params = new URLSearchParams({{id:iptvSelected, kind:document.getElementById('iptv-kind').value,
+    q:document.getElementById('iptv-search').value, offset:String(iptvOffset)}});
+  try {{
+    const r = await fetch('/api/iptv/catalog?' + params);
+    const d = await r.json();
+    if (serial !== iptvSearchSerial) return;
+    if (!r.ok || !d.ok) throw new Error();
+    d.items.forEach(item => {{
+      const line = document.createElement('div');
+      line.className = 'card-desc';
+      line.textContent = item.name;
+      results.append(line);
+    }});
+    iptvOffset += d.items.length;
+    more.style.display = d.more ? '' : 'none';
+  }} catch (e) {{ if (serial === iptvSearchSerial) showToast(t('iptv.catalog_error'), 'error'); }}
+}}
+
+async function refreshIptvCatalog() {{
+  if (!iptvSelected) {{ showToast(t('iptv.save_first'), 'error'); return; }}
+  const id = iptvSelected;
+  try {{
+    const d = await apiPost('/api/iptv/catalog/refresh', {{id:id}});
+    if (!d.ok) {{ showToast(d.error || t('toast.error'), 'error'); return; }}
+    document.getElementById('iptv-catalog-status').textContent = t('iptv.importing');
+    const poll = async () => {{
+      try {{
+        const r = await fetch('/api/iptv/catalog/status?id=' + encodeURIComponent(id));
+        const state = await r.json();
+        if (!r.ok || !state.ok) throw new Error();
+        if (state.running) {{ setTimeout(poll, 1000); return; }}
+        if (id === iptvSelected) {{
+          const names = {{live:t('iptv.channels'), movies:t('iptv.movies'), series:t('iptv.series'), epg:'EPG'}};
+          const completed = state.completed.map(kind => names[kind] || kind).join(', ');
+          document.getElementById('iptv-catalog-status').textContent = state.result === false
+            ? t('iptv.catalog_error') + (completed ? ' ' + t('iptv.import_completed') + ': ' + completed : '')
+            : t('iptv.import_done');
+          await searchIptvCatalog(true);
+        }}
+        if (state.result === false) showToast(t('iptv.catalog_error'), 'error');
+      }} catch (e) {{ showToast(t('iptv.catalog_error'), 'error'); }}
+    }};
+    setTimeout(poll, 1000);
+  }} catch (e) {{ showToast(t('iptv.catalog_error'), 'error'); }}
 }}
 
 // ── Compression UI ──────────────────────────────────────────────────────────

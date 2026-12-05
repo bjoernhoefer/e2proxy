@@ -206,6 +206,30 @@ def test_recording_allocates_record_receiver(monkeypatch, tmp_path):
     assert seen == ["record"]
 
 
+def test_iptv_recording_uses_proxy_without_allocating_satellite(monkeypatch, tmp_path):
+    from e2proxy import recordings
+
+    _fake_recording_env(monkeypatch, tmp_path)
+    commands = []
+
+    class Process:
+        pid = 123
+        stderr = __import__("io").StringIO("")
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(recordings._subprocess, "Popen",
+                        lambda cmd, **kwargs: (commands.append(cmd) or Process()))
+    result = recordings.start_recording("iptv:provider:42", "News")
+    assert result[2] is None
+    assert any("ref=iptv%3Aprovider%3A42" in arg for arg in commands[0])
+    assert any("source_role=record" in arg for arg in commands[0])
+
+
 def test_legacy_default_flag_migrates_to_stream_and_record():
     """v5.3: the old "default" flag becomes the free roles and is removed."""
     from e2proxy.config import migrate_receiver_roles

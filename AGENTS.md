@@ -45,6 +45,13 @@ E2PROXY_DATA_DIR=$(mktemp -d) python -m e2proxy            # dev server on :8888
 docker build -t e2proxy:dev . && docker run -d --name e2 e2proxy:dev && docker exec e2 python3 /app/selftest.py
 ```
 
+The real configuration is host-local persistent data, not a test fixture: on
+`wien-streamer`, `/home/pi/e2proxy/data/config.json` was confirmed present and
+valid JSON on 2026-12-05; `config_default.json` was absent. Tests and CI must not
+depend on either host file or real credentials. Use an isolated temporary data
+directory and synthetic configuration when a test needs one. A missing default
+config is logged on a fresh data directory, but is not itself a selfcheck failure.
+
 <!-- pi-ops-template: agents-deploy v1 · Source: bjoernhoefer/raspberrypi_management templates/app/AGENTS.deploy.md -->
 ## Deployment (pi-ops standard)
 
@@ -75,8 +82,10 @@ Read it via `gh api repos/bjoernhoefer/raspberrypi_management/contents/docs/stan
 | Receiver roles | Stream/Record receiver preferred for its task, one per role, fallback → rest; legacy `default` flag migrated + removed | `tests/test_core.py`, `tests/test_http.py`, `tests/test_webui.py` (node click test) |
 | OpenWebif | `e2length` is `MIN:SS` | `tests/test_core.py` |
 | Plex lineup | service identifiers, stream URLs and XMLTV associations remain stable across favorite changes | `tests/test_core.py`, `tests/test_plex_contract.py`, selftest `plex-lineup` |
-| IPTV account | credential settings remain separate from general config; expiry warns without blocking | `tests/test_iptv.py`, selftest `iptv-settings` |
-| EPG | a run without any data keeps the previous EPG | `tests/test_core.py` |
+| IPTV account | multiple separate provider credentials; legacy account preserved; expiry warns without blocking | `tests/test_iptv.py`, selftest `iptv-settings` |
+| IPTV catalogue | bounded import, local search and XMLTV cache; failed refresh preserves last valid data | `tests/test_iptv.py`, selftest `iptv-catalog` |
+| IPTV playback/recording | live streams are proxied without exposing credentials; stream/record provider roles win among confirmed alternatives, SAT is fallback; Dream Player and Plex lineups keep stable favorite IDs | `tests/test_iptv.py`, `tests/test_core.py`, `tests/test_plex_contract.py` |
+| EPG | provider XMLTV merges by provider channel ID, works without SAT, and a run without data keeps the previous EPG | `tests/test_core.py`, `tests/test_iptv.py` |
 | Package | every module imports standalone (no import-order cycles) | `tests/test_package.py` |
 | Recorder | optional; API 404 when off; dedupe, skip, keep-last, recovery | `tests/test_recorder.py`, `tests/test_http.py` |
 | Rollout targets | `deploy/targets.json` valid, input sanitised | `tests/test_deploy.py` |
