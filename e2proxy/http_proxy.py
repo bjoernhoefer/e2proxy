@@ -35,7 +35,7 @@ from e2proxy.config import (
 from e2proxy.favorites import (
     favorites_lock, get_favorites, load_favorites, normalize_ref, save_favorites, source_refs,
 )
-from e2proxy.channels import channel_cache, channel_cache_lock, get_channels
+from e2proxy.channels import channel_cache, channel_cache_lock, get_channels, get_favorite_channels
 from e2proxy.logos import (
     CUSTOM_LOGO_DIR,
     LOGO_CACHE_DIR,
@@ -726,7 +726,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
 
         # ── Static Pages ──────────────────────────────────
         if path in ("/", ""):
-            self.send_html(build_web_ui(get_channels()))
+            self.send_html(build_web_ui(get_favorite_channels()))
             return
 
         if path == "/help":
@@ -734,11 +734,11 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if path == "/favorites":
-            self.send_html(build_favorites_ui(get_channels()))
+            self.send_html(build_favorites_ui([]))
             return
 
         if path == "/settings/senders":
-            self.send_html(build_favorites_ui(get_channels(), settings_mode=True))
+            self.send_html(build_favorites_ui([], settings_mode=True))
             return
 
         if path == "/epg-browser":

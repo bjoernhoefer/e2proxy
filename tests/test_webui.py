@@ -78,6 +78,76 @@ document.body.dataset.layoutResult = results.join(',');
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
                     reason="headless Chrome/Chromium not installed")
+@pytest.mark.parametrize("page_name", ["main", "favorites"])
+def test_bouquet_channels_load_only_when_opened(page_name, monkeypatch, tmp_path):
+    from e2proxy.webui import page_favorites, page_main
+
+    favorites = [{"ref": "sat:1", "name": "Existing", "group": "Old", "category": "news"}]
+    monkeypatch.setattr(page_favorites, "get_favorites", lambda: favorites)
+    monkeypatch.setattr(page_main, "get_favorites", lambda: favorites)
+    html = (page_favorites.build_favorites_ui([], settings_mode=True) if page_name == "favorites"
+            else page_main.build_web_ui([]))
+    stub = """
+<script>
+window.calls = [];
+window.saved = null;
+window.fetch = async (url, options) => {
+  window.calls.push(url);
+  let data = {ok:true};
+  if (url.includes('/api/channel-bouquets?source=iptv'))
+    data = {ok:true, missing_names:[], bouquets:[
+      {source:'iptv', provider:'p1', provider_name:'Provider', id:'3', name:'News', count:1}]};
+  else if (url.includes('/api/channel-bouquets?source=sat'))
+    data = {ok:true, missing_names:[], bouquets:[]};
+  else if (url.startsWith('/api/channel-bouquet?'))
+    data = {ok:true, items:[{ref:'iptv:p1:1', name:'Sky News'}], more:false};
+  else if (url === '/api/favorites') window.saved = JSON.parse(options.body);
+  return {ok:true, json:async () => data};
+};
+window.prompt = () => 'New';
+</script>
+"""
+    probe = """
+<script>
+window.onerror = message => { document.body.dataset.uiError = message; };
+(async () => {
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const before = !window.calls.some(url => url.startsWith('/api/channel-bouquet?'));
+  const group = document.querySelector('#bouquets button, [data-bouquet] .group-label');
+  if (!group) { document.body.dataset.uiError = 'missing bouquet'; return; }
+  group.click();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const loaded = document.body.textContent.includes('Sky News');
+  let preserved = true;
+  if (document.getElementById('group-manager')) {
+    document.getElementById('group-manager').value = 'Old';
+    renameGroup();
+    saveFavorites();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    preserved = window.saved[0].group === 'New' && window.saved[0].category === 'news'
+      && !document.querySelector('.fav-category-sel');
+  }
+  document.body.dataset.uiResult = [before, loaded, preserved].join(',');
+})();
+</script>
+"""
+    page = tmp_path / f"{page_name}.html"
+    page.write_text(html.replace("</head>", stub + "</head>").replace("</body>", probe + "</body>"),
+                    encoding="utf-8")
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    result = subprocess.run(
+        [browser, "--headless", "--no-sandbox", "--disable-gpu",
+         "--disable-dev-shm-usage", "--host-resolver-rules=MAP * ~NOTFOUND",
+         f"--user-data-dir={tmp_path / 'chrome'}", "--virtual-time-budget=3000",
+         "--dump-dom", page.as_uri()],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr[-1500:]
+    assert 'data-ui-result="true,true,true"' in result.stdout, result.stdout[-3000:]
+
+
+@pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
+                    reason="headless Chrome/Chromium not installed")
 def test_iptv_details_and_component_filter_in_browser(monkeypatch, tmp_path):
     from e2proxy.webui import page_settings
 
