@@ -142,6 +142,20 @@ def start_recording(service_ref, title, duration=None, profile=None,
     rec_path = path or rcfg["path"]
     rec_profile = profile or rcfg["profile"]
     max_dur = duration or rcfg["max_duration"]
+    from e2proxy import iptv, iptv_catalog
+    from e2proxy.favorites import get_favorites, source_refs
+    record_preferred = {p["id"] for p in iptv.get_providers() if p.get("record")}
+    for favorite in get_favorites():
+        candidates = source_refs(favorite, record_preferred)
+        if service_ref not in candidates:
+            continue
+        service_ref = next(
+            (ref for ref in candidates
+             if not ref.startswith("iptv:") or
+             iptv_catalog.get_live_item(*ref.split(":", 2)[1:])),
+            service_ref)
+        break
+    is_iptv = service_ref.startswith("iptv:")
 
     os.makedirs(rec_path, exist_ok=True)
 
@@ -153,34 +167,40 @@ def start_recording(service_ref, title, duration=None, profile=None,
     rid = None
     rcv_epoch = None
     ref_clean = service_ref.rstrip("/")
-    with receiver_lock:
-        for r in get_receivers():
-            if not is_receiver_usable(r):
-                continue
-            state = receivers_mod._receiver_state.get(r["id"])
-            if state and state.get("service_ref", "").rstrip("/") == ref_clean:
-                rcv_epoch = attach_receiver(r["id"], service_ref)
-                if rcv_epoch is not None:
-                    rid = r["id"]
-                    shared_tuner = True
-                    log.info(f"Shared tuner: Receiver '{rid}' already streaming {service_ref}")
-                    break
-        if not rid:
-            rid = get_free_receiver(purpose="record")
-            if rid:
-                rcv_epoch = acquire_receiver(
-                    rid, client_ip, service_ref, title or "Aufnahme",
-                    user_agent="e2proxy (Aufnahme)", profile=rec_profile,
-                    transcode={"active": True, "codec": "record",
-                               "label": f"Aufnahme ({rec_profile})"})
-    if not rid:
+    if not is_iptv:
+        with receiver_lock:
+            for r in get_receivers():
+                if not is_receiver_usable(r):
+                    continue
+                state = receivers_mod._receiver_state.get(r["id"])
+                if state and state.get("service_ref", "").rstrip("/") == ref_clean:
+                    rcv_epoch = attach_receiver(r["id"], service_ref)
+                    if rcv_epoch is not None:
+                        rid = r["id"]
+                        shared_tuner = True
+                        log.info(f"Shared tuner: Receiver '{rid}' already streaming {service_ref}")
+                        break
+            if not rid:
+                rid = get_free_receiver(purpose="record")
+                if rid:
+                    rcv_epoch = acquire_receiver(
+                        rid, client_ip, service_ref, title or "Aufnahme",
+                        user_agent="e2proxy (Aufnahme)", profile=rec_profile,
+                        transcode={"active": True, "codec": "record",
+                                   "label": f"Aufnahme ({rec_profile})"})
+    if not rid and not is_iptv:
         raise RuntimeError("Kein freier Receiver verfügbar")
 
     try:
         # Stream-URL bauen:
         # - shared_tuner: direkt vom Receiver (umgeht ref_lock 429, parallele Aufnahmen möglich)
         # - normal: über e2proxy /stream Endpoint (mit Pre-Acquire Marker)
-        if shared_tuner:
+        if is_iptv:
+            ref_enc = urllib.parse.quote(service_ref, safe="")
+            stream_url = (f"http://{get_proxy_host()}:{get_proxy_port()}/stream"
+                          f"?ref={ref_enc}&profile={urllib.parse.quote(rec_profile)}"
+                          "&source_role=record")
+        elif shared_tuner:
             receiver_obj = get_receiver_by_id(rid)
             ref_enc_colon = urllib.parse.quote(service_ref, safe=":")
             stream_url = f"http://{receiver_obj['ip']}:{receiver_obj.get('stream_port', 8001)}/{ref_enc_colon}"
@@ -237,7 +257,8 @@ def start_recording(service_ref, title, duration=None, profile=None,
             cmd += ["-metadata", f"artwork={image_url}"]
         cmd.append(filepath)
     except Exception:
-        release_receiver(rid, epoch=rcv_epoch)
+        if rid:
+            release_receiver(rid, epoch=rcv_epoch)
         raise
 
     rec_id = str(_uuid.uuid4())[:8]
@@ -250,7 +271,8 @@ def start_recording(service_ref, title, duration=None, profile=None,
             text=True
         )
     except FileNotFoundError:
-        release_receiver(rid, epoch=rcv_epoch)
+        if rid:
+            release_receiver(rid, epoch=rcv_epoch)
         raise RuntimeError("ffmpeg nicht gefunden — bitte installieren: apt install ffmpeg")
 
     # Watchdog-Thread: überwacht Datenfluss (früher Abbruch bei 0-Byte/defektem

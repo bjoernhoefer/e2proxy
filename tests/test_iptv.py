@@ -2,7 +2,9 @@
 import datetime
 import http.server as http_server
 import json
+import os
 import threading
+import time
 import urllib.parse
 
 import pytest
@@ -26,13 +28,13 @@ def test_settings_roundtrip_and_expiry(server, iptv_store):
     assert status == 200 and json.loads(body)["settings"]["warning"] == "soon"
     assert "top-secret" not in body
     assert iptv_store.stat().st_mode & 0o777 == 0o600
-    assert json.loads(iptv_store.read_text())["password"] == "top-secret"
+    assert json.loads(iptv_store.read_text())["providers"][0]["password"] == "top-secret"
     for path in ("/api/iptv/settings", "/api/config", "/settings"):
         assert "top-secret" not in http(server + path)[1]
     account.update(password="", expires=(datetime.date.today() - datetime.timedelta(days=1)).isoformat())
     status, body = http(server + "/api/iptv/settings", "POST", account)
     assert status == 200 and json.loads(body)["settings"]["warning"] == "expired"
-    assert json.loads(iptv_store.read_text())["password"] == "top-secret"
+    assert json.loads(iptv_store.read_text())["providers"][0]["password"] == "top-secret"
     assert http(server + "/api/iptv/settings", "DELETE")[0] == 200
     assert not iptv_store.exists()
     assert not json.loads(http(server + "/api/iptv/settings")[1])["has_password"]
@@ -56,7 +58,47 @@ def test_server_change_requires_password(server, iptv_store):
     assert http(server + "/api/iptv/settings", "POST", account)[0] == 200
     account.update(url="https://other.example", password="")
     assert http(server + "/api/iptv/settings", "POST", account)[0] == 400
-    assert json.loads(iptv_store.read_text())["url"] == "https://provider.example"
+    assert json.loads(iptv_store.read_text())["providers"][0]["url"] == "https://provider.example"
+
+
+def test_legacy_migration_multiple_providers_and_roles(server, iptv_store):
+    iptv_store.write_text(json.dumps({"url": "https://old.example", "username": "alice",
+                                     "password": "old-secret", "expires": ""}))
+    old = json.loads(http(server + "/api/iptv/providers")[1])["providers"][0]
+    assert old["id"] == "legacy" and old["has_password"]
+    assert "old-secret" not in json.dumps(old)
+    new = {"name": "Second", "url": "https://second.example", "username": "bob",
+           "password": "new-secret", "stream": True, "record": True}
+    status, body = http(server + "/api/iptv/providers", "POST", new)
+    assert status == 200 and "new-secret" not in body
+    second = json.loads(body)["provider"]
+    old.update(password="", stream=True, record=False)
+    status, _ = http(server + "/api/iptv/providers", "POST", old)
+    assert status == 200
+    data = json.loads(iptv_store.read_text())["providers"]
+    assert len(data) == 2 and data[0]["password"] == "old-secret"
+    assert data[0]["stream"] and not data[1]["stream"] and data[1]["record"]
+    status, _ = http(server + "/api/iptv/providers", "DELETE", {"id": second["id"]})
+    assert status == 200 and len(json.loads(iptv_store.read_text())["providers"]) == 1
+    assert http(server + "/api/iptv/providers", "DELETE", {"id": second["id"]})[0] == 404
+
+
+def test_legacy_api_does_not_remove_other_providers(server, iptv_store):
+    for name in ("One", "Two"):
+        data = {"name": name, "url": "https://provider.example", "username": name,
+                "password": name + "-secret", "stream": False, "record": False}
+        assert http(server + "/api/iptv/providers", "POST", data)[0] == 200
+    assert http(server + "/api/iptv/settings", "DELETE")[0] == 200
+    remaining = json.loads(http(server + "/api/iptv/providers")[1])["providers"]
+    assert [p["name"] for p in remaining] == ["Two"]
+
+
+def test_unknown_provider_is_not_created_or_modified(server, iptv_store):
+    data = {"id": "missing", "name": "Missing", "url": "https://provider.example",
+            "username": "alice", "password": "secret", "stream": True}
+    assert http(server + "/api/iptv/providers", "POST", data)[0] == 404
+    assert http(server + "/api/iptv/test", "POST", {"id": "missing"})[0] == 400
+    assert not iptv_store.exists()
 
 
 def test_connection_uses_saved_credentials_and_rejects_redirects(server, iptv_store):
@@ -98,3 +140,278 @@ def test_connection_uses_saved_credentials_and_rejects_redirects(server, iptv_st
         provider.shutdown()
         provider.server_close()
         thread.join()
+
+
+def test_catalogue_import_search_and_failed_refresh_preserves_cache(server, iptv_store, monkeypatch):
+    import gzip
+
+    from e2proxy import channels, iptv_catalog
+    failing = threading.Event()
+    epg_override = [None]
+    compressed = threading.Event()
+    bad_gzip = threading.Event()
+    requests = []
+
+    class Provider(http_server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            parsed = urllib.parse.urlsplit(self.path)
+            query = urllib.parse.parse_qs(parsed.query)
+            requests.append(query)
+            action = query.get("action", [""])[0]
+            if parsed.path == "/xmltv.php":
+                payload = epg_override[0] if epg_override[0] is not None else (
+                    b'<tv><channel id="at.news"/><programme channel="at.news" '
+                    b'start="20261205120000 +0000" stop="20261205130000 +0000">'
+                    b"<title>News</title></programme></tv>")
+                if compressed.is_set():
+                    payload = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff\xff" if bad_gzip.is_set() else gzip.compress(payload)
+            elif failing.is_set():
+                payload = b'{"error":"unavailable"}'
+            elif action == "get_live_streams":
+                payload = json.dumps([{"stream_id": 1, "name": "Österreich Nachrichten",
+                                       "epg_channel_id": "at.news", "direct_source": "secret-url"}]).encode()
+            elif action == "get_vod_streams":
+                payload = json.dumps([{"stream_id": 2, "name": "Film", "container_extension": "mkv"}]).encode()
+            else:
+                payload = json.dumps([{"series_id": 3, "name": "Serie"}]).encode()
+            self.send_response(200)
+            if parsed.path == "/xmltv.php" and compressed.is_set():
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, fmt, *args):
+            pass
+
+    provider = http_server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    thread = threading.Thread(target=provider.serve_forever, daemon=True)
+    thread.start()
+    try:
+        account = {"name": "Test", "url": f"http://127.0.0.1:{provider.server_port}",
+                   "username": "demo", "password": "top-secret"}
+        _, body = http(server + "/api/iptv/providers", "POST", account)
+        provider_id = json.loads(body)["provider"]["id"]
+        monkeypatch.setitem(channels.channel_cache, "last_update", time.time())
+
+        def refresh():
+            assert http(server + "/api/iptv/catalog/refresh", "POST", {"id": provider_id})[0] == 200
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                _, result = http(server + "/api/iptv/catalog/status?id=" + provider_id)
+                state = json.loads(result)
+                if not state["running"]:
+                    return state
+                time.sleep(0.02)
+            pytest.fail("Catalogue import did not finish")
+
+        assert refresh()["result"] is True
+        assert channels.channel_cache["last_update"] == 0
+        _, body = http(server + f"/api/iptv/catalog?id={provider_id}&kind=live&q=osterreich")
+        result = json.loads(body)
+        assert result["items"][0]["name"] == "Österreich Nachrichten"
+        assert "secret" not in body and "direct_source" not in body
+        assert requests[0]["password"] == ["top-secret"]
+        _, body = http(server + f"/api/iptv/catalog?id={provider_id}&kind=movies")
+        assert json.loads(body)["items"][0]["extension"] == "mkv"
+        epg_file = iptv_catalog.epg_path(provider_id)
+        with open(epg_file, "rb") as f:
+            epg = f.read()
+        assert b"<title>News</title>" in epg
+        compressed.set()
+        assert refresh()["result"] is True
+        for invalid in (b"<tv>", b"<tv/>",
+                        b'<!DOCTYPE tv [<!ENTITY x "x">]><tv><programme>&x;</programme></tv>',
+                        '<?xml version="1.0" encoding="UTF-16"?><tv/>'.encode("utf-16")):
+            epg_override[0] = invalid
+            state = refresh()
+            assert state["result"] is False and state["completed"] == ["live", "movies", "series"]
+            with open(epg_file, "rb") as f:
+                assert f.read() == epg
+        epg_override[0] = None
+        bad_gzip.set()
+        assert refresh()["result"] is False
+        with open(epg_file, "rb") as f:
+            assert f.read() == epg
+        compressed.clear()
+        with monkeypatch.context() as m:
+            m.setattr(iptv_catalog, "MAX_EPG", 50)
+            assert refresh()["result"] is False
+            with open(epg_file, "rb") as f:
+                assert f.read() == epg
+        failing.set()
+        assert refresh()["result"] is False
+        _, body = http(server + f"/api/iptv/catalog?id={provider_id}&kind=live")
+        assert json.loads(body)["items"][0]["id"] == "1"
+        assert iptv_catalog._jobs[provider_id]["completed"] == []
+    finally:
+        provider.shutdown()
+        provider.server_close()
+        thread.join()
+
+
+def test_imported_live_channels_are_available_without_satellite(iptv_store, monkeypatch):
+    from e2proxy import channels, iptv, iptv_catalog
+
+    account = {"name": "Provider", "url": "https://provider.example",
+               "username": "demo", "password": "secret", "stream": True}
+    provider_id = iptv.save_provider(type("Request", (), {"data": account})())["provider"]["id"]
+    with iptv_catalog._db() as db:
+        db.execute("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                   (provider_id, "live", "42", "News HD", "3", "news.xml", "ts", "news hd"))
+    monkeypatch.setattr(channels, "get_receivers", lambda: [])
+    result = channels.fetch_channels_from_receiver()
+    assert result == [{"name": "News HD", "ref": f"iptv:{provider_id}:42",
+                       "bouquet": "Provider", "source": "iptv", "provider_id": provider_id,
+                       "stream_id": "42", "epg_id": "news.xml", "category_id": "3"}]
+
+
+def test_iptv_stream_is_proxied_without_exposing_credentials(server, iptv_store, monkeypatch):
+    from e2proxy import http_proxy, iptv, iptv_catalog
+
+    requests = []
+
+    class Provider(http_server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            payload = b"live transport stream"
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp2t")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, fmt, *args):
+            pass
+
+    provider_server = http_server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    thread = threading.Thread(target=provider_server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        account = {"name": "Provider", "url": f"http://127.0.0.1:{provider_server.server_port}",
+                   "username": "test user", "password": "secret/pass", "stream": True}
+        provider_id = iptv.save_provider(type("Request", (), {"data": account})())["provider"]["id"]
+        with iptv_catalog._db() as db:
+            db.execute("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       (provider_id, "live", "42", "News HD", "", "", "ts", "news hd"))
+        monkeypatch.setattr(http_proxy, "get_favorites", lambda: [
+            {"ref": "1:0:1:NEWS:", "sources": [f"iptv:{provider_id}:42"], "name": "News HD"}])
+        url = server + "/stream?ref=" + urllib.parse.quote("1:0:1:NEWS:", safe="")
+        status, body = http(url)
+        assert status == 200 and body == "live transport stream"
+        assert requests == ["/live/test%20user/secret%2Fpass/42.ts"]
+        assert "secret" not in url
+    finally:
+        provider_server.shutdown()
+        provider_server.server_close()
+        thread.join()
+
+
+def test_provider_xmltv_merges_to_stable_channel_id(iptv_store, monkeypatch):
+    from e2proxy import epg, iptv, iptv_catalog
+
+    account = {"name": "Provider", "url": "https://provider.example",
+               "username": "demo", "password": "secret"}
+    provider_id = iptv.save_provider(type("Request", (), {"data": account})())["provider"]["id"]
+    channels = [{"name": "News HD", "ref": f"iptv:{provider_id}:42", "source": "iptv",
+                 "provider_id": provider_id, "epg_id": "news.xml"}]
+    target = iptv_catalog.epg_path(provider_id)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, "wb") as f:
+        f.write(b'<tv><channel id="news.xml"/><programme channel="news.xml" '
+                b'start="20261205120000 +0000" stop="20261205130000 +0000">'
+                b"<title>Provider News</title></programme></tv>")
+    monkeypatch.setattr(epg, "get_logo_for_epg", lambda name: "")
+    xml = epg.build_merged_xmltv(channels, {}, {}, {}, fetch_tmdb=False)
+    assert '<channel id="iptv_' + provider_id + '_42">' in xml
+    assert 'channel="iptv_' + provider_id + '_42"' in xml
+    assert "Provider News" in xml
+
+
+def test_provider_epg_run_works_without_satellite(iptv_store, monkeypatch, tmp_path):
+    from e2proxy import epg, iptv, iptv_catalog
+
+    account = {"name": "Provider", "url": "https://provider.example",
+               "username": "demo", "password": "secret"}
+    provider_id = iptv.save_provider(type("Request", (), {"data": account})())["provider"]["id"]
+    channel = {"name": "News HD", "ref": f"iptv:{provider_id}:42", "source": "iptv",
+               "provider_id": provider_id, "epg_id": "news.xml", "bouquet": "Provider"}
+    epg_file = iptv_catalog.epg_path(provider_id)
+    os.makedirs(os.path.dirname(epg_file), exist_ok=True)
+    with open(epg_file, "wb") as f:
+        f.write(b'<tv><channel id="news.xml"/><programme channel="news.xml" '
+                b'start="20261205120000 +0000" stop="20261205130000 +0000">'
+                b"<title>Provider News</title></programme></tv>")
+    monkeypatch.setattr(epg, "load_favorites", lambda: [{"ref": channel["ref"], "name": channel["name"]}])
+    monkeypatch.setattr(epg, "get_receivers", lambda: [])
+    monkeypatch.setattr(epg, "fetch_rytec_epg", lambda: {})
+    monkeypatch.setattr(epg, "get_logo_for_epg", lambda name: "")
+    monkeypatch.setattr(epg, "EPG_CACHE_FILE", str(tmp_path / "epg.xml"))
+    monkeypatch.setattr(epg, "EPG_RUNS_FILE", str(tmp_path / "runs.json"))
+    monkeypatch.setattr(epg, "channel_cache", {"channels": [channel], "last_update": 1})
+    monkeypatch.setattr(epg, "epg_cache", {"xml": None, "last_update": 0})
+    assert epg.run_epg_update(triggered_by="startup"), epg.epg_run_state["log"]
+    assert "Provider News" in epg.epg_cache["xml"]
+
+
+def test_epg_normalizes_legacy_favorite_reference(monkeypatch, tmp_path):
+    from e2proxy import epg
+
+    channel = {"name": "News", "ref": "1:0:1:NEWS:", "source": "sat"}
+    monkeypatch.setattr(epg, "load_favorites", lambda: [{"ref": "1_0_1_NEWS", "name": "News"}])
+    monkeypatch.setattr(epg, "get_receivers", lambda: [{"id": "receiver", "name": "Receiver"}])
+    monkeypatch.setattr(epg, "is_receiver_usable", lambda receiver: True)
+    monkeypatch.setattr(epg, "is_receiver_unhealthy", lambda receiver_id: False)
+    monkeypatch.setattr(epg, "fetch_epg_events_from_receiver", lambda receiver, refs: {
+        "1:0:1:NEWS:": [{"begin_timestamp": 1_800_000_000, "duration_sec": 3600,
+                         "title": "News"}]
+    } if refs == {"1:0:1:NEWS:"} else {})
+    monkeypatch.setattr(epg, "fetch_rytec_epg", lambda: {})
+    monkeypatch.setattr(epg, "get_logo_for_epg", lambda name: "")
+    monkeypatch.setattr(epg, "save_epg_to_disk", lambda xml: None)
+    monkeypatch.setattr(epg, "_save_tmdb_cache", lambda: None)
+    monkeypatch.setattr(epg, "EPG_RUNS_FILE", str(tmp_path / "runs.json"))
+    monkeypatch.setattr(epg, "channel_cache", {"channels": [channel], "last_update": 1})
+    monkeypatch.setattr(epg, "epg_cache", {"xml": None, "last_update": 0})
+
+    assert epg.run_epg_update(triggered_by="startup"), epg.epg_run_state["log"]
+    assert "News" in epg.epg_cache["xml"]
+
+
+def test_favorite_alternative_source_priority_and_openwebif_reference(iptv_store, monkeypatch):
+    from e2proxy import iptv, iptv_catalog, openwebif
+    from e2proxy.favorites import resolve_favorite_channel, source_refs
+
+    account = {"name": "Primary", "url": "https://provider.example",
+               "username": "demo", "password": "secret", "stream": True}
+    provider_id = iptv.save_provider(type("Request", (), {"data": account})())["provider"]["id"]
+    record_account = {"name": "Recorder", "url": "https://provider.example",
+                      "username": "record", "password": "secret", "record": True}
+    record_id = iptv.save_provider(type("Request", (), {"data": record_account})())["provider"]["id"]
+    iptv_ref = f"iptv:{provider_id}:42"
+    record_ref = f"iptv:{record_id}:43"
+    favorite = {"ref": "1:0:1:NEWS:", "sources": [record_ref, iptv_ref], "name": "News"}
+    assert source_refs(favorite, {provider_id}) == [iptv_ref, record_ref, favorite["ref"]]
+    assert source_refs(favorite, {record_id}) == [record_ref, iptv_ref, favorite["ref"]]
+    chosen = resolve_favorite_channel(
+        favorite,
+        [{"ref": favorite["ref"], "source": "sat"}, {"ref": iptv_ref, "source": "iptv"}],
+        {provider_id})
+    assert chosen["source"] == "iptv"
+    monkeypatch.setattr(openwebif, "load_favorites", lambda: [favorite])
+    monkeypatch.setattr(iptv_catalog, "get_live_channels",
+                        lambda: [{"ref": iptv_ref, "source": "iptv"}])
+    service_ref, _ = openwebif._owif_fav_list()[0]
+    assert openwebif._owif_sref_to_iptv(service_ref) == iptv_ref
+
+
+def test_favorite_api_persists_alternate_sources(server):
+    favorite = {"ref": "1:0:1:NEWS:", "sources": ["iptv:provider:42"],
+                "name": "News", "group": "Hybrid"}
+    status, body = http(server + "/api/favorites", "POST", [favorite])
+    assert status == 200 and json.loads(body)["ok"]
+    saved = json.loads(http(server + "/api/favorites")[1])
+    assert saved == [favorite]
+    invalid = {**favorite, "sources": [""]}
+    assert http(server + "/api/favorites", "POST", [invalid])[0] == 400
+    assert json.loads(http(server + "/api/favorites")[1]) == [favorite]

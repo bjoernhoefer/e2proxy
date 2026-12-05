@@ -126,19 +126,48 @@ First-time setup via the web UI at `http://your-server:8888/settings`:
 
 ### IPTV / VOD account
 
-In **Settings → IPTV / VOD**, enter the Xtream server's base URL (without username,
+In **Settings → IPTV / VOD**, add one or more providers, each with a name and the
+Xtream server's base URL (without username,
 password or query parameters), username and password; optionally add an expiry date.
 The date is informational: the settings tab warns from seven days before expiry and
 afterwards, but does not block access. Save before using **Test connection**, which
 checks authentication only. An empty password keeps the existing one; changing
-the server or username requires entering it again. Delete account removes the file.
+the server or username requires entering it again. Delete account removes only the
+selected provider.
 
-The password is stored **unencrypted** in `/data/iptv.json` with owner-only file
-permissions, separately from `/api/config`, and is not returned by the settings
+The previously configured single account is retained automatically. Use
+**Settings → Configuration → Channels & Sources** to maintain SAT and IPTV
+channels in named hybrid favorite folders. Matching source suggestions are only
+linked after you click the alternate-source button. Existing `/favorites` URLs
+remain available. When a favorite has several sources, a provider marked
+**Preferred for streaming** is tried first, then other IPTV sources, then SAT.
+
+Use **Import catalogue** for the selected provider to fetch its live channels,
+movies, series and XMLTV in the background. Search is local, accent-insensitive
+and paginated; a failed refresh retains the previous data for the failed part.
+The catalogue is limited to 16 MiB per list and the uncompressed XMLTV to 64 MiB;
+failure is reported if the provider exceeds the limits or returns invalid data.
+After a successful import, live channels can be passed through e2proxy to web,
+Plex's HDHomeRun lineup, and Dream Player via the e2proxy OpenWebif favorite list
+or M3U. e2proxy does not transcode these streams; clients may still request
+transcoding at their own playback server. The provider XMLTV is merged into
+e2proxy's XMLTV output on the next EPG run, including when no SAT receiver is
+available. Catalogue import is manual.
+
+Scheduled and manual recordings use the provider marked **Preferred for
+recording** when selecting among linked alternate sources. IPTV recordings use
+the existing e2proxy ffmpeg recorder and do not allocate a SAT tuner. Plex VOD
+library publication is not implemented: it requires a Plex-visible
+filesystem with correct file sizes and byte-range seeking, not an HTTP redirect
+or empty placeholder. That mount and its pi-ops deployment are a separate
+integration step and must be tested against a real Plex server and provider.
+
+The passwords are stored **unencrypted** in `/data/iptv.json` with owner-only file
+permissions, separately from `/api/config`, and are not returned by the settings
 API. The Web UI/API has no built-in authentication or TLS: restrict access to a
 trusted network and use HTTPS to the provider when available. HTTP provider URLs
-send credentials unencrypted. This step does not implement IPTV playback, catalogue
-imports, Plex VOD, or a VOD compatibility test.
+send credentials unencrypted. No provider connection limit is enforced yet;
+multiple clients may consume multiple provider connections.
 
 Other configuration is stored in `/data/config.json`.
 
@@ -148,7 +177,7 @@ Other configuration is stored in `/data/config.json`.
 |------|-----|-------------|
 | Main | `/` | Channel list, player, tuner status |
 | EPG Browser | `/epg-browser` | Interactive timeline with recording buttons |
-| Favorites | `/favorites` | Drag & drop channel ordering |
+| Sender & Sources | `/settings/senders` | Hybrid SAT/IPTV favorite folders and source matching; `/favorites` remains compatible |
 | Settings | `/settings` | Configuration, maintenance, EPG, recordings, usage report |
 | Help | `/help` | Feature overview, API reference, changelog |
 
@@ -488,6 +517,15 @@ sum by (kind) (count_over_time({container="e2proxy"} |= `DIAG event=ffmpeg_issue
 | `/data/logos/` | Channel logo cache |
 | `/data/custom_logos/` | Manually set favorite logos (uploaded/URL, PNG-converted) |
 | `/data/recorder/` | Recorder series rules + recordings (`series.json`, `recordings.json`) |
+
+`config.json` is host-local persistent configuration and is not included in the
+repository or image. At startup, e2proxy loads it first; only if it is missing or
+unreadable does it try `/data/config_default.json`. If neither can be loaded,
+e2proxy logs an error and starts with empty receivers and profiles. The offline
+WebUI self-check can still pass in that state; it does not validate receiver
+configuration. On `wien-streamer`, the host's `~/e2proxy/data/config.json` was
+confirmed to be valid JSON on 2026-12-05; `config_default.json` was absent.
+Tests and CI use isolated data, not the Pi's configuration or credentials.
 
 ## Deployment
 

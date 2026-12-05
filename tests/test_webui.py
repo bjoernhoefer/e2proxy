@@ -16,7 +16,9 @@ def _pages():
     from e2proxy.webui.page_epg import build_epg_browser
     from e2proxy.webui.page_settings import build_settings_ui
     return {"main": lambda: build_web_ui([]), "help": build_help_ui,
-            "favorites": lambda: build_favorites_ui([]), "epg": build_epg_browser,
+            "favorites": lambda: build_favorites_ui([]),
+            "settings-senders": lambda: build_favorites_ui([], settings_mode=True),
+            "epg": build_epg_browser,
             "settings": build_settings_ui}
 
 

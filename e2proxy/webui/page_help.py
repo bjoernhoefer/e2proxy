@@ -94,6 +94,12 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v6.0</b>
+          <span style="color:var(--muted);font-size:10px;margin-left:8px">2026-12-05</span>
+          <span style="color:var(--muted);font-size:10px;margin-left:8px">Mehrere IPTV-Anbieter</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)">Mehrere Xtream-Zugänge, Senderlisten und Provider-XMLTV können manuell importiert werden. Live-Sender laufen als Passthrough über e2proxy; bestätigte alternative Quellen in Favoriten bevorzugen IPTV, SAT bleibt Fallback. Der EPG-Lauf integriert Provider-XMLTV auch ohne SAT-Receiver. Aufnahmen wählen die bevorzugte Aufnahmequelle; Plex-VOD ist noch nicht angebunden.</div>
+        </div>
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v5.4</b>
           <span style="color:var(--muted);font-size:10px;margin-left:8px">2026-12-05</span>
           <span style="color:var(--muted);font-size:10px;margin-left:8px">Xtream-Zugang konfigurieren</span>

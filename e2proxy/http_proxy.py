@@ -31,7 +31,9 @@ from e2proxy.config import (
     is_receiver_locked,
     update_config,
 )
-from e2proxy.favorites import favorites_lock, get_favorites, load_favorites, save_favorites
+from e2proxy.favorites import (
+    favorites_lock, get_favorites, load_favorites, normalize_ref, save_favorites, source_refs,
+)
 from e2proxy.channels import channel_cache, channel_cache_lock, get_channels
 from e2proxy.logos import (
     CUSTOM_LOGO_DIR,
@@ -154,6 +156,68 @@ from e2proxy import receivers
 from e2proxy import interfaces
 from e2proxy import extensions
 import e2proxy.iptv  # noqa: F401  registers IPTV settings routes
+import e2proxy.iptv_catalog  # noqa: F401  registers catalogue routes
+
+
+def _serve_iptv_stream(handler, service_ref):
+    """Proxy one Xtream live stream without exposing account credentials."""
+    parts = service_ref.split(":", 2)
+    if len(parts) != 3 or not parts[1] or not parts[2]:
+        handler.send_text("Invalid IPTV channel reference", 400)
+        return True
+    from e2proxy import iptv, iptv_catalog
+
+    provider_id, item_id = parts[1], parts[2]
+    provider = iptv.get_provider(provider_id)
+    item = iptv_catalog.get_live_item(provider_id, item_id)
+    if not provider or not item:
+        return False
+    extension = item["extension"]
+    if not extension or not extension.isalnum():
+        extension = "ts"
+    path = "/live/{}/{}/{}.{}".format(
+        urllib.parse.quote(provider["username"], safe=""),
+        urllib.parse.quote(provider["password"], safe=""),
+        urllib.parse.quote(item_id, safe=""),
+        extension,
+    )
+    request = urllib.request.Request(
+        provider["url"] + path,
+        headers={"User-Agent": handler.headers.get("User-Agent", "e2proxy")},
+    )
+    try:
+        response = urllib.request.build_opener(iptv.NoRedirect).open(request, timeout=15)
+    except (OSError, urllib.error.URLError, ValueError):
+        log.warning("IPTV stream could not be opened for provider %s", provider_id)
+        return False
+
+    try:
+        content_type = response.headers.get("Content-Type", "video/mp2t")
+        content_type_lower = content_type.lower()
+        if (content_type_lower.startswith("text/") or
+                any(kind in content_type_lower for kind in ("json", "xml", "html"))):
+            response.close()
+            handler.send_text("Provider returned an invalid stream", 502)
+            return True
+        handler.send_response(200)
+        handler.send_header("Content-Type", content_type)
+        handler.send_header("Cache-Control", "no-cache")
+        handler.send_header("Connection", "close")
+        length = response.headers.get("Content-Length")
+        if length and length.isdecimal():
+            handler.send_header("Content-Length", length)
+        handler.end_headers()
+        while True:
+            chunk = response.read(64 * 1024)
+            if not chunk:
+                break
+            handler.wfile.write(chunk)
+    except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+        pass
+    finally:
+        response.close()
+    return True
+
 
 # ── HTTP Handler ──────────────────────────────────────────
 
@@ -277,17 +341,29 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/favorites":
-            if not isinstance(data, list):
-                self.send_json({"ok": False, "message": "Expected list"})
+            if not isinstance(data, list) or len(data) > 2000:
+                self.send_json({"ok": False, "message": "Expected a list of at most 2000 favorites"}, 400)
                 return
-            # Normalisiere alle Refs zu Doppelpunkt-Format (kompatibel mit Channel-Refs)
             for fav in data:
-                ref = fav.get("ref", "")
-                if "_" in ref and ":" not in ref:
-                    # Underscore-Ref → Doppelpunkt-Ref + trailing :
-                    fav["ref"] = ref.replace("_", ":")
-                    if not fav["ref"].endswith(":"):
-                        fav["ref"] += ":"
+                if (not isinstance(fav, dict) or not isinstance(fav.get("ref"), str) or
+                        len(fav["ref"]) > 500 or not isinstance(fav.get("name"), str) or
+                        not fav["name"].strip() or len(fav["name"]) > 500):
+                    self.send_json({"ok": False, "message": "Favorite needs a valid ref and name"}, 400)
+                    return
+                sources = fav.get("sources", [])
+                if (not isinstance(sources, list) or len(sources) > 20 or
+                        any(not isinstance(ref, str) or not ref or len(ref) > 500 for ref in sources)):
+                    self.send_json({"ok": False, "message": "Favorite sources are invalid"}, 400)
+                    return
+                for key in ("group", "category"):
+                    if key in fav and (not isinstance(fav[key], str) or len(fav[key]) > 100):
+                        self.send_json({"ok": False, "message": f"Favorite {key} is invalid"}, 400)
+                        return
+                fav_ref = normalize_ref(fav["ref"])
+                fav["ref"] = fav_ref
+                fav["sources"] = list(dict.fromkeys(
+                    normalized for ref in sources
+                    if (normalized := normalize_ref(ref)) != fav_ref))
             with favorites_lock:
                 ok = save_favorites(data)
             if ok:
@@ -656,6 +732,10 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
 
         if path == "/favorites":
             self.send_html(build_favorites_ui(get_channels()))
+            return
+
+        if path == "/settings/senders":
+            self.send_html(build_favorites_ui(get_channels(), settings_mode=True))
             return
 
         if path == "/epg-browser":
@@ -1480,6 +1560,27 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 pass
 
             service_ref = params["ref"][0].strip()
+            from e2proxy import iptv
+            role = params.get("source_role", ["stream"])[0]
+            role_key = "record" if role == "record" else "stream"
+            preferred_providers = {provider["id"] for provider in iptv.get_providers()
+                                   if provider.get(role_key)}
+            favorites = get_favorites()
+            source_options = next(
+                (source_refs(favorite, preferred_providers) for favorite in favorites
+                 if service_ref in source_refs(favorite)), [service_ref])
+            sat_fallback = None
+            for source_ref in source_options:
+                if source_ref.startswith("iptv:"):
+                    if _serve_iptv_stream(self, source_ref):
+                        return
+                else:
+                    sat_fallback = source_ref
+                    break
+            if not sat_fallback:
+                self.send_text("No working IPTV source for this favorite", 502)
+                return
+            service_ref = sat_fallback
             profile_name = params.get("profile", [get_default_profile()])[0]
             # Channel-Name aus Cache nachschlagen (Plex übergibt keinen name Parameter)
             _ch_lookup = {ch["ref"].rstrip("/"): ch["name"] for ch in get_channels()}

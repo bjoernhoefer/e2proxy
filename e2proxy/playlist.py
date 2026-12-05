@@ -3,7 +3,7 @@ import urllib.parse
 import urllib.request
 
 from e2proxy.config import get_config
-from e2proxy.favorites import load_favorites
+from e2proxy.favorites import load_favorites, normalize_ref, resolve_favorite_channel
 from e2proxy.logos import get_channel_logo
 
 # ── M3U Builder ───────────────────────────────────────────
@@ -22,24 +22,26 @@ def build_m3u(channels, profile_name, favorites_only=False):
 
     if favorites_only:
         favs = load_favorites()
-        fav_map = {f["ref"]: f for f in favs}
-        ch_map = {ch["ref"]: ch for ch in channels}
-        ch_list = [(i+1, ch_map[f["ref"]], f) for i, f in enumerate(favs) if f["ref"] in ch_map]
+        from e2proxy import iptv
+        preferred_providers = {provider["id"] for provider in iptv.get_providers()
+                               if provider.get("stream")}
+        ch_list = [(i + 1, channel, fav) for i, fav in enumerate(favs)
+                   if (channel := resolve_favorite_channel(fav, channels, preferred_providers))]
     else:
         ch_list = [(i+1, ch, {}) for i, ch in enumerate(channels)]
 
     for chno, ch, fav in ch_list:
-        ref_enc = urllib.parse.quote(ch["ref"])
-        name_enc = urllib.parse.quote(ch["name"])
-        name = ch["name"]
+        name = fav.get("name") or ch["name"]
+        name_enc = urllib.parse.quote(name)
         # Gruppe: custom group aus Favoriten > Bouquet vom Receiver
         group = fav.get("group", "") or ch.get("bouquet", "TV")
         # Logo aus Datenbank
         logo = get_channel_logo(name)
         # tvg-id muss exakt der channel id im XMLTV entsprechen
-        tvg_id = ch["ref"].rstrip("/").replace(":", "_")
+        favorite_ref = normalize_ref(fav.get("ref") or ch["ref"])
+        tvg_id = favorite_ref.rstrip("/").replace(":", "_")
         stream_url = (f'http://{proxy_host}:{proxy_port}/stream'
-                      f'?ref={ref_enc}&profile={urllib.parse.quote(profile_name)}&name={name_enc}')
+                      f'?ref={urllib.parse.quote(favorite_ref, safe="")}&profile={urllib.parse.quote(profile_name)}&name={name_enc}')
         logo_attr = f' tvg-logo="{logo}"' if logo else ''
         lines.append(
             f'#EXTINF:-1 tvg-chno="{chno}" tvg-id="{tvg_id}" tvg-name="{name}"{logo_attr} group-title="{group}",{name}'

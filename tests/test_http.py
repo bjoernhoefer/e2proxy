@@ -6,7 +6,8 @@ import pytest
 from conftest import http
 
 
-@pytest.mark.parametrize("path", ["/", "/help", "/favorites", "/epg-browser", "/settings"])
+@pytest.mark.parametrize("path", ["/", "/help", "/favorites", "/settings/senders",
+                                  "/epg-browser", "/settings"])
 def test_pages_render(server, path):
     status, body = http(server + path)
     assert status == 200 and "<html" in body.lower()

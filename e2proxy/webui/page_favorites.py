@@ -2,11 +2,15 @@
 import json
 
 from e2proxy.logs import log
-from e2proxy.favorites import get_favorites, save_favorites
+from e2proxy.favorites import get_favorites, normalize_ref, save_favorites
 from e2proxy.webui.base import html_page
 
-def build_favorites_ui(channels):
-    all_json = json.dumps([{"ref": c["ref"], "name": c["name"], "bouquet": c.get("bouquet","")} for c in channels], ensure_ascii=False)
+def build_favorites_ui(channels, settings_mode=False):
+    def script_json(value):
+        return (json.dumps(value, ensure_ascii=False).replace("<", "\\u003c")
+                .replace(">", "\\u003e").replace("&", "\\u0026"))
+
+    all_json = script_json([{"ref": c["ref"], "name": c["name"], "bouquet": c.get("bouquet","")} for c in channels])
     # Auto-Repair: Favoriten-Namen aus Channel-Cache korrigieren
     # Refs normalisieren: Favoriten nutzen _ (Underscores), Channels nutzen : (Doppelpunkte)
     def _norm_ref(r):
@@ -15,6 +19,9 @@ def build_favorites_ui(channels):
     raw_favs = get_favorites()
     repaired = 0
     for fav in raw_favs:
+        fav["ref"] = normalize_ref(fav.get("ref", ""))
+        fav["sources"] = [normalize_ref(ref) for ref in fav.get("sources", [])
+                          if isinstance(ref, str)]
         ref_norm = _norm_ref(fav.get("ref", ""))
         stored_name = fav.get("name", "")
         correct_name = all_by_ref.get(ref_norm)
@@ -26,7 +33,7 @@ def build_favorites_ui(channels):
     if repaired:
         save_favorites(raw_favs)
         log.info(f"Favorites names repaired: {repaired} entries corrected")
-    favs_json = json.dumps(raw_favs, ensure_ascii=False)
+    favs_json = script_json(raw_favs)
 
     css = """
 .main{display:flex;height:calc(100vh - 48px);overflow:hidden;}
@@ -52,6 +59,7 @@ def build_favorites_ui(channels):
 .fav-list{flex:1;overflow-y:auto;padding:3px 6px;}
 .fav-list::-webkit-scrollbar{width:3px;}
 .fav-list::-webkit-scrollbar-thumb{background:var(--border);border-radius:2px;}
+.fav-group-head{padding:9px 7px 4px;color:var(--accent);font-family:'JetBrains Mono',monospace;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.7px;}
 .fav-item{display:flex;align-items:center;gap:6px;padding:6px 6px;border-radius:4px;background:var(--surface2);margin-bottom:2px;cursor:grab;border:1px solid transparent;transition:all 0.1s;user-select:none;}
 .fav-item:hover{border-color:var(--border);}
 .fav-item.dragging{opacity:0.45;border-color:var(--accent);}
@@ -71,7 +79,8 @@ def build_favorites_ui(channels):
 <div class="header">
   <a class="logo" href="/" style="text-decoration:none">e2<span>proxy</span></a>
   <div class="header-right">
-    <a class="btn" href="/" data-i18n="nav.mainpage">← Main page</a>
+    <a class="btn" href="{'/settings' if settings_mode else '/'}">{'← Settings' if settings_mode else '← Main page'}</a>
+    {'<span style="font-size:11px;color:var(--muted)">Settings → Channels &amp; Sources</span>' if settings_mode else ''}
     <a class="btn" href="/playlist.m3u?profile=Web-SD&list=favorites" data-i18n="fav.export_m3u">↓ M3U Favorites</a>
     <button class="btn btn-primary" onclick="saveFavorites()">💾 <span data-i18n="common.save">Save</span></button>
   </div>
@@ -99,8 +108,17 @@ def build_favorites_ui(channels):
 const ALL = {all_json};
 let favs = {favs_json};
 let dragSrcIdx = null;
+const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
+const normalizeName = s => s.normalize('NFKD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase()
+  .replace(/\\b(hd|fhd|uhd|4k|sd)\\b/g,'').replace(/[^a-z0-9]+/g,' ').trim();
 
 function getFavRefs() {{ return new Set(favs.map(f=>f.ref)); }}
+function addSource(ref, idx) {{
+  const fav = favs[idx];
+  if (!fav.sources) fav.sources = [];
+  if (ref !== fav.ref && !fav.sources.includes(ref)) fav.sources.push(ref);
+  renderFavs(); renderAll(document.getElementById('search').value);
+}}
 
 function renderAll(filter) {{
   const favRefs = getFavRefs();
@@ -111,17 +129,29 @@ function renderAll(filter) {{
   ALL.forEach(ch => {{
     if (q && !ch.name.toLowerCase().includes(q) && !ch.bouquet.toLowerCase().includes(q)) return;
     visible++;
-    const isFav = favRefs.has(ch.ref);
+    const isFav = favRefs.has(ch.ref) || favs.some(f => (f.sources || []).includes(ch.ref));
+    const matches = isFav ? [] : favs.map((f, idx) => (normalizeName(f.name) === normalizeName(ch.name) ? idx : -1)).filter(idx => idx >= 0);
     const div = document.createElement('div');
     div.className = 'ch-item' + (isFav ? ' is-fav' : '');
     div.dataset.ref = ch.ref;
-    div.innerHTML = `<span class="ch-name">${{ch.name}}</span><span class="ch-bouquet">${{ch.bouquet.replace(/_/g,' ')}}</span><button class="btn-add" onclick="addFav('${{ch.ref}}','${{ch.name.replace(/'/g,"\\\\'")}}')" ${{isFav?'disabled title="Bereits Favorit"':'title="Hinzufügen"'}}>+</button>`;
+    const name = document.createElement('span');
+    name.className = 'ch-name'; name.textContent = ch.name;
+    const source = document.createElement('span');
+    source.className = 'ch-bouquet'; source.textContent = (ch.bouquet || '').replace(/_/g,' ');
+    const button = document.createElement('button');
+    button.className = 'btn-add';
+    button.disabled = isFav;
+    button.textContent = matches.length === 1 ? '↔' : '+';
+    button.title = matches.length === 1 ? 'Als alternative Quelle zu ' + favs[matches[0]].name
+      : isFav ? 'Bereits Favorit' : 'Hinzufügen';
+    button.addEventListener('click', () => matches.length === 1
+      ? addSource(ch.ref, matches[0]) : addFav(ch.ref, ch.name));
+    div.append(name, source, button);
     cont.appendChild(div);
   }});
   document.getElementById('all-count').textContent = visible + ' Sender';
 }}
 
-const GROUPS = ['', 'Hauptprogramme', '\u00d6ffentlich-Rechtlich', 'Nachrichten', 'Sport', 'Entertainment', 'Doku', 'Musik', 'Kinder', '\u00d6sterreich', 'International'];
 const CATEGORIES = [
   {{v:'',       l:'— Kategorie —'}},
   {{v:'series',       l:'📺 Serie'}},
@@ -141,13 +171,34 @@ function renderFavs() {{
   const empty = document.getElementById('fav-empty');
   if (favs.length === 0) {{ empty.style.display = 'block'; document.getElementById('fav-count').textContent = '0'; return; }}
   empty.style.display = 'none';
+  let lastGroup = null;
   favs.forEach((fav, idx) => {{
+    const group = fav.group || '';
+    if (group !== lastGroup) {{
+      const heading = document.createElement('div');
+      heading.className = 'fav-group-head';
+      heading.textContent = group || 'Unsorted';
+      list.appendChild(heading);
+      lastGroup = group;
+    }}
     const div = document.createElement('div');
     div.className = 'fav-item';
     div.draggable = true;
-    const grpOpts = GROUPS.map(g => `<option value="${{g}}" ${{(fav.group||'')==g?'selected':''}}>` + (g || '\u2014 Gruppe \u2014') + `</option>`).join('');
     const catOpts = CATEGORIES.map(c => `<option value="${{c.v}}" ${{(fav.category||'')==c.v?'selected':''}}>${{c.l}}</option>`).join('');
-    div.innerHTML = `<span class="drag-handle">\u2837</span><span class="fav-num">${{idx+1}}</span><span class="fav-name">${{fav.name}}</span><select class="fav-group-sel" onchange="setGroup(${{idx}},this.value)" title="Gruppe">${{grpOpts}}</select><select class="fav-group-sel" onchange="setCategory(${{idx}},this.value)" title="EPG-Kategorie" style="max-width:120px">${{catOpts}}</select><button class="btn-remove" onclick="removeFav(${{idx}})">\u2715</button>`;
+    const sourceCount = (fav.sources || []).length;
+    const sourceOptions = (fav.sources || []).map(ref => {{
+      const channel = ALL.find(ch => ch.ref === ref);
+      return `<option value="${{escapeHtml(ref)}}">${{escapeHtml(channel ? channel.name : ref)}}</option>`;
+    }}).join('');
+    div.innerHTML = `<span class="drag-handle">\u2837</span><span class="fav-num">${{idx+1}}</span><span class="fav-name">${{escapeHtml(fav.name)}}</span><input class="fav-group-sel" value="${{escapeHtml(group)}}" placeholder="Ordner" title="Frei benennbarer Favoriten-Ordner"><select class="fav-group-sel fav-category-sel" title="EPG-Kategorie" style="max-width:120px">${{catOpts}}</select>${{sourceCount ? `<select class="fav-group-sel fav-source-sel" id="fav-source-${{idx}}" title="Alternative Quelle">${{sourceOptions}}</select><button class="btn" data-unlink>−</button>` : ''}}<button class="btn-remove">\u2715</button>`;
+    const groupInput = div.querySelector('input');
+    groupInput.addEventListener('change', () => setGroup(idx, groupInput.value.trim()));
+    const categorySelect = div.querySelector('.fav-category-sel');
+    categorySelect.value = fav.category || '';
+    categorySelect.addEventListener('change', () => setCategory(idx, categorySelect.value));
+    const unlink = div.querySelector('[data-unlink]');
+    if (unlink) unlink.addEventListener('click', () => removeSource(idx));
+    div.querySelector('.btn-remove').addEventListener('click', () => removeFav(idx));
     div.addEventListener('dragstart', e => {{ dragSrcIdx=idx; div.classList.add('dragging'); e.dataTransfer.effectAllowed='move'; }});
     div.addEventListener('dragend', () => div.classList.remove('dragging'));
     div.addEventListener('dragover', e => {{ e.preventDefault(); div.classList.add('drag-over'); }});
@@ -182,8 +233,23 @@ function removeFav(idx) {{
   favs.splice(idx, 1);
   renderFavs(); renderAll(document.getElementById('search').value);
 }}
+function removeSource(idx) {{
+  const select = document.getElementById('fav-source-' + idx);
+  if (!select || !select.value) return;
+  favs[idx].sources = (favs[idx].sources || []).filter(ref => ref !== select.value);
+  renderFavs(); renderAll(document.getElementById('search').value);
+}}
 function filterCh(q) {{ renderAll(q); }}
 function saveFavorites() {{
+  document.querySelectorAll('.fav-item').forEach((row, idx) => {{
+    const group = row.querySelector('input');
+    const category = row.querySelector('.fav-category-sel');
+    if (favs[idx]) {{
+      favs[idx].group = group.value.trim();
+      favs[idx].category = category.value;
+    }}
+  }});
+  renderFavs();
   apiPost('/api/favorites', favs).then(d => {{
     showToast(d.ok ? '✓ Gespeichert!' : 'Fehler: '+(d.message||'?'), d.ok ? 'success' : 'error');
   }});
@@ -191,6 +257,6 @@ function saveFavorites() {{
 renderAll(); renderFavs();
 </script>
 """
-    return html_page("Favoriten", body, css)
+    return html_page("Sender & Quellen" if settings_mode else "Favoriten", body, css)
 
 
