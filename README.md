@@ -152,9 +152,11 @@ For a provider, click **Check catalogue size** first. It downloads the channels,
 movies and series lists to a private temporary directory, measures them, and
 keeps those files for **Import measured catalogue** (one provider at a time,
 for up to one hour).
-The configured provider limit defaults to 48 MiB total (preserving the former
-16 MiB allowance per list) and can be raised from 1 to 256 MiB. A separate hard
-cap of 256 MiB total bounds staged download data;
+Each provider has separate limits for channels, movies and series, each adjustable
+from 1 to 256 MiB. Existing providers inherit their old total limit for each list;
+new providers default to 48 MiB per list. The measurement and import process the
+lists sequentially, not in parallel. A separate hard cap of 256 MiB total bounds
+all staged download data regardless of the category limits;
 the temporary SQLite validation database is capped at 512 MiB per list. XMLTV
 is fetched during import and has its own 64 MiB uncompressed limit.
 **Import measured catalogue** reuses the staged lists and parses JSON one entry
@@ -166,6 +168,8 @@ An exact size check itself transfers the full catalogue lists and temporarily
 uses disk space; lists above the hard cap stop before import. Search is local,
 accent-insensitive and paginated; a failed refresh retains the previous data
 for the failed part.
+The limits bound data volume, not peak memory or disk use; existing channel caches,
+concurrent streams and SQLite processing also consume resources.
 During import, the UI and log show the current step, completed steps and a
 safe error category (plus relevant numeric details such as an HTTP status or
 limit and measured sizes). Logs also show item counts and duration. Provider responses, URLs,

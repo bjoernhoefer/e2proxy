@@ -47,6 +47,8 @@ def check_ui():
             assert 'id="tab-iptv"' in body and 'id="iptv-password"' in body, "IPTV settings missing"
             assert 'class="log-component"' in body and "logComponentQuery" in body, "log filter missing"
             assert "iptv.details" in body and "iptv.details_max" in body, "provider details missing"
+            for kind in ("live", "movies", "series"):
+                assert f'id="iptv-catalog-limit-{kind}"' in body, "category limit missing"
         if path == "/settings/senders":
             assert "Channels &amp; Sources" in body and "/api/favorites" in body
             assert "addSource(" in body and 'title="Frei benennbarer Favoriten-Ordner"' in body
@@ -73,6 +75,7 @@ def check_iptv_settings():
         assert iptv.save_provider(req)["ok"]
         providers = iptv.list_providers(req)["providers"]
         assert len(providers) == 2 and providers[1]["stream"] and "password" not in providers[1]
+        assert providers[1]["catalog_limits_mb"] == {"live": 48, "movies": 48, "series": 48}
         assert iptv.delete_settings(req)["ok"] and iptv.get_settings(req)["has_password"]
         req.data = {"id": providers[1]["id"]}
         assert iptv.delete_provider(req)["ok"] and not iptv.get_settings(req)["has_password"]
@@ -106,7 +109,10 @@ def check_iptv_catalog():
         deadline = time.monotonic() + 10
         while iptv_catalog.status(req)["running"] and time.monotonic() < deadline:
             time.sleep(0.05)
-        assert iptv_catalog.status(req)["result"] is True
+        state = iptv_catalog.status(req)
+        assert state["result"] is True
+        assert state["provider_limit_bytes"] == {kind: 48 * 1024 * 1024
+                                                   for kind in iptv.CATALOG_KINDS}
         req.data = {"id": provider_id}
         assert iptv_catalog.refresh(req)["ok"]
         deadline = time.monotonic() + 10
