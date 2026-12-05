@@ -153,6 +153,7 @@ from e2proxy.webui.page_settings import build_settings_ui
 from e2proxy import receivers
 from e2proxy import interfaces
 from e2proxy import extensions
+import e2proxy.iptv  # noqa: F401  registers IPTV settings routes
 
 # ── HTTP Handler ──────────────────────────────────────────
 

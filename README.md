@@ -21,6 +21,7 @@ Pure-stdlib Python package, runs in Docker on a Raspberry Pi, manages SAT receiv
 - **Favorites** — Drag & drop channel ordering with group/category assignments
 - **Editable Logos** — Set a custom logo per favorite (upload or URL), auto-converted to PNG via ffmpeg
 - **Bilingual UI** — English/German with browser language auto-detection
+- **IPTV account setup** — store an Xtream Codes server URL, username, password and optional expiry; test authentication without starting a stream
 - **Dark/Light Theme** — Switchable in settings
 
 ## Quick Start
@@ -123,7 +124,23 @@ First-time setup via the web UI at `http://your-server:8888/settings`:
 5. **TVDB API Key** — Optional, for series/episode detection in recordings
 6. **Plex Integration** — URL + token for automatic library refresh after recordings, and optional DVR guide reload after each EPG run
 
-All configuration stored in `/data/config.json`.
+### IPTV / VOD account
+
+In **Settings → IPTV / VOD**, enter the Xtream server's base URL (without username,
+password or query parameters), username and password; optionally add an expiry date.
+The date is informational: the settings tab warns from seven days before expiry and
+afterwards, but does not block access. Save before using **Test connection**, which
+checks authentication only. An empty password keeps the existing one; changing
+the server or username requires entering it again. Delete account removes the file.
+
+The password is stored **unencrypted** in `/data/iptv.json` with owner-only file
+permissions, separately from `/api/config`, and is not returned by the settings
+API. The Web UI/API has no built-in authentication or TLS: restrict access to a
+trusted network and use HTTPS to the provider when available. HTTP provider URLs
+send credentials unencrypted. This step does not implement IPTV playback, catalogue
+imports, Plex VOD, or a VOD compatibility test.
+
+Other configuration is stored in `/data/config.json`.
 
 ## Web UI
 

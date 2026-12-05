@@ -94,6 +94,12 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v5.4</b>
+          <span style="color:var(--muted);font-size:10px;margin-left:8px">2026-12-05</span>
+          <span style="color:var(--muted);font-size:10px;margin-left:8px">Xtream-Zugang konfigurieren</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)">Xtream-Zugang unter Einstellungen → IPTV / VOD speichern und Anmeldung testen; optionales Ablaufdatum warnt sieben Tage vorher und nach Ablauf, ohne zu sperren. Grundlage für spätere IPTV- und VOD-Funktionen; Streaming und Plex-VOD sind noch nicht implementiert.</div>
+        </div>
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v5.3.1</b>
           <span style="color:var(--muted);font-size:10px;margin-left:8px">2026-11-19</span>
           <span style="color:var(--muted);font-size:10px;margin-left:8px">Stabile Senderkennung für Plex</span>

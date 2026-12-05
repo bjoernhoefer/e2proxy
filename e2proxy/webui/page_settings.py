@@ -186,7 +186,7 @@ def build_settings_ui():
     css = """
 /* ── Tab Navigation ─────────────────────────────────── */
 .settings-wrap{max-width:960px;margin:0 auto;padding:24px;}
-.tabs{display:flex;gap:2px;border-bottom:1px solid var(--border);margin-bottom:24px;}
+.tabs{display:flex;flex-wrap:wrap;gap:2px;border-bottom:1px solid var(--border);margin-bottom:24px;}
 .tab-btn{font-family:'JetBrains Mono',monospace;font-size:11px;padding:8px 16px;background:none;border:none;color:var(--muted);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;transition:all 0.15s;}
 .tab-btn:hover{color:var(--text);}
 .tab-btn.active{color:var(--accent2);border-bottom-color:var(--accent);}
@@ -260,9 +260,32 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
     <button class="tab-btn" onclick="switchTab('maintenance', this)">🔧 <span data-i18n="set.tab_maint">Maintenance</span></button>
     <button class="tab-btn" onclick="switchTab('epg', this)">📅 EPG</button>
     <button class="tab-btn" onclick="switchTab('recording', this)">📹 <span data-i18n="set.tab_rec">Recordings</span></button>
+    <button class="tab-btn" onclick="switchTab('iptv', this)">IPTV / VOD</button>
     {recorder_ui.SETTINGS_TAB_BUTTON}
     <button class="tab-btn" onclick="switchTab('usage', this)">📊 <span data-i18n="set.tab_usage">Auswertung</span></button>
     <button class="tab-btn" onclick="switchTab('help', this)">📖 <span data-i18n="set.tab_api">API</span> / <span data-i18n="nav.help">Help</span></button>
+  </div>
+
+  <div class="tab-panel" id="tab-iptv">
+    <div class="card">
+      <div class="card-title">IPTV / VOD · Xtream Codes</div>
+      <p class="card-desc" data-i18n="iptv.description">Save the provider account and test the connection. Streaming and Plex VOD are not yet available.</p>
+      <div class="field"><label class="label" for="iptv-url" data-i18n="iptv.url">Server URL</label>
+        <input class="input" id="iptv-url" type="url" placeholder="https://provider.example" autocomplete="off"></div>
+      <div class="field"><label class="label" for="iptv-user" data-i18n="iptv.user">Username</label>
+        <input class="input" id="iptv-user" type="text" autocomplete="off"></div>
+      <div class="field"><label class="label" for="iptv-password" data-i18n="iptv.password">Password</label>
+        <input class="input" id="iptv-password" type="password" autocomplete="new-password">
+        <div class="card-desc" id="iptv-password-hint"></div></div>
+      <div class="field"><label class="label" for="iptv-expires" data-i18n="iptv.expires">Expiry date (optional)</label>
+        <input class="input" id="iptv-expires" type="date"></div>
+      <div id="iptv-warning" role="status" style="color:var(--amber);font-size:12px"></div>
+      <div class="flex">
+        <button class="btn btn-primary" onclick="saveIptv()" data-i18n="common.save">Save</button>
+        <button class="btn" onclick="testIptv()" data-i18n="iptv.test">Test connection</button>
+        <button class="btn btn-danger" onclick="deleteIptv()" data-i18n="iptv.delete">Delete account</button>
+      </div>
+    </div>
   </div>
 
   <!-- ── TAB: AUFNAHMEN ────────────────────────────────── -->
@@ -1323,6 +1346,52 @@ function switchTab(name, btn) {{
   if (name === 'recording') {{ loadTunerStatus(); loadRecordingStatus(); loadRecChannels(); loadCompressionStatus(); }}
   if (name === 'usage') {{ loadUsage(); loadSwitchStats(); }}
   if (name === 'recorder') rcdLoad();
+  if (name === 'iptv') loadIptv();
+}}
+
+async function loadIptv() {{
+  try {{
+    const r = await fetch('/api/iptv/settings');
+    if (!r.ok) throw new Error();
+    const d = await r.json();
+    document.getElementById('iptv-url').value = d.url;
+    document.getElementById('iptv-user').value = d.username;
+    document.getElementById('iptv-expires').value = d.expires;
+    document.getElementById('iptv-password').value = '';
+    document.getElementById('iptv-password-hint').textContent = d.has_password ? t('iptv.keep_password') : '';
+    document.getElementById('iptv-warning').textContent = d.warning ? t('iptv.' + d.warning) : '';
+  }} catch (e) {{ showToast(t('iptv.load_error'), 'error'); }}
+}}
+
+async function saveIptv() {{
+  const data = {{url: document.getElementById('iptv-url').value,
+    username: document.getElementById('iptv-user').value,
+    password: document.getElementById('iptv-password').value,
+    expires: document.getElementById('iptv-expires').value}};
+  try {{
+    const d = await apiPost('/api/iptv/settings', data);
+    if (!d.ok) {{ showToast(d.error || t('toast.error'), 'error'); return; }}
+    showToast(t('toast.saved'), 'success');
+    await loadIptv();
+  }} catch (e) {{ showToast(t('toast.error'), 'error'); }}
+}}
+
+async function testIptv() {{
+  try {{
+    const d = await apiPost('/api/iptv/test', {{}});
+    showToast(d.ok ? t('iptv.test_ok') : (d.error || t('toast.error')), d.ok ? 'success' : 'error');
+  }} catch (e) {{ showToast(t('toast.error'), 'error'); }}
+}}
+
+async function deleteIptv() {{
+  if (!confirm(t('iptv.delete_confirm'))) return;
+  try {{
+    const r = await fetch('/api/iptv/settings', {{method: 'DELETE'}});
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error();
+    showToast(t('toast.saved'), 'success');
+    await loadIptv();
+  }} catch (e) {{ showToast(t('toast.error'), 'error'); }}
 }}
 
 // ── Compression UI ──────────────────────────────────────────────────────────

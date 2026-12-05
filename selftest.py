@@ -44,6 +44,23 @@ def check_ui():
         if path == "/settings":   # v5.2/5.3: only receiver roles Stream / Record
             assert "applyReceiverRoles" in body and ">Record</th>" in body, "receiver roles missing"
             assert "<th>Default</th>" not in body, "legacy Default column still shown"
+            assert 'id="tab-iptv"' in body and 'id="iptv-password"' in body, "IPTV settings missing"
+
+
+def check_iptv_settings():
+    from e2proxy import iptv
+    from e2proxy.extensions import Request
+
+    with tempfile.TemporaryDirectory() as d, \
+         patch.object(iptv, "DATA_DIR", d), \
+         patch.object(iptv, "SETTINGS_FILE", os.path.join(d, "iptv.json")):
+        req = Request("POST", "/api/iptv/settings", {}, {
+            "url": "https://example.invalid", "username": "test", "password": "test",
+            "expires": ""}, "127.0.0.1")
+        assert iptv.save_settings(req)["ok"]
+        public = iptv.get_settings(req)
+        assert public["has_password"] and "password" not in public
+        assert iptv.delete_settings(req)["ok"] and not iptv.get_settings(req)["has_password"]
 
 
 def check_webui_selfcheck():
@@ -85,7 +102,8 @@ def check_transcode():
 
 
 def main():
-    checks = [("health", check_health), ("ui", check_ui), ("plex-lineup", check_plex_lineup),
+    checks = [("health", check_health), ("ui", check_ui), ("iptv-settings", check_iptv_settings),
+              ("plex-lineup", check_plex_lineup),
               ("webui-selfcheck", check_webui_selfcheck), ("transcode", check_transcode)]
     failed = 0
     for name, fn in checks:
