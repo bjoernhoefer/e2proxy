@@ -33,7 +33,7 @@ from e2proxy.config import (
     update_config,
 )
 from e2proxy.favorites import (
-    favorites_lock, get_favorites, load_favorites, normalize_ref, save_favorites, source_refs,
+    add_iptv_favorite, favorites_lock, get_favorites, load_favorites, normalize_ref, save_favorites, source_refs,
 )
 from e2proxy.channels import channel_cache, channel_cache_lock, get_channels, get_favorite_channels
 from e2proxy.logos import (
@@ -341,6 +341,11 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         if parsed.path == "/api/usage/reset":
             reset_usage_stats()
             self.send_json({"ok": True})
+            return
+
+        if parsed.path == "/api/favorites/add":
+            result, status = add_iptv_favorite(data)
+            self.send_json(result, status)
             return
 
         if parsed.path == "/api/favorites":

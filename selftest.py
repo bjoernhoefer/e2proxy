@@ -42,6 +42,8 @@ def check_ui():
     for path in ("/", "/settings", "/settings/senders", "/epg-browser"):
         status, body = get(path, timeout=15)
         assert status == 200 and "</html>" in body.lower(), f"{path}: {status}"
+        if path == "/":
+            assert "/api/favorites/add" in body and "btn-favorite" in body, "IPTV favorite action missing"
         if path == "/settings":   # v5.2/5.3: only receiver roles Stream / Record
             assert "applyReceiverRoles" in body and ">Record</th>" in body, "receiver roles missing"
             assert "<th>Default</th>" not in body, "legacy Default column still shown"
@@ -53,6 +55,7 @@ def check_ui():
         if path == "/settings/senders":
             assert "Channels &amp; Sources" in body and "/api/favorites" in body
             assert "addSource(" in body and 'title="Frei benennbarer Favoriten-Ordner"' in body
+            assert 'id="favorites-editor"' in body and "loadSectionPage(" in body, "bouquet browser missing"
 
 
 def check_iptv_settings():
@@ -80,6 +83,19 @@ def check_iptv_settings():
         assert iptv.delete_settings(req)["ok"] and iptv.get_settings(req)["has_password"]
         req.data = {"id": providers[1]["id"]}
         assert iptv.delete_provider(req)["ok"] and not iptv.get_settings(req)["has_password"]
+
+
+def check_iptv_favorite():
+    from e2proxy import favorites
+
+    with tempfile.TemporaryDirectory() as d, \
+         patch.object(favorites, "FAVORITES_FILE", os.path.join(d, "favorites.json")):
+        favorite = {"ref": "iptv:demo:42", "name": "Demo"}
+        result, status = favorites.add_iptv_favorite(favorite)
+        assert status == 200 and result["added"]
+        result, status = favorites.add_iptv_favorite(favorite)
+        assert status == 200 and not result["added"]
+        assert favorites.get_favorites() == [favorite]
 
 
 def check_iptv_catalog():
@@ -250,6 +266,7 @@ def check_transcode():
 
 def main():
     checks = [("health", check_health), ("ui", check_ui), ("iptv-settings", check_iptv_settings),
+              ("iptv-favorite", check_iptv_favorite),
               ("iptv-catalog", check_iptv_catalog), ("iptv-xmltv", check_iptv_xmltv),
               ("plex-lineup", check_plex_lineup), ("log-filter", check_log_filter),
               ("webui-selfcheck", check_webui_selfcheck), ("transcode", check_transcode)]

@@ -94,6 +94,11 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v6.7</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-05</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)">IPTV-Sender lassen sich direkt im Hauptfenster zu Favoriten hinzufügen. Die Favoritenverwaltung zeigt Bouquets einspaltig und lädt deren Sender erst beim Aufklappen, damit große Kataloge übersichtlich und schnell bleiben.</div>
+        </div>
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v6.6</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-05</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)">Bouquets laden ihre Sender erst beim Öffnen und portionsweise, damit große IPTV-Kataloge die Oberfläche nicht überladen. Favoritenordner lassen sich umbenennen und auflösen; EPG-Genre wird nicht mehr in der Senderverwaltung angezeigt.</div>

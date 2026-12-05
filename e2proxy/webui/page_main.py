@@ -1,10 +1,11 @@
 """WebUI: main page (channel list, player, tuner status)."""
+import json
 import urllib.parse
 import urllib.request
 from datetime import datetime
 
 from e2proxy.config import get_config, get_receivers, is_receiver_locked
-from e2proxy.favorites import get_favorites, resolve_favorite_channel
+from e2proxy.favorites import get_favorites, resolve_favorite_channel, source_refs
 from e2proxy.receivers import is_receiver_online, receiver_health_snapshot
 from e2proxy.recordings import _active_recordings, _active_recordings_lock
 from e2proxy.webui.base import html_page
@@ -85,6 +86,7 @@ def build_web_ui(channels):
 
     # Channel list
     favs = get_favorites()
+    favorite_refs = json.dumps(list({ref for fav in favs for ref in source_refs(fav)})).replace("<", "\\u003c")
     from e2proxy import iptv
     preferred_providers = {provider["id"] for provider in iptv.get_providers()
                            if provider.get("stream")}
@@ -155,8 +157,10 @@ def build_web_ui(channels):
 .channel-row.hidden{display:none;}
 .ch-name{font-size:13px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .ch-actions{display:flex;gap:3px;opacity:0;transition:opacity 0.1s;flex-shrink:0;}
-.channel-row:hover .ch-actions{opacity:1;}
-.btn-play,.btn-copy{background:none;border:1px solid var(--border);color:var(--text);width:24px;height:24px;border-radius:4px;cursor:pointer;font-size:11px;display:flex;align-items:center;justify-content:center;transition:all 0.1s;}
+.channel-row:hover .ch-actions,.channel-row:focus-within .ch-actions{opacity:1;}
+@media(hover:none){.ch-actions{opacity:1;}}
+.btn-play,.btn-copy,.btn-favorite{background:none;border:1px solid var(--border);color:var(--text);width:24px;height:24px;border-radius:4px;cursor:pointer;font-size:11px;display:flex;align-items:center;justify-content:center;transition:all 0.1s;}
+.btn-favorite:disabled{color:var(--accent);cursor:default;}
 .btn-play:hover{background:var(--accent);border-color:var(--accent);}
 .btn-copy:hover{background:var(--surface2);border-color:var(--accent);}
 .player-area{flex:1;display:flex;flex-direction:column;background:var(--bg);overflow:hidden;}
@@ -211,7 +215,7 @@ video{width:100%;height:100%;object-fit:contain;}
   <div class="sidebar">
     <div class="search-bar">
       <input class="search-input" id="search" type="text" data-i18n-ph="common.search" placeholder="Search channels…" oninput="filterChannels(this.value)" autocomplete="off">
-      <div class="stats" id="stats">{total} <span data-i18n="browse.favorite_count">Favoriten</span></div>
+      <div class="stats" id="stats"><span id="favorite-count">{total}</span> <span data-i18n="browse.favorite_count">Favoriten</span></div>
       <button class="btn" onclick="loadBouquets(renderBouquets, true)" data-i18n="browse.refresh_names">Bouquetnamen aktualisieren</button>
     </div>
     <div class="channel-list" id="channel-list">
@@ -244,6 +248,7 @@ video{width:100%;height:100%;object-fit:contain;}
 <script>
 {BOUQUET_JS}
 const PROXY = 'http://{proxy_host}:{proxy_port}';
+const favoriteRefs = new Set({favorite_refs});
 let activeRow = null;
 
 function getProfile() {{ return document.getElementById('profile-select').value; }}
@@ -288,7 +293,7 @@ function startPlay(row) {{
 
 document.getElementById('channel-list').addEventListener('click', e => {{
   const row = e.target.closest('.channel-row');
-  if (row && !e.target.closest('.btn-copy')) startPlay(row);
+  if (row && !e.target.closest('.btn-copy, .btn-favorite')) startPlay(row);
 }});
 
 function stopStream() {{
@@ -365,7 +370,7 @@ function renderBouquets(groups) {{
 }}
 
 let nextBouquetId = 0;
-function appendChannel(rows, ch) {{
+function appendChannel(rows, ch, canFavorite=true) {{
   const row = document.createElement('div');
   row.className = 'channel-row';
   row.dataset.ref = encodeURIComponent(ch.ref);
@@ -380,7 +385,65 @@ function appendChannel(rows, ch) {{
   const copy = document.createElement('button');
   copy.className = 'btn-copy'; copy.textContent = '⎘'; copy.title = 'URL kopieren';
   copy.addEventListener('click', () => copyStream(row.dataset.ref));
-  actions.append(play, copy); row.append(name, actions); rows.appendChild(row);
+  actions.append(play, copy);
+  if (canFavorite && ch.ref.startsWith('iptv:')) {{
+    const favorite = document.createElement('button');
+    favorite.className = 'btn-favorite';
+    favorite.disabled = favoriteRefs.has(ch.ref);
+    favorite.textContent = favorite.disabled ? '⭐' : '☆';
+    favorite.title = favorite.disabled ? t('fav.already') : t('fav.add_to');
+    favorite.setAttribute('aria-label', favorite.title);
+    favorite.addEventListener('click', () => addFavorite(ch, favorite));
+    actions.appendChild(favorite);
+  }}
+  row.append(name, actions); rows.appendChild(row);
+}}
+
+async function addFavorite(ch, button) {{
+  button.disabled = true;
+  try {{
+    const response = await fetch('/api/favorites/add', {{
+      method:'POST', headers:{{'Content-Type':'application/json'}}, body:JSON.stringify({{ref:ch.ref, name:ch.name}})
+    }});
+    const result = await response.json();
+    if (!response.ok || !result.ok) throw new Error(result.message || t('fav.add_error'));
+    favoriteRefs.add(ch.ref);
+    document.querySelectorAll('.channel-row').forEach(row => {{
+      if (row.dataset.ref !== encodeURIComponent(ch.ref)) return;
+      const star = row.querySelector('.btn-favorite');
+      if (star) {{
+        star.disabled = true; star.textContent = '⭐';
+        star.title = t('fav.already'); star.setAttribute('aria-label', star.title);
+      }}
+    }});
+    if (result.added) {{
+      let section = document.getElementById('group-favorites');
+      if (!section) {{
+        section = document.createElement('div');
+        section.id = 'group-favorites'; section.className = 'group-section open';
+        if (document.getElementById('search').value.trim()) section.style.display = 'none';
+        const label = document.createElement('div');
+        label.className = 'group-label';
+        const title = document.createElement('span'); title.textContent = '⭐ ' + t('fav.title');
+        const arrow = document.createElement('span'); arrow.className = 'group-arrow'; arrow.textContent = '▾';
+        const count = document.createElement('span'); count.className = 'group-count'; count.textContent = '0';
+        label.append(title, arrow, count);
+        label.addEventListener('click', () => toggleGroup(section.id));
+        const rows = document.createElement('div'); rows.className = 'group-rows';
+        section.append(label, rows);
+        document.getElementById('channel-list').prepend(section);
+      }}
+      appendChannel(section.querySelector('.group-rows'), ch, false);
+      const count = section.querySelector('.group-count');
+      count.textContent = String(Number(count.textContent) + 1);
+      const total = document.getElementById('favorite-count');
+      total.textContent = String(Number(total.textContent) + 1);
+    }}
+    showToast(t(result.added ? 'fav.added' : 'fav.already'), 'success');
+  }} catch (e) {{
+    button.disabled = false;
+    showToast(t('fav.add_error') + ': ' + e.message, 'error');
+  }}
 }}
 
 async function loadGroupPage(section) {{

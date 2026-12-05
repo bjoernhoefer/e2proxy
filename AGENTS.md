@@ -80,10 +80,11 @@ Read it via `gh api repos/bjoernhoefer/raspberrypi_management/contents/docs/stan
 | Transcoding | ffmpeg with libx264 + aac works in the image | selftest `transcode` |
 | Tuner sharing | a tuner is freed only by its last user; stale epochs ignored | `tests/test_core.py` |
 | Receiver roles | Stream/Record receiver preferred for its task, one per role, fallback → rest; legacy `default` flag migrated + removed | `tests/test_core.py`, `tests/test_http.py`, `tests/test_webui.py` (node click test) |
-| Bouquet browser | SAT/IPTV bouquets are listed without loading their IPTV channels; channel pages are bounded; provider memberships and favorites remain distinct | `tests/test_iptv.py`, `tests/test_webui.py`, selftest `iptv-catalog` |
+| Bouquet browser | SAT/IPTV bouquets are listed without loading their IPTV channels; the favorites page expands bouquets inline; channel pages are bounded; provider memberships and favorites remain distinct | `tests/test_iptv.py`, `tests/test_webui.py`, selftest `ui`/`iptv-catalog` |
 | OpenWebif | `e2length` is `MIN:SS` | `tests/test_core.py` |
 | Plex lineup | service identifiers, stream URLs and XMLTV associations remain stable across favorite changes | `tests/test_core.py`, `tests/test_plex_contract.py`, selftest `plex-lineup` |
 | IPTV account | multiple separate provider credentials; legacy account preserved; expiry warns without blocking; optional provider details exclude secrets | `tests/test_iptv.py`, selftest `iptv-settings` |
+| IPTV favorites | add from main page without overwriting existing favorites or duplicating alternative sources | `tests/test_iptv.py`, `tests/test_webui.py` (browser), selftest `iptv-favorite` |
 | IPTV catalogue | bounded size check; per-provider 1–256 MiB limits per category; sequential incremental JSON parsing; 256 MiB total download / 512 MiB scratch-db caps; one-hour private staging; failed refresh preserves the affected part | `tests/test_iptv.py`, `tests/test_webui.py`, selftest `iptv-catalog` |
 | IPTV diagnostics | explicit credential-bearing URL copy and bounded raw downloads; private temporary files cleaned; per-provider schema notes are documentation only | `tests/test_iptv.py`, `tests/test_webui.py`, selftest `iptv-catalog` |
 | Log filtering | live and file history can be filtered by component; legacy untagged lines remain visible; selftest reads a bounded recent slice, and rotation preserves legacy archives | `tests/test_http.py`, selftest `log-filter` |

@@ -50,6 +50,8 @@ def test_favorite_controls_fit_narrow_panel(monkeypatch, tmp_path):
     ], settings_mode=True)
     probe = """
 <script>
+document.getElementById('favorites-editor').open = true;
+renderFavs();
 const results = [300, 240].map(width => {
   const panel = document.querySelector('.fav-panel');
   panel.style.width = width + 'px';
@@ -113,13 +115,15 @@ window.onerror = message => { document.body.dataset.uiError = message; };
 (async () => {
   await new Promise(resolve => setTimeout(resolve, 100));
   const before = !window.calls.some(url => url.startsWith('/api/channel-bouquet?'));
-  const group = document.querySelector('#bouquets button, [data-bouquet] .group-label');
+  const group = document.querySelector('#bouquets summary, [data-bouquet] .group-label');
   if (!group) { document.body.dataset.uiError = 'missing bouquet'; return; }
   group.click();
   await new Promise(resolve => setTimeout(resolve, 100));
   const loaded = document.body.textContent.includes('Sky News');
   let preserved = true;
   if (document.getElementById('group-manager')) {
+    document.getElementById('favorites-editor').open = true;
+    renderFavs();
     document.getElementById('group-manager').value = 'Old';
     renameGroup();
     saveFavorites();
@@ -144,6 +148,202 @@ window.onerror = message => { document.body.dataset.uiError = message; };
     )
     assert result.returncode == 0, result.stderr[-1500:]
     assert 'data-ui-result="true,true,true"' in result.stdout, result.stdout[-3000:]
+
+
+@pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
+                    reason="headless Chrome/Chromium not installed")
+def test_favorites_bouquets_expand_inline_and_keep_editing(monkeypatch, tmp_path):
+    from e2proxy.webui import page_favorites
+
+    monkeypatch.setattr(page_favorites, "get_favorites", lambda: [{
+        "ref": "sat:1", "name": "Existing", "group": "Old", "category": "news",
+    }])
+    html = page_favorites.build_favorites_ui([], settings_mode=True)
+    stub = """
+<script>
+window.calls = [];
+window.saved = null;
+window.failedOnce = false;
+window.fetch = async (url, options) => {
+  window.calls.push(url);
+  let data = {ok:true};
+  if (url.includes('/api/channel-bouquets?source=iptv'))
+    data = {ok:true, missing_names:[], bouquets:[
+      {source:'iptv', provider:'p', provider_name:'Provider', id:'1', name:'News', count:51},
+      {source:'iptv', provider:'p', provider_name:'Provider', id:'2', name:'World', count:2},
+      {source:'iptv', provider:'p', provider_name:'Provider', id:'3', name:'Retry', count:1}]};
+  else if (url.includes('/api/channel-bouquets?source=sat'))
+    data = {ok:true, bouquets:[]};
+  else if (url.startsWith('/api/channel-bouquet?')) {
+    const params = new URL(url, location.href).searchParams;
+    if (params.get('category') === '1' && params.get('offset') === '0')
+      data = {ok:true, items:Array.from({length:50}, (_,i) => ({ref:'iptv:p:'+i,name:'News '+i})), more:true};
+    else if (params.get('category') === '1')
+      data = {ok:true, items:[{ref:'iptv:p:50',name:'News 50'}], more:false};
+    else if (params.get('category') === '3' && !window.failedOnce) {
+      window.failedOnce = true;
+      return {ok:false, json:async () => ({ok:false})};
+    } else if (params.get('category') === '3')
+      data = {ok:true, items:[{ref:'iptv:p:retry',name:'Recovered'}], more:false};
+    else data = {ok:true, items:[{ref:'iptv:p:0',name:'News 0'}, {ref:'iptv:p:other',name:'Other'}], more:false};
+  } else if (url.startsWith('/api/channel-search?'))
+    data = {ok:true, items:[{ref:'iptv:p:other',name:'Other',bouquet:'World'}], more:false};
+  else if (url === '/api/favorites') window.saved = JSON.parse(options.body);
+  return {ok:true, json:async () => data};
+};
+</script>
+"""
+    probe = """
+<script>
+window.onerror = message => { document.body.dataset.uiError = message; };
+(async () => {
+  const wait = () => new Promise(resolve => setTimeout(resolve, 100));
+  await wait();
+  const sections = [...document.querySelectorAll('#bouquets details')];
+  const initial = sections.length === 3 && sections.every(s => !s.open && !s.querySelector('.ch-item'))
+    && !document.querySelector('.fav-item') && !window.calls.some(u => u.startsWith('/api/channel-bouquet?'));
+  sections[0].querySelector('summary').click();
+  await wait();
+  const first = sections[0].querySelectorAll('.ch-item').length === 50
+    && sections[1].querySelectorAll('.ch-item').length === 0;
+  sections[0].querySelector('.channel-add').click();
+  sections[0].querySelector('.more-channels').click();
+  await wait();
+  const paged = sections[0].querySelectorAll('.ch-item').length === 51
+    && !sections[0].querySelector('.more-channels');
+  sections[0].querySelector('summary').click();
+  await wait();
+  sections[0].querySelector('summary').click();
+  await wait();
+  const cached = window.calls.filter(u => u.startsWith('/api/channel-bouquet?')).length === 2;
+  await loadBouquets(renderBouquets, true);
+  const refreshed = document.querySelector('#bouquets details') === sections[0] && sections[0].open
+    && sections[0].querySelectorAll('.ch-item').length === 51;
+  sections[1].querySelector('summary').click();
+  await wait();
+  const rows = [...sections[1].querySelectorAll('.ch-item')];
+  const duplicate = rows[0].querySelector('.channel-add').disabled;
+  document.getElementById('source-tools').open = true;
+  renderSourceTargets();
+  document.getElementById('source-target').value = 'sat:1';
+  rows[1].querySelector('.channel-link').click();
+  const linked = rows[1].querySelector('.channel-add').disabled;
+  sections[2].querySelector('summary').click();
+  await wait();
+  const retryButton = sections[2].querySelector('.more-channels');
+  const failed = !!retryButton && document.getElementById('toast').className.includes('error');
+  retryButton.click();
+  await wait();
+  const retried = failed && sections[2].querySelector('.ch-name').textContent === 'Recovered';
+  document.getElementById('favorites-editor').open = true;
+  renderFavs();
+  const folder = document.querySelectorAll('.fav-item input')[1];
+  folder.value = 'New folder';
+  folder.dispatchEvent(new Event('change'));
+  saveFavorites();
+  await wait();
+  const saved = window.saved.length === 2 && window.saved[0].category === 'news'
+    && window.saved[0].sources.includes('iptv:p:other') && window.saved[1].group === 'New folder';
+  const search = document.getElementById('search');
+  search.value = 'Other'; search.dispatchEvent(new Event('input'));
+  await new Promise(resolve => setTimeout(resolve, 400));
+  const searched = document.getElementById('bouquets').hidden
+    && document.querySelector('#search-results .ch-name').textContent === 'Other';
+  search.value = ''; search.dispatchEvent(new Event('input'));
+  const restored = !document.getElementById('bouquets').hidden && sections[0].open;
+  document.body.dataset.uiResult = [initial,first,paged,cached,refreshed,duplicate,linked,retried,saved,searched,restored].join(',');
+})();
+</script>
+"""
+    page = tmp_path / "favorites-expand.html"
+    page.write_text(html.replace("</head>", stub + "</head>").replace("</body>", probe + "</body>"),
+                    encoding="utf-8")
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    result = subprocess.run(
+        [browser, "--headless", "--no-sandbox", "--disable-gpu",
+         "--disable-dev-shm-usage", "--host-resolver-rules=MAP * ~NOTFOUND",
+         f"--user-data-dir={tmp_path / 'chrome'}", "--window-size=375,800",
+         "--virtual-time-budget=5000", "--dump-dom", page.as_uri()],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr[-1500:]
+    assert 'data-ui-result="true,true,true,true,true,true,true,true,true,true,true"' in result.stdout, result.stdout[-3000:]
+
+
+@pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
+                    reason="headless Chrome/Chromium not installed")
+def test_main_page_adds_iptv_favorite_without_starting_playback(monkeypatch, tmp_path):
+    from e2proxy.webui import page_main
+
+    monkeypatch.setattr(page_main, "get_favorites", lambda: [{
+        "ref": "sat:1", "name": "News", "sources": ["iptv:p:existing"],
+    }])
+    html = page_main.build_web_ui([])
+    stub = """
+<script>
+window.addCalls = [];
+window.fetch = async (url, options) => {
+  let data = {ok:true};
+  if (url.includes('/api/channel-bouquets?source=iptv'))
+    data = {ok:true, missing_names:[], bouquets:[
+      {source:'iptv', provider:'p', provider_name:'Provider', id:'1', name:'News', count:3}]};
+  else if (url.includes('/api/channel-bouquets?source=sat'))
+    data = {ok:true, bouquets:[]};
+  else if (url.startsWith('/api/channel-bouquet?'))
+    data = {ok:true, items:[
+      {ref:'iptv:p:existing', name:'Already'},
+      {ref:'iptv:p:new', name:'New & News'},
+      {ref:'iptv:p:failure', name:'Failure'}], more:false};
+  else if (url === '/api/favorites/add') {
+    const item = JSON.parse(options.body);
+    window.addCalls.push(item);
+    if (item.ref === 'iptv:p:failure') return {ok:false, json:async () => ({ok:false, message:'failed'})};
+    data = {ok:true, added:true};
+  }
+  return {ok:true, json:async () => data};
+};
+</script>
+"""
+    probe = """
+<script>
+window.onerror = message => { document.body.dataset.uiError = message; };
+(async () => {
+  await new Promise(resolve => setTimeout(resolve, 100));
+  document.querySelector('[data-bouquet] .group-label').click();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const rows = [...document.querySelectorAll('[data-bouquet] .channel-row')];
+  const already = rows[0].querySelector('.btn-favorite').disabled;
+  rows[1].querySelector('.btn-favorite').click();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const added = window.addCalls.length === 1 && window.addCalls[0].ref === 'iptv:p:new'
+    && window.addCalls[0].name === 'New & News'
+    && rows[1].querySelector('.btn-favorite').disabled
+    && document.querySelector('#group-favorites .ch-name').textContent === 'New & News'
+    && document.querySelector('#group-favorites .group-count').textContent === '1'
+    && document.getElementById('favorite-count').textContent === '1';
+  const notPlaying = activeRow === null && !document.getElementById('player').getAttribute('src');
+  rows[2].querySelector('.btn-favorite').click();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const failed = !rows[2].querySelector('.btn-favorite').disabled
+    && document.getElementById('toast').className.includes('error')
+    && document.querySelector('#group-favorites .group-count').textContent === '1';
+  document.body.dataset.uiResult = [already, added, notPlaying, failed].join(',');
+})();
+</script>
+"""
+    page = tmp_path / "main.html"
+    page.write_text(html.replace("</head>", stub + "</head>").replace("</body>", probe + "</body>"),
+                    encoding="utf-8")
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    result = subprocess.run(
+        [browser, "--headless", "--no-sandbox", "--disable-gpu",
+         "--disable-dev-shm-usage", "--host-resolver-rules=MAP * ~NOTFOUND",
+         f"--user-data-dir={tmp_path / 'chrome'}", "--virtual-time-budget=3000",
+         "--dump-dom", page.as_uri()],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr[-1500:]
+    assert 'data-ui-result="true,true,true,true"' in result.stdout, result.stdout[-3000:]
 
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
