@@ -138,7 +138,9 @@ selected provider.
 The previously configured single account is retained automatically. Use
 **Settings → Configuration → Channels & Sources** to maintain SAT and IPTV
 channels in named hybrid favorite folders. Matching source suggestions are only
-linked after you click the alternate-source button. Existing `/favorites` URLs
+linked after you click the alternate-source button. Favorite controls wrap onto
+additional lines in narrow panels so folder, category and source controls remain
+accessible. Existing `/favorites` URLs
 remain available. When a favorite has several sources, a provider marked
 **Preferred for streaming** is tried first, then other IPTV sources, then SAT.
 

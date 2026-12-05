@@ -60,16 +60,15 @@ def build_favorites_ui(channels, settings_mode=False):
 .fav-list::-webkit-scrollbar{width:3px;}
 .fav-list::-webkit-scrollbar-thumb{background:var(--border);border-radius:2px;}
 .fav-group-head{padding:9px 7px 4px;color:var(--accent);font-family:'JetBrains Mono',monospace;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.7px;}
-.fav-item{display:flex;align-items:center;gap:6px;padding:6px 6px;border-radius:4px;background:var(--surface2);margin-bottom:2px;cursor:grab;border:1px solid transparent;transition:all 0.1s;user-select:none;}
+.fav-item{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 6px;border-radius:4px;background:var(--surface2);margin-bottom:2px;cursor:grab;border:1px solid transparent;transition:all 0.1s;user-select:none;}
 .fav-item:hover{border-color:var(--border);}
 .fav-item.dragging{opacity:0.45;border-color:var(--accent);}
 .fav-item.drag-over{border-color:var(--accent);background:var(--surface);}
 .drag-handle{color:var(--muted);font-size:13px;cursor:grab;flex-shrink:0;}
-.fav-name{font-size:12px;flex:1 1 auto;min-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.fav-name{font-size:12px;flex:1 1 calc(100% - 50px);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .fav-num{font-family:'JetBrains Mono',monospace;font-size:9px;color:var(--muted);width:18px;flex-shrink:0;text-align:right;}
-.btn-remove{background:none;border:1px solid transparent;color:var(--red);width:20px;height:20px;border-radius:3px;cursor:pointer;font-size:11px;display:flex;align-items:center;justify-content:center;flex-shrink:0;opacity:0;transition:all 0.1s;}
+.btn-remove{background:none;border:1px solid transparent;color:var(--red);width:20px;height:20px;border-radius:3px;cursor:pointer;font-size:11px;display:flex;align-items:center;justify-content:center;flex-shrink:0;transition:all 0.1s;}
 .fav-group-sel{background:var(--surface);border:1px solid var(--border);color:var(--muted);padding:2px 4px;border-radius:3px;font-size:9px;font-family:'JetBrains Mono',monospace;cursor:pointer;outline:none;flex-shrink:0;width:80px;}
-.fav-item:hover .btn-remove{opacity:1;}
 .btn-remove:hover{background:var(--red);color:white;border-color:var(--red);}
 .empty-fav{padding:30px 16px;text-align:center;color:var(--muted);font-size:12px;font-family:'JetBrains Mono',monospace;}
 @media(max-width:700px){.main{flex-direction:column;height:auto;}.fav-panel{width:100%;border-top:1px solid var(--border);height:50vh;}.panel{height:50vh;}}

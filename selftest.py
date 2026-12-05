@@ -47,6 +47,7 @@ def check_ui():
             assert 'id="tab-iptv"' in body and 'id="iptv-password"' in body, "IPTV settings missing"
         if path == "/settings/senders":
             assert "Channels &amp; Sources" in body and "/api/favorites" in body
+            assert "addSource(" in body and 'title="Frei benennbarer Favoriten-Ordner"' in body
 
 
 def check_iptv_settings():
