@@ -83,7 +83,7 @@ Read it via `gh api repos/bjoernhoefer/raspberrypi_management/contents/docs/stan
 | OpenWebif | `e2length` is `MIN:SS` | `tests/test_core.py` |
 | Plex lineup | service identifiers, stream URLs and XMLTV associations remain stable across favorite changes | `tests/test_core.py`, `tests/test_plex_contract.py`, selftest `plex-lineup` |
 | IPTV account | multiple separate provider credentials; legacy account preserved; expiry warns without blocking; optional provider details exclude secrets | `tests/test_iptv.py`, selftest `iptv-settings` |
-| IPTV catalogue | exact bounded size check; per-provider 1–256 MiB total limit; incremental JSON parsing; 256 MiB download / 512 MiB scratch-db caps; one-hour private staging; failed refresh preserves the affected part | `tests/test_iptv.py`, `tests/test_webui.py`, selftest `iptv-catalog` |
+| IPTV catalogue | bounded size check; per-provider 1–256 MiB limits per category; sequential incremental JSON parsing; 256 MiB total download / 512 MiB scratch-db caps; one-hour private staging; failed refresh preserves the affected part | `tests/test_iptv.py`, `tests/test_webui.py`, selftest `iptv-catalog` |
 | Log filtering | live and file history can be filtered by component; legacy untagged lines remain visible | `tests/test_http.py`, selftest `log-filter` |
 | IPTV playback/recording | live streams are proxied without exposing credentials; stream/record provider roles win among confirmed alternatives, SAT is fallback; Dream Player and Plex lineups keep stable favorite IDs | `tests/test_iptv.py`, `tests/test_core.py`, `tests/test_plex_contract.py` |
 | EPG | provider XMLTV merges by provider channel ID, works without SAT, and a run without data keeps the previous EPG | `tests/test_core.py`, `tests/test_iptv.py` |

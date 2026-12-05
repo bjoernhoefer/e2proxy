@@ -91,7 +91,8 @@ window.fetch = async (url) => {
   let data = {};
   if (url === '/api/iptv/providers') data = {providers: [{
     id:'demo', name:'Demo', url:'https://example.invalid', username:'demo',
-    expires:'', stream:false, record:false, has_password:true, warning:'', catalog_limit_mb:16
+    expires:'', stream:false, record:false, has_password:true, warning:'',
+    catalog_limits_mb:{live:16,movies:32,series:48}
   }]};
   else if (url === '/api/iptv/test') {
     window.detailCalls++;
@@ -105,8 +106,9 @@ window.fetch = async (url) => {
   } else if (url.startsWith('/api/iptv/catalog/status?')) {
     data = window.catalogMode === 'inspect'
       ? {ok:true, running:false, result:true, completed:[], mode:'inspect',
-         sizes:{live:1024, movies:2048, series:512}, total_bytes:3584,
-         provider_limit_bytes:16*1024*1024}
+         sizes:{live:20*1024*1024, movies:72*1024*1024, series:71*1024*1024},
+         total_bytes:163*1024*1024,
+         provider_limit_bytes:{live:16*1024*1024,movies:32*1024*1024,series:48*1024*1024}}
       : {ok:true, running:false, result:true, completed:['live','movies','series','epg'],
          mode:'import', sizes:{live:1024, movies:2048, series:512}, total_bytes:3584};
   } else if (url.startsWith('/api/iptv/catalog?')) data = {ok:true, items:[], more:false};
@@ -127,7 +129,8 @@ window.onerror = (message) => { document.body.dataset.uiError = message; };
   const text = panel.textContent;
   const controls = document.querySelectorAll('.log-component');
   controls.forEach(el => { el.checked = ['iptv', 'recorder'].includes(el.value); });
-  const limit = document.getElementById('iptv-catalog-limit').value;
+  const limits = ['live','movies','series'].map(kind =>
+    document.getElementById('iptv-catalog-limit-' + kind).value).join(',');
   await inspectIptvCatalog();
   await new Promise(resolve => setTimeout(resolve, 600));
   const measured = document.getElementById('iptv-catalog-status').textContent;
@@ -138,8 +141,10 @@ window.onerror = (message) => { document.body.dataset.uiError = message; };
     before === 0, window.detailCalls === 1,
     text.includes('Maximum connections: 2'), text.includes('Active connections: 1'),
     text.includes('Not reported'), logComponentQuery() === '&component=iptv&component=recorder',
-    limit === '16', measured.includes('Channels: 1024 B'),
-    measured.includes('Total: 3.5 KB'), imported.includes('Catalogue imported.')
+    limits === '16,32,48', measured.includes('Channels: 20.0 MB'),
+    measured.includes('Total: 163.0 MB'),
+    measured.split("These lists exceed").length === 2,
+    measured.includes('Channels, Movies, Series'), imported.includes('Catalogue imported.')
   ].join(',');
   } catch (e) {
     document.body.dataset.uiError = e.stack || String(e);
@@ -159,7 +164,7 @@ window.onerror = (message) => { document.body.dataset.uiError = message; };
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr[-1500:]
-    assert 'data-ui-result="true,true,true,true,true,true,true,true,true,true"' in result.stdout, result.stdout[-2000:]
+    assert 'data-ui-result="true,true,true,true,true,true,true,true,true,true,true,true"' in result.stdout, result.stdout[-2000:]
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node not installed")

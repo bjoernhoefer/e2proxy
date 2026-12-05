@@ -101,16 +101,38 @@ def test_provider_catalog_limit_is_bounded_and_persisted(server, iptv_store):
     status, body = http(server + "/api/iptv/providers", "POST", data)
     assert status == 200
     provider = json.loads(body)["provider"]
-    assert provider["catalog_limit_mb"] == 48
-    data.update(id=provider["id"], password="", catalog_limit_mb=256)
+    assert provider["catalog_limits_mb"] == {"live": 48, "movies": 48, "series": 48}
+    limits = {"live": 32, "movies": 128, "series": 256}
+    data.update(id=provider["id"], password="", catalog_limits_mb=limits)
     status, body = http(server + "/api/iptv/providers", "POST", data)
     assert status == 200
     provider = json.loads(body)["provider"]
-    assert provider["catalog_limit_mb"] == 256
-    assert json.loads(iptv_store.read_text())["providers"][0]["catalog_limit_mb"] == 256
+    assert provider["catalog_limits_mb"] == limits
+    assert json.loads(iptv_store.read_text())["providers"][0]["catalog_limits_mb"] == limits
     for invalid in (0, 257, True, 1.5, "32"):
-        data["catalog_limit_mb"] = invalid
+        data["catalog_limits_mb"] = {**limits, "movies": invalid}
         assert http(server + "/api/iptv/providers", "POST", data)[0] == 400
+    for invalid in ({}, {"live": 1, "movies": 1, "series": 1, "other": 1}, [], None):
+        data["catalog_limits_mb"] = invalid
+        assert http(server + "/api/iptv/providers", "POST", data)[0] == 400
+
+
+def test_legacy_catalog_limit_migrates_independently_for_each_provider(server, iptv_store):
+    iptv_store.write_text(json.dumps({"providers": [
+        {"id": "one", "name": "One", "url": "https://example.test",
+         "username": "u", "password": "p", "catalog_limit_mb": 80},
+        {"id": "two", "name": "Two", "url": "https://example.test",
+         "username": "u", "password": "p", "catalog_limit_mb": 32}]}))
+    _, body = http(server + "/api/iptv/providers")
+    one, two = json.loads(body)["providers"]
+    assert one["catalog_limits_mb"] == {"live": 80, "movies": 80, "series": 80}
+    assert two["catalog_limits_mb"] == {"live": 32, "movies": 32, "series": 32}
+    one.update(password="", catalog_limits_mb={"live": 25, "movies": 90, "series": 90})
+    assert http(server + "/api/iptv/providers", "POST", one)[0] == 200
+    _, body = http(server + "/api/iptv/providers")
+    one, two = json.loads(body)["providers"]
+    assert one["catalog_limits_mb"] == {"live": 25, "movies": 90, "series": 90}
+    assert two["catalog_limits_mb"] == {"live": 32, "movies": 32, "series": 32}
 
 
 def test_catalogue_json_is_decoded_incrementally_with_an_item_bound(monkeypatch):
@@ -413,14 +435,16 @@ def test_catalogue_size_check_reuses_staged_files_after_limit_change(
     from e2proxy import iptv_catalog
 
     account = {"name": "Large", "url": "https://provider.example", "username": "demo",
-               "password": "secret", "catalog_limit_mb": 1}
+               "password": "secret", "catalog_limits_mb": {"live": 1, "movies": 1, "series": 1}}
     status, body = http(server + "/api/iptv/providers", "POST", account)
     assert status == 200
     provider_id = json.loads(body)["provider"]["id"]
     downloaded = []
+    imported_kinds = []
 
     def fake_download(provider, kind, path, byte_limit, progress):
-        payload = b" " * (1024 * 1024 + 8) + b"[]" if kind == "live" else b"[]"
+        size = 1024 * 1024 + 8 if kind == "live" else 600 * 1024
+        payload = b" " * size + b"[]"
         assert len(payload) <= byte_limit
         with open(path, "wb") as target:
             target.write(payload)
@@ -430,6 +454,15 @@ def test_catalogue_size_check_reuses_staged_files_after_limit_change(
 
     monkeypatch.setattr(iptv_catalog, "_download_catalogue", fake_download)
     monkeypatch.setattr(iptv_catalog, "_fetch_epg", lambda provider: (0, 0))
+    import_kind = iptv_catalog._import_catalogue_kind
+
+    def track_import(provider, kind, path):
+        imported_kinds.append(kind)
+        iptv_catalog._expire_staged_catalogue(provider_id, staged)
+        assert os.path.exists(path)
+        return import_kind(provider, kind, path)
+
+    monkeypatch.setattr(iptv_catalog, "_import_catalogue_kind", track_import)
 
     def wait_for_job():
         deadline = time.monotonic() + 5
@@ -452,13 +485,18 @@ def test_catalogue_size_check_reuses_staged_files_after_limit_change(
     status, body = http(server + "/api/iptv/catalog/refresh", "POST", {"id": provider_id})
     rejected = json.loads(body)
     assert status == 413 and rejected["reason"] == "catalog_too_large"
+    assert rejected["exceeded"] == ["live"]
     assert rejected["total_bytes"] == measured["total_bytes"]
 
-    account.update(id=provider_id, password="", catalog_limit_mb=2)
+    account.update(id=provider_id, password="",
+                   catalog_limits_mb={"live": 2, "movies": 1, "series": 1})
     assert http(server + "/api/iptv/providers", "POST", account)[0] == 200
+    staged = iptv_catalog._staged_catalogues[provider_id]
     assert http(server + "/api/iptv/catalog/refresh", "POST", {"id": provider_id})[0] == 200
     imported = wait_for_job()
     assert imported["result"] is True
+    assert imported["total_bytes"] > 2 * 1024 * 1024
+    assert imported_kinds == ["live", "movies", "series"]
     assert downloaded == ["live", "movies", "series"]
 
 

@@ -303,9 +303,13 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
         <div class="card-desc" id="iptv-password-hint"></div></div>
       <div class="field"><label class="label" for="iptv-expires" data-i18n="iptv.expires">Expiry date (optional)</label>
         <input class="input" id="iptv-expires" type="date"></div>
-      <div class="field"><label class="label" for="iptv-catalog-limit" data-i18n="iptv.catalog_limit">Maximum catalogue size (MB)</label>
-        <input class="input" id="iptv-catalog-limit" type="number" min="1" max="256" step="1" value="48">
-        <p class="card-desc" data-i18n="iptv.catalog_limit_hint">Total channels, movies and series. Hard safety ceiling: 256 MB. Lists are parsed incrementally; e2proxy has a 512 MB memory budget.</p></div>
+      <div class="field"><label class="label" for="iptv-catalog-limit-live" data-i18n="iptv.limit_live">Channels limit (MiB)</label>
+        <input class="input" id="iptv-catalog-limit-live" type="number" min="1" max="256" step="1" value="48"></div>
+      <div class="field"><label class="label" for="iptv-catalog-limit-movies" data-i18n="iptv.limit_movies">Movies limit (MiB)</label>
+        <input class="input" id="iptv-catalog-limit-movies" type="number" min="1" max="256" step="1" value="48"></div>
+      <div class="field"><label class="label" for="iptv-catalog-limit-series" data-i18n="iptv.limit_series">Series limit (MiB)</label>
+        <input class="input" id="iptv-catalog-limit-series" type="number" min="1" max="256" step="1" value="48">
+        <p class="card-desc" data-i18n="iptv.catalog_limit_hint">Each list has its own limit. The combined staged downloads are limited to 256 MiB.</p></div>
       <div class="field"><label><input id="iptv-stream" type="checkbox"> <span data-i18n="iptv.stream">Preferred for streaming</span></label></div>
       <div class="field"><label><input id="iptv-record" type="checkbox"> <span data-i18n="iptv.record">Preferred for recording</span></label></div>
       <p class="card-desc" data-i18n="iptv.role_hint">Streaming and recording each prefer their selected provider when a favorite has alternate sources.</p>
@@ -1491,7 +1495,8 @@ function selectIptv(p) {{
   document.getElementById('iptv-url').value = p.url;
   document.getElementById('iptv-user').value = p.username;
   document.getElementById('iptv-expires').value = p.expires;
-  document.getElementById('iptv-catalog-limit').value = p.catalog_limit_mb || 48;
+  for (const kind of ['live', 'movies', 'series'])
+    document.getElementById('iptv-catalog-limit-' + kind).value = p.catalog_limits_mb[kind];
   document.getElementById('iptv-stream').checked = p.stream;
   document.getElementById('iptv-record').checked = p.record;
   document.getElementById('iptv-password').value = '';
@@ -1500,7 +1505,7 @@ function selectIptv(p) {{
   searchIptvCatalog(true);
 }}
 function newIptv() {{
-  selectIptv({{id:null, name:'', url:'', username:'', expires:'', catalog_limit_mb:48,
+  selectIptv({{id:null, name:'', url:'', username:'', expires:'', catalog_limits_mb:{{live:48, movies:48, series:48}},
     stream:false, record:false}});
 }}
 
@@ -1510,7 +1515,8 @@ async function saveIptv() {{
     username: document.getElementById('iptv-user').value,
     password: document.getElementById('iptv-password').value,
     expires: document.getElementById('iptv-expires').value,
-    catalog_limit_mb: Number(document.getElementById('iptv-catalog-limit').value),
+    catalog_limits_mb: Object.fromEntries(['live', 'movies', 'series'].map(kind =>
+      [kind, Number(document.getElementById('iptv-catalog-limit-' + kind).value)])),
     stream: document.getElementById('iptv-stream').checked,
     record: document.getElementById('iptv-record').checked}};
   try {{
@@ -1518,11 +1524,11 @@ async function saveIptv() {{
     if (!d.ok) {{ showToast(d.error || t('toast.error'), 'error'); return; }}
     iptvSelected = d.provider.id;
     if (iptvLastCatalogStatus) {{
-      const overLimit = iptvLastCatalogStatus.total_bytes >
-        d.provider.catalog_limit_mb * 1024 * 1024;
+      const overLimit = iptvExceededKinds(iptvLastCatalogStatus.sizes,
+        Object.fromEntries(Object.entries(d.provider.catalog_limits_mb).map(([k, v]) => [k, v * 1024 * 1024])));
       document.getElementById('iptv-catalog-status').textContent =
         t('iptv.size_checked') + ' ' + iptvCatalogSizeText(iptvLastCatalogStatus) +
-        (overLimit ? ' ' + t('iptv.size_exceeds_limit') : '');
+        iptvLimitWarning(overLimit);
     }}
     showToast(t('toast.saved'), 'success');
     await loadIptv();
@@ -1587,6 +1593,16 @@ function iptvCatalogSizeText(state) {{
   return sizes.join(' · ');
 }}
 
+function iptvExceededKinds(sizes, limits) {{
+  return Object.keys(sizes || {{}}).filter(kind => sizes[kind] > limits[kind]);
+}}
+
+function iptvLimitWarning(kinds) {{
+  if (!kinds.length) return '';
+  const names = {{live:t('iptv.channels'), movies:t('iptv.movies'), series:t('iptv.series')}};
+  return ' ' + t('iptv.size_exceeds_limit') + ' ' + kinds.map(kind => names[kind] || kind).join(', ');
+}}
+
 async function pollIptvCatalog(id, mode) {{
   try {{
     const r = await fetch('/api/iptv/catalog/status?id=' + encodeURIComponent(id));
@@ -1618,10 +1634,10 @@ async function pollIptvCatalog(id, mode) {{
       showToast(t('iptv.catalog_error'), 'error');
     }} else if (mode === 'inspect') {{
       iptvLastCatalogStatus = state;
-      const overLimit = state.total_bytes > state.provider_limit_bytes;
+      const overLimit = iptvExceededKinds(state.sizes, state.provider_limit_bytes);
       document.getElementById('iptv-catalog-status').textContent =
         t('iptv.size_checked') + ' ' + sizes +
-        (overLimit ? ' ' + t('iptv.size_exceeds_limit') : '');
+        iptvLimitWarning(overLimit);
     }} else {{
       iptvLastCatalogStatus = null;
       document.getElementById('iptv-catalog-status').textContent =
@@ -1651,11 +1667,11 @@ async function refreshIptvCatalog() {{
     const d = await apiPost('/api/iptv/catalog/refresh', {{id:id}});
     if (!d.ok) {{
       const message = d.reason === 'catalogue_not_inspected' ? t('iptv.inspect_first')
-        : d.reason === 'catalog_too_large' ? t('iptv.size_exceeds_limit')
+        : d.reason === 'catalog_too_large' ? iptvLimitWarning(d.exceeded || []).trim()
         : d.error || t('toast.error');
       document.getElementById('iptv-catalog-status').textContent =
-        message + (d.sizes ? ' ' + iptvCatalogSizeText(d) : '');
-      showToast(message, 'error');
+        (d.sizes ? t('iptv.size_checked') + ' ' + iptvCatalogSizeText(d) + ' ' : '') + message;
+      if (d.reason !== 'catalog_too_large') showToast(message, 'error');
       return;
     }}
     document.getElementById('iptv-catalog-status').textContent = t('iptv.importing');

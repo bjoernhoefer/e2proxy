@@ -641,12 +641,17 @@ def refresh(req):
             _cleanup_staged_catalogue(staged)
             return {"ok": False, "error": "Provider account changed; check catalogue sizes again",
                     "reason": "account_changed"}, 409
-        limit_bytes = iptv.catalog_limit_mb(provider) * 1024 * 1024
+        limits = {kind: value * 1024 * 1024
+                  for kind, value in iptv.catalog_limits_mb(provider).items()}
         total_bytes = sum(staged["sizes"].values())
-        if total_bytes > limit_bytes:
-            return {"ok": False, "error": "Catalogue exceeds this provider's configured size limit",
-                    "reason": "catalog_too_large", "limit_bytes": limit_bytes,
+        exceeded = [kind for kind in KINDS if staged["sizes"][kind] > limits[kind]]
+        if exceeded:
+            return {"ok": False, "error": "Catalogue exceeds this provider's configured category limit",
+                    "reason": "catalog_too_large", "exceeded": exceeded, "provider_limit_bytes": limits,
                     "sizes": dict(staged["sizes"]), "total_bytes": total_bytes}, 413
+        _staged_catalogues.pop(provider_id)
+        if staged.get("expiry_timer"):
+            staged["expiry_timer"].cancel()
         _jobs[provider_id] = {"running": True, "ok": None, "mode": "import",
                               "completed": [], "stage": None, "sizes": dict(staged["sizes"]),
                               "total_bytes": total_bytes}
@@ -671,7 +676,8 @@ def status(req):
             "details": job.get("details", {}), "mode": job.get("mode"),
             "sizes": job.get("sizes", {}), "total_bytes": job.get("total_bytes", 0),
             "bytes_read": job.get("bytes_read", 0), "max_catalog_bytes": MAX_RESPONSE,
-            "provider_limit_bytes": iptv.catalog_limit_mb(provider) * 1024 * 1024}
+            "provider_limit_bytes": {kind: value * 1024 * 1024
+                                     for kind, value in iptv.catalog_limits_mb(provider).items()}}
 
 
 @extensions.route("GET", "/api/iptv/catalog")
