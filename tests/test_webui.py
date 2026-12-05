@@ -87,7 +87,10 @@ def test_iptv_details_and_component_filter_in_browser(monkeypatch, tmp_path):
 <script>
 window.detailCalls = 0;
 window.catalogMode = '';
-window.fetch = async (url) => {
+window.copiedUrl = '';
+window.savedSchema = '';
+Object.defineProperty(navigator, 'clipboard', {value:{writeText:async value => { window.copiedUrl = value; }}});
+window.fetch = async (url, options) => {
   let data = {};
   if (url === '/api/iptv/providers') data = {providers: [{
     id:'demo', name:'Demo', url:'https://example.invalid', username:'demo',
@@ -97,6 +100,11 @@ window.fetch = async (url) => {
   else if (url === '/api/iptv/test') {
     window.detailCalls++;
     data = {ok:true, details:{status:'active', max_connections:2, active_connections:1}};
+  } else if (url === '/api/iptv/catalog/url') {
+    data = {ok:true, url:'https://example.invalid/player_api.php?password=top-secret'};
+  } else if (url === '/api/iptv/providers/schema') {
+    window.savedSchema = JSON.parse(options.body).schema_notes;
+    data = {ok:true};
   } else if (url === '/api/iptv/catalog/inspect') {
     window.catalogMode = 'inspect';
     data = {ok:true};
@@ -127,6 +135,14 @@ window.onerror = (message) => { document.body.dataset.uiError = message; };
   panel.open = true;
   await new Promise(resolve => setTimeout(resolve, 30));
   const text = panel.textContent;
+  const links = Array.from(panel.querySelectorAll('a'));
+  const copy = Array.from(panel.querySelectorAll('button')).find(el => el.textContent === 'Copy URL');
+  copy.click();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  const schema = panel.querySelector('textarea');
+  schema.value = 'channels: stream_id';
+  Array.from(panel.querySelectorAll('button')).find(el => el.textContent === 'Save').click();
+  await new Promise(resolve => setTimeout(resolve, 30));
   const controls = document.querySelectorAll('.log-component');
   controls.forEach(el => { el.checked = ['iptv', 'recorder'].includes(el.value); });
   const limits = ['live','movies','series'].map(kind =>
@@ -144,7 +160,10 @@ window.onerror = (message) => { document.body.dataset.uiError = message; };
     limits === '16,32,48', measured.includes('Channels: 20.0 MB'),
     measured.includes('Total: 163.0 MB'),
     measured.split("These lists exceed").length === 2,
-    measured.includes('Channels, Movies, Series'), imported.includes('Catalogue imported.')
+    measured.includes('Channels, Movies, Series'), imported.includes('Catalogue imported.'),
+    links.length === 4 && links.every(link => link.href.includes('/api/iptv/catalog/download?')),
+    window.copiedUrl.includes('top-secret') && !panel.textContent.includes('top-secret'),
+    window.savedSchema === 'channels: stream_id'
   ].join(',');
   } catch (e) {
     document.body.dataset.uiError = e.stack || String(e);
@@ -164,7 +183,7 @@ window.onerror = (message) => { document.body.dataset.uiError = message; };
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr[-1500:]
-    assert 'data-ui-result="true,true,true,true,true,true,true,true,true,true,true,true"' in result.stdout, result.stdout[-2000:]
+    assert 'data-ui-result="true,true,true,true,true,true,true,true,true,true,true,true,true,true,true"' in result.stdout, result.stdout[-2000:]
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node not installed")

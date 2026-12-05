@@ -15,6 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+import xml.parsers.expat as expat
 import zlib
 from contextlib import closing
 from http.client import HTTPException
@@ -34,6 +35,7 @@ KINDS = {"live": ("get_live_streams", "stream_id"),
 _job_lock = threading.Lock()
 _jobs = {}
 _staged_catalogues = {}
+_exporting = False
 
 
 class CatalogueError(ValueError):
@@ -155,6 +157,12 @@ def _catalog_request(provider, kind):
                                   headers={"User-Agent": "e2proxy"})
 
 
+def _epg_request(provider):
+    query = urllib.parse.urlencode({"username": provider["username"], "password": provider["password"]})
+    return urllib.request.Request(provider["url"] + "/xmltv.php?" + query,
+                                  headers={"User-Agent": "e2proxy", "Accept-Encoding": "gzip"})
+
+
 def _cleanup_staged_catalogue(staged):
     if not staged:
         return
@@ -225,7 +233,7 @@ def _cleanup_orphaned_import_databases():
         return
     with entries:
         for entry in entries:
-            if not entry.name.startswith(".iptv-import-") or not entry.is_file(follow_symlinks=False):
+            if not entry.name.startswith((".iptv-import-", ".iptv-export-")) or not entry.is_file(follow_symlinks=False):
                 continue
             try:
                 if entry.stat(follow_symlinks=False).st_mtime < cutoff:
@@ -436,18 +444,28 @@ def _same_account(provider):
 
 
 def _fetch_epg(provider):
-    query = urllib.parse.urlencode({"username": provider["username"], "password": provider["password"]})
-    request = urllib.request.Request(provider["url"] + "/xmltv.php?" + query,
-                                     headers={"User-Agent": "e2proxy", "Accept-Encoding": "gzip"})
+    request = _epg_request(provider)
     target = epg_path(provider["id"])
     os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
     fd, temp = tempfile.mkstemp(prefix=".epg-", dir=os.path.dirname(target))
     try:
+        parser = expat.ParserCreate()
+        parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+
+        def doctype(name, system_id, public_id, internal_subset):
+            if name != "tv" or internal_subset:
+                raise CatalogueError("xml_dtd", internal_subset=bool(internal_subset))
+
+        def reject_entity(*args):
+            raise CatalogueError("xml_dtd")
+
+        parser.StartDoctypeDeclHandler = doctype
+        parser.EntityDeclHandler = reject_entity
+        parser.ExternalEntityRefHandler = reject_entity
         with os.fdopen(fd, "wb") as out, \
              urllib.request.build_opener(iptv.NoRedirect).open(request, timeout=15) as response:
             stream = gzip.GzipFile(fileobj=response) if response.headers.get("Content-Encoding", "").lower() == "gzip" else response
             total = 0
-            tail = b""
             while True:
                 chunk = stream.read(65536)
                 if not chunk:
@@ -457,11 +475,15 @@ def _fetch_epg(provider):
                     raise CatalogueError("epg_too_large", limit_bytes=MAX_EPG)
                 if b"\x00" in chunk:
                     raise CatalogueError("invalid_encoding")
-                check = (tail + chunk).upper()
-                if b"<!DOCTYPE" in check or b"<!ENTITY" in check:
-                    raise CatalogueError("xml_dtd")
-                tail = check[-16:]
+                try:
+                    parser.Parse(chunk, False)
+                except expat.ExpatError as exc:
+                    raise CatalogueError("invalid_xml", line=exc.lineno, column=exc.offset) from exc
                 out.write(chunk)
+            try:
+                parser.Parse(b"", True)
+            except expat.ExpatError as exc:
+                raise CatalogueError("invalid_xml", line=exc.lineno, column=exc.offset) from exc
         root = None
         programmes = 0
         for event, elem in ET.iterparse(temp, events=("start", "end")):
@@ -597,6 +619,81 @@ def _run(provider, staged):
         _cleanup_staged_catalogue(staged)
 
 
+@extensions.route("POST", "/api/iptv/catalog/url")
+def catalogue_url(req):
+    provider_id = req.data.get("id")
+    kind = req.data.get("kind")
+    if not isinstance(provider_id, str) or not isinstance(kind, str) or kind not in (*KINDS, "epg"):
+        return {"ok": False, "error": "Provider and catalogue kind are required"}, 400
+    provider = iptv.get_provider(provider_id)
+    if not provider:
+        return {"ok": False, "error": "Provider not found"}, 404
+    request = _epg_request(provider) if kind == "epg" else _catalog_request(provider, kind)
+    return {"ok": True, "url": request.full_url}
+
+
+@extensions.route("GET", "/api/iptv/catalog/download")
+def download_catalogue(req):
+    global _exporting
+    provider_id, kind = req.arg("id"), req.arg("kind")
+    if not provider_id or kind not in (*KINDS, "epg"):
+        return {"ok": False, "error": "Provider and catalogue kind are required"}, 400
+    provider = iptv.get_provider(provider_id)
+    if not provider:
+        return {"ok": False, "error": "Provider not found"}, 404
+    with _job_lock:
+        if _exporting or any(job["running"] for job in _jobs.values()):
+            return {"ok": False, "error": "A catalogue operation is already running"}, 409
+        _exporting = True
+    path = None
+
+    def cleanup():
+        global _exporting
+        try:
+            if path:
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    log.warning("Could not remove temporary IPTV export")
+        finally:
+            with _job_lock:
+                _exporting = False
+
+    handed_off = False
+    try:
+        os.makedirs(iptv.DATA_DIR, exist_ok=True)
+        _cleanup_orphaned_import_databases()
+        fd, path = tempfile.mkstemp(prefix=".iptv-export-", dir=iptv.DATA_DIR)
+        os.close(fd)
+        if kind == "epg":
+            with urllib.request.build_opener(iptv.NoRedirect).open(_epg_request(provider), timeout=15) as response:
+                stream = gzip.GzipFile(fileobj=response) if response.headers.get("Content-Encoding", "").lower() == "gzip" else response
+                total = 0
+                with open(path, "wb") as target:
+                    while chunk := stream.read(65536):
+                        total += len(chunk)
+                        if total > MAX_EPG:
+                            raise CatalogueError("epg_too_large", limit_bytes=MAX_EPG)
+                        target.write(chunk)
+        else:
+            _download_catalogue(provider, kind, path, MAX_RESPONSE, lambda count: None)
+        if not _same_account(provider):
+            raise CatalogueError("account_changed")
+        result = extensions.FileResponse(path, "iptv-" + kind + (".xml" if kind == "epg" else ".json"), cleanup)
+        handed_off = True
+        return result
+    except (OSError, ValueError, UnicodeError, HTTPException, EOFError, zlib.error) as exc:
+        reason, details = _failure(exc)
+        log.warning("IPTV catalogue download failed provider=%s kind=%s reason=%s details=%s",
+                    provider_id, kind, reason, json.dumps(details, sort_keys=True))
+        return {"ok": False, "error": "Catalogue download failed", "reason": reason, "details": details}, 502
+    finally:
+        if not handed_off:
+            cleanup()
+
+
 @extensions.route("POST", "/api/iptv/catalog/inspect")
 def inspect(req):
     provider_id = req.data.get("id")
@@ -606,7 +703,7 @@ def inspect(req):
     if not provider:
         return {"ok": False, "error": "Provider not found"}, 404
     with _job_lock:
-        if any(job["running"] for job in _jobs.values()):
+        if _exporting or any(job["running"] for job in _jobs.values()):
             return {"ok": False, "error": "A catalogue operation is already running"}, 409
         _expire_staged_catalogues()
         for old_stage in _staged_catalogues.values():
@@ -629,7 +726,7 @@ def refresh(req):
         return {"ok": False, "error": "Provider not found"}, 404
     with _job_lock:
         _expire_staged_catalogues()
-        if any(job["running"] for job in _jobs.values()):
+        if _exporting or any(job["running"] for job in _jobs.values()):
             return {"ok": False, "error": "A catalogue operation is already running"}, 409
         staged = _staged_catalogues.get(provider_id)
         if not staged:

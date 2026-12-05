@@ -52,6 +52,7 @@ def _public_provider(data):
     return {"id": data["id"], "name": data["name"],
             "stream": data.get("stream", False), "record": data.get("record", False),
             "catalog_limits_mb": catalog_limits_mb(data),
+            "schema_notes": data.get("schema_notes", ""),
             **_public(data)}
 
 
@@ -279,7 +280,8 @@ def save_provider(req):
                    not 1 <= v <= MAX_CATALOG_LIMIT_MB for v in limits.values()):
                 raise ValueError(f"Catalogue size limits must be between 1 and {MAX_CATALOG_LIMIT_MB} MiB")
             data = {**_validate(req.data, old), "id": provider_id or uuid.uuid4().hex,
-                    "name": name.strip(), "catalog_limits_mb": limits, **roles}
+                    "name": name.strip(), "catalog_limits_mb": limits,
+                    "schema_notes": old.get("schema_notes", ""), **roles}
             updated = [p for p in providers if p.get("id") != provider_id]
             for other in updated:
                 for role, enabled in roles.items():
@@ -297,6 +299,27 @@ def save_provider(req):
     except OSError:
         log.error("IPTV provider settings could not be saved")
         return {"ok": False, "error": "Could not save IPTV settings"}, 500
+
+
+@extensions.route("POST", "/api/iptv/providers/schema")
+def save_provider_schema(req):
+    provider_id, notes = req.data.get("id"), req.data.get("schema_notes")
+    if not isinstance(provider_id, str) or not provider_id:
+        return {"ok": False, "error": "Provider id is required"}, 400
+    if not isinstance(notes, str) or len(notes) > 8192:
+        return {"ok": False, "error": "Schema notes must contain at most 8192 characters"}, 400
+    try:
+        with _lock:
+            providers = _read()
+            provider = next((p for p in providers if p.get("id") == provider_id), None)
+            if provider is None:
+                return {"ok": False, "error": "Provider not found"}, 404
+            provider["schema_notes"] = notes
+            _write(providers)
+        return {"ok": True}
+    except OSError:
+        log.error("IPTV provider schema could not be saved")
+        return {"ok": False, "error": "Could not save IPTV provider schema"}, 500
 
 
 @extensions.route("DELETE", "/api/iptv/providers")

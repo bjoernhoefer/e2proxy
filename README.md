@@ -159,6 +159,25 @@ lists sequentially, not in parallel. A separate hard cap of 256 MiB total bounds
 all staged download data regardless of the category limits;
 the temporary SQLite validation database is capped at 512 MiB per list. XMLTV
 is fetched during import and has its own 64 MiB uncompressed limit.
+XMLTV may contain a simple `<!DOCTYPE tv SYSTEM "xmltv.dtd">` declaration.
+External DTDs are never fetched; internal DTD subsets and entity declarations
+are rejected, and an unresolved entity fails the import. The previous XMLTV
+cache remains available after a failure.
+
+Under **Provider details**, channels, movies, series and XMLTV each have a
+download button and an explicit **Copy URL** button. Downloads use a private
+temporary file, one operation at a time; each JSON download is limited to
+256 MiB and XMLTV to 64 MiB uncompressed. Downloaded files are raw provider
+data, not automatically anonymized. Check and remove credentials, tokens,
+personal data and provider-specific URLs before sharing them.
+
+**Security:** A copied provider URL includes the stored username and password.
+The WebUI has no login: anyone who can reach it can request those URLs. Clipboard
+contents and browser history may retain credentials; use the feature only on a
+trusted network. Per-provider schema notes are visible to WebUI users, are
+documentation only and must not contain credentials or sensitive data.
+They do not change the importer.
+
 **Import measured catalogue** reuses the staged lists and parses JSON one entry
 at a time through a temporary SQLite database, so response size does not become
 a similarly large in-memory JSON object. Individual entries are capped at 1 MiB.
