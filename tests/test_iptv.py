@@ -900,3 +900,71 @@ def test_favorite_api_persists_alternate_sources(server):
     invalid = {**favorite, "sources": [""]}
     assert http(server + "/api/favorites", "POST", [invalid])[0] == 400
     assert json.loads(http(server + "/api/favorites")[1]) == [favorite]
+
+
+def test_add_iptv_favorite_preserves_folders_sources_and_concurrent_additions(server, monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from e2proxy import favorites
+
+    monkeypatch.setattr(favorites, "FAVORITES_FILE", str(tmp_path / "favorites.json"))
+    existing = {"ref": "sat:1", "name": "News", "group": "News",
+                "sources": ["iptv:p:already"]}
+    assert http(server + "/api/favorites", "POST", [existing])[0] == 200
+    path = server + "/api/favorites/add"
+    status, body = http(path, "POST", {"ref": "iptv:p:already", "name": "Other name"})
+    assert status == 200 and not json.loads(body)["added"]
+    entries = [{"ref": f"iptv:p:{i}", "name": f"Channel {i}"} for i in range(8)]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda item: http(path, "POST", item), entries + entries))
+    assert all(status == 200 for status, _ in results)
+    assert sum(json.loads(body)["added"] for _, body in results) == len(entries)
+    saved = json.loads(http(server + "/api/favorites")[1])
+    assert saved[0] == existing
+    assert {item["ref"] for item in saved[1:]} == {item["ref"] for item in entries}
+    for invalid in ([], {"ref": "sat:1", "name": "Test"}, {"ref": "iptv:p:", "name": "Test"},
+                    {"ref": "iptv:p:1", "name": " "}):
+        assert http(path, "POST", invalid)[0] == 400
+    assert json.loads(http(server + "/api/favorites")[1]) == saved
+    monkeypatch.setattr(favorites, "save_favorites", lambda _: False)
+    assert http(path, "POST", {"ref": "iptv:p:failure", "name": "Failure"})[0] == 500
+    assert json.loads(http(server + "/api/favorites")[1]) == saved
+
+
+def test_add_iptv_favorite_respects_existing_limit(server, monkeypatch, tmp_path):
+    from e2proxy import favorites
+
+    monkeypatch.setattr(favorites, "FAVORITES_FILE", str(tmp_path / "favorites.json"))
+    existing = [{"ref": f"iptv:p:{i}", "name": str(i)} for i in range(2000)]
+    assert favorites.save_favorites(existing)
+    status, body = http(server + "/api/favorites/add", "POST", {"ref": "iptv:p:new", "name": "New"})
+    assert status == 400 and not json.loads(body)["ok"]
+    assert favorites.get_favorites() == existing
+
+
+def test_favorite_save_failure_keeps_previous_file(server, monkeypatch, tmp_path):
+    from e2proxy import favorites
+
+    path = tmp_path / "favorites.json"
+    monkeypatch.setattr(favorites, "FAVORITES_FILE", str(path))
+    assert favorites.save_favorites([{"ref": "iptv:p:1", "name": "Existing"}])
+    original = path.read_bytes()
+
+    def fail_dump(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(favorites.json, "dump", fail_dump)
+    result, status = favorites.add_iptv_favorite({"ref": "iptv:p:2", "name": "New"})
+    assert status == 500 and not result["ok"]
+    assert path.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_add_iptv_favorite_does_not_replace_unreadable_favorites(monkeypatch, tmp_path):
+    from e2proxy import favorites
+
+    path = tmp_path / "favorites.json"
+    monkeypatch.setattr(favorites, "FAVORITES_FILE", str(path))
+    path.write_text('{"incomplete":', encoding="utf-8")
+    result, status = favorites.add_iptv_favorite({"ref": "iptv:p:2", "name": "New"})
+    assert status == 500 and not result["ok"]
+    assert path.read_text(encoding="utf-8") == '{"incomplete":'

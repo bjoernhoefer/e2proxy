@@ -1,25 +1,30 @@
 """Shared, bounded bouquet browser requests for the channel pages."""
 
 BOUQUET_JS = """
+let bouquetSources = {sat: [], iptv: []};
+let bouquetGeneration = 0;
 async function loadBouquets(render, refreshNames=false) {
-  let sat = [], iptv = [];
+  const generation = ++bouquetGeneration;
   const load = async (source) => {
     const response = await fetch('/api/channel-bouquets?source=' + source);
     const data = await response.json();
     if (!response.ok || !data.ok) throw new Error(t('browse.groups_error'));
-    if (source === 'sat') sat = data.bouquets;
-    else iptv = data.bouquets;
-    render([...sat, ...iptv]);
+    if (generation === bouquetGeneration) {
+      bouquetSources[source] = data.bouquets;
+      render([...bouquetSources.sat, ...bouquetSources.iptv]);
+    }
     return data;
   };
-  load('sat').catch(e => showToast(e.message, 'error'));
+  load('sat').catch(e => { if (generation === bouquetGeneration) showToast(e.message, 'error'); });
   try {
     const data = await load('iptv');
+    if (generation !== bouquetGeneration) return;
     let updated = false;
     const ids = refreshNames
       ? [...new Set(data.bouquets.filter(group => group.provider).map(group => group.provider))]
       : data.missing_names;
     for (const id of ids) {
+      if (generation !== bouquetGeneration) return;
       try {
         const response = await fetch('/api/iptv/bouquets/refresh', {
           method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id})
@@ -27,10 +32,10 @@ async function loadBouquets(render, refreshNames=false) {
         const result = await response.json();
         if (!response.ok || !result.ok) throw new Error(t('browse.names_error'));
         updated = true;
-      } catch (e) { showToast(e.message, 'error'); }
+      } catch (e) { if (generation === bouquetGeneration) showToast(e.message, 'error'); }
     }
-    if (updated) await load('iptv');
-  } catch (e) { showToast(e.message, 'error'); }
+    if (updated && generation === bouquetGeneration) await load('iptv');
+  } catch (e) { if (generation === bouquetGeneration) showToast(e.message, 'error'); }
 }
 
 async function loadChannelPage(group, offset, query='') {

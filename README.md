@@ -153,6 +153,14 @@ remain available. When a favorite has several sources, a provider marked
 The main page and **Channels & Sources** load bouquet summaries first; opening
 a bouquet loads up to 50 channels at a time. Search is server-side and also
 loads 50 results at a time. SAT and IPTV bouquet requests are independent.
+In **Channels & Sources**, bouquets occupy a single list: expand a bouquet to
+load its channels, and use **Load more** for the next page. **Manage favorites**
+opens the existing folder and ordering editor; use **Save** to persist its changes.
+The optional alternative-source selector is also collapsed until needed.
+Use the star beside an IPTV channel on the main page to save it immediately as
+an ungrouped favorite. A filled/disabled star means it is already a favorite
+or an alternative source. Assign a folder later under **Channels & Sources**
+and save there.
 Missing IPTV bouquet names are fetched from the provider on demand and cached;
 the refresh button reloads them without reimporting the full catalogue. Failed
 name refreshes retain the previous names. A first browse builds a local SQLite
@@ -329,6 +337,7 @@ Static analysis has limits — it finds missing functions and broken syntax, not
 |----------|--------|-------------|
 | `/api/channels` | GET | All channels (247+) |
 | `/api/favorites` | GET/POST | Favorite channels |
+| `/api/favorites/add` | POST | Add one IPTV favorite without replacing the existing list |
 | `/api/favorites/logos` | GET | Favorite logos overview (name, ref, current + auto URL, custom flag) |
 | `/api/favorites/logo` | POST | Set a custom favorite logo (`{name, url}` or `{name, data}` base64) — converted to PNG |
 | `/api/favorites/logo/reset` | POST | Remove custom logo, fall back to automatic (`{name}`) |
