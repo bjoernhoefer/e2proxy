@@ -133,7 +133,11 @@ The date is informational: the settings tab warns from seven days before expiry 
 afterwards, but does not block access. Save before using **Test connection**, which
 checks authentication only. An empty password keeps the existing one; changing
 the server or username requires entering it again. Delete account removes only the
-selected provider.
+selected provider. Open **Provider details** on a provider card to query its
+reported account status, expiry (UTC), connection limit, active connections
+and trial status. The provider may omit these values; they are informational,
+not enforced, and do not overwrite the manually entered expiry. The details
+are requested on demand and are not saved.
 
 The previously configured single account is retained automatically. Use
 **Settings → Configuration → Channels & Sources** to maintain SAT and IPTV
@@ -149,6 +153,12 @@ movies, series and XMLTV in the background. Search is local, accent-insensitive
 and paginated; a failed refresh retains the previous data for the failed part.
 The catalogue is limited to 16 MiB per list and the uncompressed XMLTV to 64 MiB;
 failure is reported if the provider exceeds the limits or returns invalid data.
+During import, the UI and log show the current step, completed steps and a
+safe error category (plus relevant numeric details such as an HTTP status or
+limit). Logs also show item counts and duration. Provider responses, URLs,
+usernames and passwords are not included in these import diagnostics. The
+previously imported data for a failed part is retained; completed parts may
+already have been updated.
 After a successful import, live channels can be passed through e2proxy to web,
 Plex's HDHomeRun lineup, and Dream Player via the e2proxy OpenWebif favorite list
 or M3U. e2proxy does not transcode these streams; clients may still request
@@ -519,6 +529,14 @@ sum by (kind) (count_over_time({container="e2proxy"} |= `DIAG event=ffmpeg_issue
 | `/data/logos/` | Channel logo cache |
 | `/data/custom_logos/` | Manually set favorite logos (uploaded/URL, PNG-converted) |
 | `/data/recorder/` | Recorder series rules + recordings (`series.json`, `recordings.json`) |
+
+In **Settings → Maintenance → Live Logs**, select one or more components to
+filter both live and reloaded file logs. New entries include their source module;
+older entries without component metadata appear under **Unassigned**. Component
+selection filters the display only and does not change logging verbosity. SAT
+receiver/streaming, IPTV, recorder/recordings, EPG and other system modules are
+grouped separately; messages from shared modules are assigned to their emitting
+module unless explicitly tagged.
 
 `config.json` is host-local persistent configuration and is not included in the
 repository or image. At startup, e2proxy loads it first; only if it is missing or

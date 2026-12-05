@@ -304,7 +304,7 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
         <input class="input" id="iptv-expires" type="date"></div>
       <div class="field"><label><input id="iptv-stream" type="checkbox"> <span data-i18n="iptv.stream">Preferred for streaming</span></label></div>
       <div class="field"><label><input id="iptv-record" type="checkbox"> <span data-i18n="iptv.record">Preferred for recording</span></label></div>
-      <p class="card-desc" data-i18n="iptv.role_hint">Preferences are saved but are not used until IPTV streaming and recording are implemented.</p>
+      <p class="card-desc" data-i18n="iptv.role_hint">Streaming and recording each prefer their selected provider when a favorite has alternate sources.</p>
       <div id="iptv-warning" role="status" style="color:var(--amber);font-size:12px"></div>
       <div class="flex">
         <button class="btn btn-primary" onclick="saveIptv()" data-i18n="common.save">Save</button>
@@ -962,6 +962,18 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
           <button class="btn" style="font-size:10px" onclick="refreshLogs()" title="Live-Modus neu starten">↺ Live</button>
         </div>
       </div>
+      <details style="margin-bottom:8px">
+        <summary data-i18n="log.components">Filter components</summary>
+        <p class="card-desc" data-i18n="log.components_hint">Select one or more areas. Older untagged entries are under Unassigned.</p>
+        <div class="flex">
+          <label><input type="checkbox" class="log-component" value="iptv" checked onchange="refreshLogs()"> <span data-i18n="log.iptv">IPTV</span></label>
+          <label><input type="checkbox" class="log-component" value="sat" checked onchange="refreshLogs()"> <span data-i18n="log.sat">SAT / streaming</span></label>
+          <label><input type="checkbox" class="log-component" value="recorder" checked onchange="refreshLogs()"> <span data-i18n="log.recorder">Recorder / recordings</span></label>
+          <label><input type="checkbox" class="log-component" value="epg" checked onchange="refreshLogs()"> <span data-i18n="log.epg">EPG</span></label>
+          <label><input type="checkbox" class="log-component" value="system" checked onchange="refreshLogs()"> <span data-i18n="log.system">System / other</span></label>
+          <label><input type="checkbox" class="log-component" value="unknown" checked onchange="refreshLogs()"> <span data-i18n="log.unknown">Unassigned</span></label>
+        </div>
+      </details>
       <div class="log-box" id="log-box">Logs werden geladen…</div>
     </div>
 
@@ -1400,7 +1412,56 @@ async function loadIptv() {{
       edit.className = 'btn';
       edit.textContent = t('iptv.edit');
       edit.onclick = () => selectIptv(p);
-      card.append(title, details, roles, edit);
+      const panel = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = t('iptv.details');
+      const hint = document.createElement('p');
+      hint.className = 'card-desc';
+      hint.textContent = t('iptv.details_hint');
+      const info = document.createElement('div');
+      info.className = 'card-desc';
+      info.setAttribute('role', 'status');
+      const refresh = document.createElement('button');
+      refresh.className = 'btn';
+      refresh.textContent = t('iptv.details_refresh');
+      let loaded = false;
+      let loading = false;
+      const queryDetails = async () => {{
+        if (loading) return;
+        loading = true;
+        refresh.disabled = true;
+        info.textContent = t('iptv.details_loading');
+        try {{
+          const result = await apiPost('/api/iptv/test', {{id:p.id}});
+          if (!result.ok) throw new Error();
+          const data = result.details || {{}};
+          const unknown = t('iptv.details_unknown');
+          const rows = [
+            [t('iptv.details_status'), data.status ? t('iptv.status_' + data.status) : unknown],
+            [t('iptv.details_expiry'), data.expires || unknown],
+            [t('iptv.details_max'), data.max_connections ?? unknown],
+            [t('iptv.details_active'), data.active_connections ?? unknown],
+            [t('iptv.details_trial'), data.trial == null ? unknown : t(data.trial ? 'iptv.details_yes' : 'iptv.details_no')],
+          ];
+          info.replaceChildren();
+          rows.forEach(([label, value]) => {{
+            const line = document.createElement('div');
+            line.textContent = label + ': ' + value;
+            info.appendChild(line);
+          }});
+          loaded = true;
+        }} catch (e) {{
+          info.textContent = t('iptv.details_error');
+          loaded = false;
+        }} finally {{
+          loading = false;
+          refresh.disabled = false;
+        }}
+      }};
+      panel.addEventListener('toggle', () => {{ if (panel.open && !loaded) queryDetails(); }});
+      refresh.addEventListener('click', queryDetails);
+      panel.append(summary, hint, info, refresh);
+      card.append(title, details, roles, edit, panel);
       container.append(card);
     }});
     const selected = iptvProviders.find(p => p.id === iptvSelected);
@@ -1512,12 +1573,21 @@ async function refreshIptvCatalog() {{
         const r = await fetch('/api/iptv/catalog/status?id=' + encodeURIComponent(id));
         const state = await r.json();
         if (!r.ok || !state.ok) throw new Error();
-        if (state.running) {{ setTimeout(poll, 1000); return; }}
+        const names = {{live:t('iptv.channels'), movies:t('iptv.movies'), series:t('iptv.series'), epg:'EPG'}};
+        if (state.running) {{
+          if (id === iptvSelected)
+            document.getElementById('iptv-catalog-status').textContent =
+              t('iptv.importing') + (state.stage ? ' ' + (names[state.stage] || state.stage) : '');
+          setTimeout(poll, 1000); return;
+        }}
         if (id === iptvSelected) {{
-          const names = {{live:t('iptv.channels'), movies:t('iptv.movies'), series:t('iptv.series'), epg:'EPG'}};
           const completed = state.completed.map(kind => names[kind] || kind).join(', ');
+          const reason = state.reason ? t('iptv.error.' + state.reason) : '';
+          const details = Object.entries(state.details || {{}}).map(([k, v]) => k + '=' + v).join(', ');
           document.getElementById('iptv-catalog-status').textContent = state.result === false
-            ? t('iptv.catalog_error') + (completed ? ' ' + t('iptv.import_completed') + ': ' + completed : '')
+            ? t('iptv.catalog_error') + (state.stage ? ' ' + t('iptv.failed_stage') + ': ' + (names[state.stage] || state.stage) + '.' : '')
+              + (reason ? ' ' + t('iptv.error_reason') + ': ' + reason + (details ? ' (' + details + ')' : '') + '.' : '')
+              + (completed ? ' ' + t('iptv.import_completed') + ': ' + completed : '')
             : t('iptv.import_done');
           await searchIptvCatalog(true);
         }}
@@ -1940,6 +2010,12 @@ function clearAccessLog() {{
 
 let _logSince = null;
 let _logPollTimer = null;
+let _logGeneration = 0;
+
+function logComponentQuery() {{
+  const selected = Array.from(document.querySelectorAll('.log-component:checked'), el => el.value);
+  return (selected.length ? selected : ['none']).map(value => '&component=' + encodeURIComponent(value)).join('');
+}}
 
 function renderLogLine(e) {{
   let cls = 'log-info';
@@ -1947,13 +2023,18 @@ function renderLogLine(e) {{
   else if (e.level === 'WARNING') cls = 'log-warn';
   else if (e.level === 'DEBUG') cls = 'log-debug';
   const msg = String(e.msg||'').replace(/</g,'&lt;');
-  return `<div class="${{cls}}">${{e.ts}} [${{e.level}}] ${{msg}}</div>`;
+  const source = String(e.source || 'unknown').replace(/</g,'&lt;');
+  const component = String(e.component || 'unknown').replace(/</g,'&lt;');
+  return `<div class="${{cls}}">${{e.ts}} [${{e.level}}] [${{component}}/${{source}}] ${{msg}}</div>`;
 }}
 
 function refreshLogs() {{
   // Live-Modus: letzte 100 + ab "jetzt"
+  const generation = ++_logGeneration;
   _logSince = null;
-  fetch('/api/logs?level=' + _currentLogLevel + '&n=100').then(r => r.json()).then(d => {{
+  if (_logPollTimer) {{ clearInterval(_logPollTimer); _logPollTimer = null; }}
+  fetch('/api/logs?level=' + _currentLogLevel + '&n=100' + logComponentQuery()).then(r => r.json()).then(d => {{
+    if (generation !== _logGeneration) return;
     const box = document.getElementById('log-box');
     if (!box) return;
     _logSince = d.now_unix;
@@ -1963,14 +2044,15 @@ function refreshLogs() {{
       box.innerHTML = d.entries.map(renderLogLine).join('');
       box.scrollTop = box.scrollHeight;
     }}
-    if (_logPollTimer) clearInterval(_logPollTimer);
     _logPollTimer = setInterval(pollLogs, 2000);
-  }}).catch(() => {{ document.getElementById('log-box').textContent = 'Logs nicht verfügbar.'; }});
+  }}).catch(() => {{ if (generation === _logGeneration) document.getElementById('log-box').textContent = 'Logs nicht verfügbar.'; }});
 }}
 
 function pollLogs() {{
   if (_logSince === null) return;
-  fetch('/api/logs?level=' + _currentLogLevel + '&since=' + _logSince + '&n=all').then(r=>r.json()).then(d=>{{
+  const generation = _logGeneration;
+  fetch('/api/logs?level=' + _currentLogLevel + '&since=' + _logSince + '&n=all' + logComponentQuery()).then(r=>r.json()).then(d=>{{
+    if (generation !== _logGeneration) return;
     if (!d.entries || !d.entries.length) {{
       _logSince = d.now_unix;
       return;
@@ -1990,10 +2072,12 @@ function pollLogs() {{
 
 function loadLogHistory() {{
   const hours = document.getElementById('log-hours').value;
+  const generation = _logGeneration;
   const box = document.getElementById('log-box');
   if (!box) return;
   box.insertAdjacentHTML('afterbegin', '<div style="color:var(--muted);padding:4px;font-style:italic">Lade Historie…</div>');
-  fetch('/api/logs/history?level=' + _currentLogLevel + '&hours=' + hours).then(r=>r.json()).then(d=>{{
+  fetch('/api/logs/history?level=' + _currentLogLevel + '&hours=' + hours + logComponentQuery()).then(r=>r.json()).then(d=>{{
+    if (generation !== _logGeneration) return;
     const loading = box.querySelector('div[style*="italic"]');
     if (loading) loading.remove();
     if (!d.entries || !d.entries.length) {{

@@ -30,6 +30,39 @@ def test_health_is_fast_and_reports_tuners(server):
     assert {"receivers", "tuners_free", "uptime_sec"} <= d.keys()
 
 
+def test_log_components_filter_live_and_history(server, monkeypatch, tmp_path):
+    import logging
+    import os
+    from e2proxy import logs
+
+    root = os.path.dirname(logs.__file__)
+    for path, message in (("iptv_catalog.py", "IPTV test marker"),
+                          ("receivers.py", "SAT test marker"),
+                          ("recorder/engine.py", "Recorder test marker")):
+        record = logs.log.makeRecord("e2proxy", logging.INFO, os.path.join(root, path),
+                                     1, message, (), None)
+        logs.log.handle(record)
+    _, body = http(server + "/api/logs?level=INFO&n=all&component=iptv&component=recorder")
+    entries = json.loads(body)["entries"]
+    markers = {entry["msg"]: (entry["component"], entry["source"]) for entry in entries
+               if entry["msg"].endswith("test marker")}
+    assert markers == {"IPTV test marker": ("iptv", "iptv_catalog"),
+                       "Recorder test marker": ("recorder", "recorder.engine")}
+    assert json.loads(http(server + "/api/logs?component=none")[1])["entries"] == []
+    assert http(server + "/api/logs?component=invalid")[0] == 400
+
+    monkeypatch.setattr(logs, "DATA_DIR", str(tmp_path))
+    (tmp_path / "e2proxy.log").write_text(
+        "2026-12-05 12:00:00 [INFO] [component=iptv source=iptv_catalog] IPTV import\n"
+        "2026-12-05 12:01:00 [WARNING] Old log without metadata\n"
+        "2026-12-05 12:02:00 [INFO] [component=sat source=receivers] SAT event\n")
+    _, body = http(server + "/api/logs/history?hours=all&component=iptv&component=unknown")
+    entries = json.loads(body)["entries"]
+    assert [(entry["component"], entry["msg"]) for entry in entries] == [
+        ("iptv", "IPTV import"), ("unknown", "Old log without metadata")]
+    assert http(server + "/api/logs/history?component=invalid")[0] == 400
+
+
 def test_unknown_routes_404(server):
     assert http(server + "/api/does-not-exist", "POST", {})[0] == 404
     assert http(server + "/api/does-not-exist", "PUT", {})[0] == 404

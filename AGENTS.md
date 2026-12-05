@@ -82,8 +82,9 @@ Read it via `gh api repos/bjoernhoefer/raspberrypi_management/contents/docs/stan
 | Receiver roles | Stream/Record receiver preferred for its task, one per role, fallback → rest; legacy `default` flag migrated + removed | `tests/test_core.py`, `tests/test_http.py`, `tests/test_webui.py` (node click test) |
 | OpenWebif | `e2length` is `MIN:SS` | `tests/test_core.py` |
 | Plex lineup | service identifiers, stream URLs and XMLTV associations remain stable across favorite changes | `tests/test_core.py`, `tests/test_plex_contract.py`, selftest `plex-lineup` |
-| IPTV account | multiple separate provider credentials; legacy account preserved; expiry warns without blocking | `tests/test_iptv.py`, selftest `iptv-settings` |
-| IPTV catalogue | bounded import, local search and XMLTV cache; failed refresh preserves last valid data | `tests/test_iptv.py`, selftest `iptv-catalog` |
+| IPTV account | multiple separate provider credentials; legacy account preserved; expiry warns without blocking; optional provider details exclude secrets | `tests/test_iptv.py`, selftest `iptv-settings` |
+| IPTV catalogue | bounded import, local search and XMLTV cache; failed refresh preserves the affected part and exposes safe stage/reason diagnostics | `tests/test_iptv.py`, selftest `iptv-catalog` |
+| Log filtering | live and file history can be filtered by component; legacy untagged lines remain visible | `tests/test_http.py`, selftest `log-filter` |
 | IPTV playback/recording | live streams are proxied without exposing credentials; stream/record provider roles win among confirmed alternatives, SAT is fallback; Dream Player and Plex lineups keep stable favorite IDs | `tests/test_iptv.py`, `tests/test_core.py`, `tests/test_plex_contract.py` |
 | EPG | provider XMLTV merges by provider channel ID, works without SAT, and a run without data keeps the previous EPG | `tests/test_core.py`, `tests/test_iptv.py` |
 | Package | every module imports standalone (no import-order cycles) | `tests/test_package.py` |

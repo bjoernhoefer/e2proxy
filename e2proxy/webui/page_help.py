@@ -94,6 +94,11 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v6.1</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-05</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)">IPTV-Import meldet Schritt, Fortschritt und sichere Fehlerursache, damit Probleme ohne Zugangsdaten im Log eingegrenzt werden können. Provider-Details zeigen auf Anfrage gemeldeten Kontostatus, Ablauf und Verbindungen. Der Komponentenfilter begrenzt Live- und historische Logeinträge; ältere Einträge bleiben nicht zugeordnet.</div>
+        </div>
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v6.0</b>
           <span style="color:var(--muted);font-size:10px;margin-left:8px">2026-12-05</span>
           <span style="color:var(--muted);font-size:10px;margin-left:8px">Mehrere IPTV-Anbieter</span>

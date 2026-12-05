@@ -76,6 +76,73 @@ document.body.dataset.layoutResult = results.join(',');
     assert 'data-layout-result="true,true"' in result.stdout
 
 
+@pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
+                    reason="headless Chrome/Chromium not installed")
+def test_iptv_details_and_component_filter_in_browser(monkeypatch, tmp_path):
+    from e2proxy.webui import page_settings
+
+    monkeypatch.setattr(page_settings, "get_config", lambda: {"receivers": []})
+    html = page_settings.build_settings_ui()
+    stub = """
+<script>
+window.detailCalls = 0;
+window.fetch = async (url) => {
+  let data = {};
+  if (url === '/api/iptv/providers') data = {providers: [{
+    id:'demo', name:'Demo', url:'https://example.invalid', username:'demo',
+    expires:'', stream:false, record:false, has_password:true, warning:''
+  }]};
+  else if (url === '/api/iptv/test') {
+    window.detailCalls++;
+    data = {ok:true, details:{status:'active', max_connections:2, active_connections:1}};
+  } else if (url === '/api/iptv/catalog/refresh') {
+    data = {ok:true};
+  } else if (url.startsWith('/api/iptv/catalog/status?')) {
+    data = {ok:true, running:false, result:false, completed:['live'],
+            stage:'movies', reason:'duplicate_identifier', details:{item_index:2}};
+  } else if (url.startsWith('/api/iptv/catalog?')) data = {ok:true, items:[], more:false};
+  return {ok:true, json:async () => data};
+};
+</script>
+"""
+    probe = """
+<script>
+(async () => {
+  await loadIptv();
+  const before = window.detailCalls;
+  const panel = document.querySelector('#iptv-providers details');
+  panel.open = true;
+  await new Promise(resolve => setTimeout(resolve, 30));
+  const text = panel.textContent;
+  const controls = document.querySelectorAll('.log-component');
+  controls.forEach(el => { el.checked = ['iptv', 'recorder'].includes(el.value); });
+  await refreshIptvCatalog();
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  const error = document.getElementById('iptv-catalog-status').textContent;
+  document.body.dataset.uiResult = [
+    before === 0, window.detailCalls === 1,
+    text.includes('Maximum connections: 2'), text.includes('Active connections: 1'),
+    text.includes('Not reported'), logComponentQuery() === '&component=iptv&component=recorder',
+    error.includes('Movies'), error.includes('duplicate identifier'), error.includes('item_index=2')
+  ].join(',');
+})();
+</script>
+"""
+    page = tmp_path / "settings.html"
+    page.write_text(html.replace("</head>", stub + "</head>").replace("</body>", probe + "</body>"),
+                    encoding="utf-8")
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    result = subprocess.run(
+        [browser, "--headless", "--no-sandbox", "--disable-gpu",
+         "--disable-dev-shm-usage", "--host-resolver-rules=MAP * ~NOTFOUND",
+         f"--user-data-dir={tmp_path / 'chrome'}", "--virtual-time-budget=2500",
+         "--dump-dom", page.as_uri()],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr[-1500:]
+    assert 'data-ui-result="true,true,true,true,true,true,true,true,true"' in result.stdout
+
+
 @pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
 @pytest.mark.parametrize("page", list(_pages()))
 def test_inline_scripts_parse_with_node(page, recorder_mode, tmp_path):
