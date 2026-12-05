@@ -13,6 +13,7 @@ from e2proxy import probe as e2probe
 from e2proxy.version import BUILD_BRANCH, BUILD_SEQ, INTERNAL_VERSION, START_TIME, VERSION
 from e2proxy.paths import DATA_DIR, FAVORITES_FILE
 from e2proxy.logs import (
+    LOG_COMPONENTS,
     _LOG_LEVEL_NAMES,
     _current_display_level,
     get_log_entries,
@@ -188,7 +189,8 @@ def _serve_iptv_stream(handler, service_ref):
     try:
         response = urllib.request.build_opener(iptv.NoRedirect).open(request, timeout=15)
     except (OSError, urllib.error.URLError, ValueError):
-        log.warning("IPTV stream could not be opened for provider %s", provider_id)
+        log.warning("IPTV stream could not be opened for provider %s", provider_id,
+                    extra={"component": "iptv"})
         return False
 
     try:
@@ -1005,6 +1007,10 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             level = params.get("level", ["INFO"])[0]
             since = params.get("since", [None])[0]
             n = params.get("n", ["100"])[0]
+            components = params.get("component")
+            if components and not set(components) <= (LOG_COMPONENTS | {"none"}):
+                self.send_json({"ok": False, "error": "Invalid log component"}, 400)
+                return
             try:
                 since_f = float(since) if since else None
             except Exception:
@@ -1013,11 +1019,11 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 n_int = int(n) if n != "all" else None
             except Exception:
                 n_int = 100
-            entries = get_log_entries(level, since=since_f, n=n_int)
+            entries = get_log_entries(level, since=since_f, n=n_int, components=components)
             self.send_json({
                 "ok": True,
                 "level": level,
-                "entries": [{"ts": e["ts"], "ts_unix": e["ts_unix"], "level": e["level"], "msg": e["msg"]} for e in entries],
+                "entries": entries,
                 "now_unix": time.time(),
             })
             return
@@ -1027,6 +1033,10 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             level = params.get("level", ["INFO"])[0]
             # hours zurück (1, 6, 12, 24, 48, 120, oder "all")
             hours = params.get("hours", ["6"])[0]
+            components = params.get("component")
+            if components and not set(components) <= (LOG_COMPONENTS | {"none"}):
+                self.send_json({"ok": False, "error": "Invalid log component"}, 400)
+                return
             if hours == "all":
                 since_f = None
             else:
@@ -1034,13 +1044,14 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                     since_f = time.time() - (float(hours) * 3600)
                 except Exception:
                     since_f = time.time() - 6 * 3600
-            entries = get_log_entries_from_disk(level, since_unix=since_f, max_lines=20000)
+            entries = get_log_entries_from_disk(level, since_unix=since_f, max_lines=20000,
+                                                components=components)
             self.send_json({
                 "ok": True,
                 "level": level,
                 "hours": hours,
                 "count": len(entries),
-                "entries": [{"ts": e["ts"], "ts_unix": e["ts_unix"], "level": e["level"], "msg": e["msg"]} for e in entries],
+                "entries": entries,
             })
             return
 
@@ -1601,7 +1612,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 return
 
             ua = self.headers.get("User-Agent", "?")
-            log.info(f"STREAM [{profile_name}] from {client_ip}: {channel_name} [{ua[:40]}]")
+            log.info(f"STREAM [{profile_name}] from {client_ip}: {channel_name} [{ua[:40]}]",
+                     extra={"component": "sat"})
 
             # Receiver wählen — preacquired hat Vorrang (Aufnahme hat ihn bereits belegt)
             #
@@ -1617,11 +1629,13 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 # Nicht neu acquiren, aber mitzählen: sonst gibt das finally
                 # unten den Receiver der Aufnahme frei, obwohl sie weiterläuft.
                 rcv_epoch = attach_receiver(rid)
-                log.debug(f"Stream: Receiver '{rid}' bereits durch Aufnahme belegt — angehängt")
+                log.debug(f"Stream: Receiver '{rid}' bereits durch Aufnahme belegt — angehängt",
+                          extra={"component": "sat"})
             else:
                 ref_lock = get_ref_lock(service_ref)
                 if not ref_lock.acquire(blocking=False):
-                    log.warning(f"Duplicate request for {service_ref} — rejected (429)")
+                    log.warning(f"Duplicate request for {service_ref} — rejected (429)",
+                                extra={"component": "sat"})
                     self.send_text("Stream für diesen Sender läuft bereits", 429)
                     return
                 # Suchen und Belegen MÜSSEN atomar sein — sonst schnappt sich ein
@@ -1711,14 +1725,14 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                     stream_transcoded(rid, service_ref, tp, self.wfile, use_chunked, channel_name)
 
             except ScrambledStreamError:
-                log.warning(f"SCRAMBLED: {service_ref}")
+                log.warning(f"SCRAMBLED: {service_ref}", extra={"component": "sat"})
                 # 451 zurückgeben damit Client nicht sofort neu versucht
                 try:
                     self.send_error(451, "Sender verschluesselt")
                 except:
                     pass
             except Exception as e:
-                log.error(f"STREAM ERROR: {e}")
+                log.error(f"STREAM ERROR: {e}", extra={"component": "sat"})
             finally:
                 # Nutzung erfassen, BEVOR der Receiver-State verworfen wird
                 # (dort stehen Startzeit und übertragene Bytes). Reine Aufnahmen
@@ -1735,7 +1749,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                             duration_sec=time.time() - _t0,
                             bytes_sent=_st.get("bytes_sent", 0))
                 except Exception as _e:
-                    log.debug(f"Usage-Hook (stream) fehlgeschlagen: {_e}")
+                    log.debug(f"Usage-Hook (stream) fehlgeschlagen: {_e}", extra={"component": "sat"})
                 # rid ist None, wenn das Failover auf allen Tunern scheiterte —
                 # dann sind sie dort bereits freigegeben.
                 if rid:

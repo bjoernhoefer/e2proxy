@@ -157,6 +157,38 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _connection_details(user):
+    """Expose only known, bounded account metadata, never raw provider fields."""
+    details = {}
+    status = user.get("status")
+    if isinstance(status, str) and status.lower() in ("active", "expired", "banned", "disabled"):
+        details["status"] = status.lower()
+
+    def number(key, maximum):
+        value = user.get(key)
+        if isinstance(value, bool) or not isinstance(value, (str, int)):
+            return None
+        text = str(value)
+        if not text.isascii() or not text.isdigit() or len(text) > 12:
+            return None
+        result = int(text)
+        return result if result <= maximum else None
+
+    expiry = number("exp_date", 253402300799)
+    if expiry:
+        details["expires"] = datetime.datetime.fromtimestamp(
+            expiry, tz=datetime.timezone.utc).date().isoformat()
+    for source, target in (("max_connections", "max_connections"),
+                           ("active_cons", "active_connections")):
+        value = number(source, 1_000_000)
+        if value is not None:
+            details[target] = value
+    trial = number("is_trial", 1)
+    if trial is not None:
+        details["trial"] = bool(trial)
+    return details
+
+
 @extensions.route("POST", "/api/iptv/test")
 def test_connection(req):
     with _lock:
@@ -182,7 +214,7 @@ def test_connection(req):
             raise ValueError("Invalid user_info")
         if str(user.get("auth", "")) != "1":
             return {"ok": False, "error": "Provider rejected the credentials"}, 401
-        return {"ok": True}
+        return {"ok": True, "details": _connection_details(user)}
     except (OSError, ValueError, UnicodeError):
         log.warning("IPTV connection test failed")
         return {"ok": False, "error": "Provider unreachable or invalid response"}, 502

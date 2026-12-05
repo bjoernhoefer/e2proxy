@@ -5,6 +5,7 @@ import json
 import os
 import threading
 import time
+import urllib.error
 import urllib.parse
 
 import pytest
@@ -112,7 +113,11 @@ def test_connection_uses_saved_credentials_and_rejects_redirects(server, iptv_st
                 self.send_header("Location", "/other")
                 self.end_headers()
                 return
-            payload = json.dumps({"user_info": {"auth": 1}}).encode()
+            payload = json.dumps({"user_info": {
+                "auth": 1, "username": "private-user", "password": "top-secret",
+                "status": "Active", "exp_date": "1893456000", "max_connections": "3",
+                "active_cons": "2", "is_trial": "0",
+            }, "server_info": {"url": "private-host"}}).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
@@ -128,7 +133,14 @@ def test_connection_uses_saved_credentials_and_rejects_redirects(server, iptv_st
         base = f"http://127.0.0.1:{provider.server_port}"
         account = {"url": base, "username": "a+b", "password": "p&x"}
         assert http(server + "/api/iptv/settings", "POST", account)[0] == 200
-        assert json.loads(http(server + "/api/iptv/test", "POST", {})[1])["ok"]
+        tested = json.loads(http(server + "/api/iptv/test", "POST", {})[1])
+        assert tested["ok"]
+        assert tested["details"] == {"status": "active", "expires": "2030-01-01",
+                                     "max_connections": 3, "active_connections": 2,
+                                     "trial": False}
+        assert "top-secret" not in json.dumps(tested)
+        assert "private-user" not in json.dumps(tested)
+        assert "private-host" not in json.dumps(tested)
         parsed = urllib.parse.urlsplit(requests[0])
         assert parsed.path == "/player_api.php"
         assert urllib.parse.parse_qs(parsed.query) == {"username": ["a+b"], "password": ["p&x"]}
@@ -140,6 +152,53 @@ def test_connection_uses_saved_credentials_and_rejects_redirects(server, iptv_st
         provider.shutdown()
         provider.server_close()
         thread.join()
+
+
+def test_provider_details_ignore_untrusted_or_missing_values():
+    from e2proxy import iptv
+
+    assert iptv._connection_details({
+        "status": "secret-password", "exp_date": "999999999999999999999",
+        "max_connections": "secret-password", "active_cons": -1, "is_trial": "maybe",
+    }) == {}
+    assert iptv._connection_details({}) == {}
+
+
+@pytest.mark.parametrize(("exception", "reason", "details"), [
+    (ValueError("secret-user secret-password"), "invalid_data", {}),
+    (urllib.error.HTTPError("https://example.invalid/?password=secret-password", 403,
+                            "secret-user", {}, None), "http_error", {"http_status": 403}),
+    (urllib.error.URLError(TimeoutError("secret-password")), "timeout", {}),
+])
+def test_import_failure_reports_phase_without_provider_secrets(iptv_store, monkeypatch, caplog,
+                                                               exception, reason, details):
+    from e2proxy import iptv_catalog
+
+    provider = {"id": "legacy", "username": "secret-user", "password": "secret-password"}
+    iptv_catalog._jobs[provider["id"]] = {"running": True, "ok": None, "completed": []}
+
+    def fetch(account, kind):
+        if kind == "movies":
+            raise exception
+        return [(provider["id"], kind, "1", "News", "", "", "", "news")]
+
+    monkeypatch.setattr(iptv_catalog, "_fetch", fetch)
+    monkeypatch.setattr(iptv_catalog, "_same_account", lambda account: True)
+    monkeypatch.setattr(iptv_catalog.iptv, "get_provider", lambda ident: provider)
+    with caplog.at_level("INFO", logger="e2proxy"):
+        iptv_catalog._run(provider)
+    request = type("Request", (), {"arg": lambda self, key: "legacy"})()
+    result = iptv_catalog.status(request)
+    assert result["result"] is False
+    assert result["completed"] == ["live"]
+    assert result["stage"] == "movies"
+    assert result["reason"] == reason
+    assert result["details"] == details
+    assert "stage=live items=1" in caplog.text
+    assert "stage=movies" in caplog.text and "reason=" + reason in caplog.text
+    assert "secret-user" not in caplog.text
+    assert "secret-password" not in caplog.text
+    assert "secret-password" not in json.dumps(result)
 
 
 def test_catalogue_import_search_and_failed_refresh_preserves_cache(server, iptv_store, monkeypatch):
@@ -226,21 +285,28 @@ def test_catalogue_import_search_and_failed_refresh_preserves_cache(server, iptv
             epg_override[0] = invalid
             state = refresh()
             assert state["result"] is False and state["completed"] == ["live", "movies", "series"]
+            assert state["stage"] == "epg"
+            assert state["reason"] in ("invalid_xml", "empty_epg", "xml_dtd", "invalid_encoding")
             with open(epg_file, "rb") as f:
                 assert f.read() == epg
         epg_override[0] = None
         bad_gzip.set()
-        assert refresh()["result"] is False
+        state = refresh()
+        assert state["result"] is False and state["reason"] == "invalid_compression"
         with open(epg_file, "rb") as f:
             assert f.read() == epg
         compressed.clear()
         with monkeypatch.context() as m:
             m.setattr(iptv_catalog, "MAX_EPG", 50)
-            assert refresh()["result"] is False
+            state = refresh()
+            assert state["result"] is False and state["reason"] == "epg_too_large"
+            assert state["details"]["limit_bytes"] == 50
             with open(epg_file, "rb") as f:
                 assert f.read() == epg
         failing.set()
-        assert refresh()["result"] is False
+        state = refresh()
+        assert state["result"] is False and state["stage"] == "live"
+        assert state["reason"] == "invalid_catalog"
         _, body = http(server + f"/api/iptv/catalog?id={provider_id}&kind=live")
         assert json.loads(body)["items"][0]["id"] == "1"
         assert iptv_catalog._jobs[provider_id]["completed"] == []
