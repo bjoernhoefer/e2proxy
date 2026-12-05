@@ -94,6 +94,11 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v6.5</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-05</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)">Der Log-Selbsttest liest nur einen begrenzten aktuellen Ausschnitt, damit große Archive den Rollout nicht ausbremsen. Neue Logrotationen beachten die Aufbewahrungsdauer; alte Archive bleiben erhalten.</div>
+        </div>
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v6.4</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-05</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)">XMLTV-Import erlaubt einfache DOCTYPE-Deklarationen; externe DTDs und interne Entities bleiben gesperrt. Provider-Details bieten begrenzte Rohdaten-Downloads, ausdrückliches URL-Kopieren und Schema-Notizen für die Analyse.</div>

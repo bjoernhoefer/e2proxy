@@ -1,7 +1,9 @@
 """Logging: stdout, in-memory ring buffer for the UI and daily-rotated file log."""
 import collections as _collections
+import io
 import logging
 import os
+import re
 import sys
 import time
 
@@ -80,7 +82,7 @@ def get_log_entries(level_name="INFO", since=None, n=100, components=None):
     return entries
 
 def get_log_entries_from_disk(level_name="INFO", since_unix=None, max_lines=10000,
-                              components=None):
+                              components=None, recent_bytes=None):
     """Liest Log-Einträge aus den File-Logs (RAM + Disk kombiniert).
     
     since_unix: nur Einträge ab diesem Zeitpunkt
@@ -93,11 +95,30 @@ def get_log_entries_from_disk(level_name="INFO", since_unix=None, max_lines=1000
     tagged = re.compile(r"^\[component=([a-z]+) source=([A-Za-z0-9_.]+)\] (.*)$")
     results = []
     # Sammle alle Log-Dateien (aktuelle + rotierte)
-    files = sorted(glob.glob(log_file + "*"))
+    files = [log_file] if recent_bytes is not None else sorted(glob.glob(log_file + "*"))
+    markers = tuple(f"[component={component} source=" for component in (components or ()))
     for fp in files:
         try:
-            with open(fp, encoding="utf-8", errors="replace") as f:
-                for line in f:
+            with open(fp, "rb") as f:
+                if recent_bytes is not None:
+                    start = max(0, os.fstat(f.fileno()).st_size - recent_bytes)
+                    if start:
+                        f.seek(start - 1)
+                        previous = f.read(1)
+                    else:
+                        previous = b"\n"
+                    data = f.read(recent_bytes)
+                    if previous != b"\n":
+                        _, separator, data = data.partition(b"\n")
+                        if not separator:
+                            data = b""
+                    lines = (line.decode("utf-8", errors="replace") for line in data.split(b"\n"))
+                else:
+                    lines = io.TextIOWrapper(f, encoding="utf-8", errors="replace")
+                for line in lines:
+                    if components is not None and "unknown" not in components and not any(
+                            marker in line for marker in markers):
+                        continue
                     m = pattern.match(line)
                     if not m:
                         continue
@@ -171,7 +192,8 @@ def _setup_file_logging(retention_days=5):
             "%(asctime)s [%(levelname)s] [component=%(component)s source=%(source)s] %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S"
         ))
-        fh.suffix = "%Y-%m-%d.log"   # e2proxy.log.2026-06-10
+        fh.suffix = "%Y-%m-%d.managed"
+        fh.extMatch = re.compile(r"^\d{4}-\d{2}-\d{2}\.managed$", re.ASCII)
         log.addHandler(fh)
         log.info(f"File logging: {log_file} ({retention} days retention)")
     except Exception as e:
