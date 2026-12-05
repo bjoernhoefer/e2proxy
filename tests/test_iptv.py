@@ -1,6 +1,7 @@
 """Xtream account settings and provider authentication."""
 import datetime
 import http.server as http_server
+import io
 import json
 import os
 import threading
@@ -94,6 +95,80 @@ def test_legacy_api_does_not_remove_other_providers(server, iptv_store):
     assert [p["name"] for p in remaining] == ["Two"]
 
 
+def test_provider_catalog_limit_is_bounded_and_persisted(server, iptv_store):
+    data = {"name": "Large", "url": "https://provider.example", "username": "demo",
+            "password": "secret"}
+    status, body = http(server + "/api/iptv/providers", "POST", data)
+    assert status == 200
+    provider = json.loads(body)["provider"]
+    assert provider["catalog_limit_mb"] == 48
+    data.update(id=provider["id"], password="", catalog_limit_mb=256)
+    status, body = http(server + "/api/iptv/providers", "POST", data)
+    assert status == 200
+    provider = json.loads(body)["provider"]
+    assert provider["catalog_limit_mb"] == 256
+    assert json.loads(iptv_store.read_text())["providers"][0]["catalog_limit_mb"] == 256
+    for invalid in (0, 257, True, 1.5, "32"):
+        data["catalog_limit_mb"] = invalid
+        assert http(server + "/api/iptv/providers", "POST", data)[0] == 400
+
+
+def test_catalogue_json_is_decoded_incrementally_with_an_item_bound(monkeypatch):
+    from e2proxy import iptv_catalog
+
+    content = '[ \n {"stream_id":"1","name":"News"} ,\n {"stream_id":"2","name":"Sports"} \n]'
+    assert [entry for _, entry in iptv_catalog._iter_json_array(io.StringIO(content))] == [
+        {"stream_id": "1", "name": "News"}, {"stream_id": "2", "name": "Sports"}]
+    monkeypatch.setattr(iptv_catalog, "MAX_ITEM_CHARS", 10)
+    with pytest.raises(iptv_catalog.CatalogueError) as error:
+        list(iptv_catalog._iter_json_array(io.StringIO(content)))
+    assert error.value.reason == "catalog_item_too_large"
+
+
+def test_catalogue_download_stops_when_declared_size_exceeds_hard_cap(tmp_path, monkeypatch):
+    from e2proxy import iptv_catalog
+
+    class Response:
+        headers = {"Content-Length": "4096"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+    class Opener:
+        def open(self, request, timeout):
+            return Response()
+
+    monkeypatch.setattr(iptv_catalog.urllib.request, "build_opener", lambda *args: Opener())
+    with pytest.raises(iptv_catalog.CatalogueError) as error:
+        iptv_catalog._download_catalogue(
+            {"id": "demo", "url": "https://provider.example", "username": "u", "password": "p"},
+            "live", str(tmp_path / "catalog.json"), 1024, lambda count: None)
+    assert error.value.reason == "catalog_too_large"
+    assert error.value.details == {"limit_bytes": 1024, "declared_bytes": 4096}
+
+
+def test_catalogue_scratch_database_limit_preserves_previous_cache(
+        iptv_store, tmp_path, monkeypatch):
+    from e2proxy import iptv_catalog
+
+    provider = {"id": "p"}
+    with iptv_catalog._db() as db:
+        db.execute("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                   ("p", "live", "old", "Old channel", "", "", "", "old channel"))
+    catalogue = tmp_path / "catalog.json"
+    catalogue.write_text('[{"stream_id":"new","name":"New channel"}]', encoding="utf-8")
+    monkeypatch.setattr(iptv_catalog, "MAX_IMPORT_DB_BYTES", 0)
+    with pytest.raises(iptv_catalog.CatalogueError) as error:
+        iptv_catalog._import_catalogue_kind(provider, "live", str(catalogue))
+    assert error.value.reason == "catalog_storage_too_large"
+    with iptv_catalog._db() as db:
+        rows = db.execute("SELECT item_id FROM items WHERE provider='p' AND kind='live'").fetchall()
+    assert rows == [("old",)]
+
+
 def test_unknown_provider_is_not_created_or_modified(server, iptv_store):
     data = {"id": "missing", "name": "Missing", "url": "https://provider.example",
             "username": "alice", "password": "secret", "stream": True}
@@ -170,23 +245,29 @@ def test_provider_details_ignore_untrusted_or_missing_values():
                             "secret-user", {}, None), "http_error", {"http_status": 403}),
     (urllib.error.URLError(TimeoutError("secret-password")), "timeout", {}),
 ])
-def test_import_failure_reports_phase_without_provider_secrets(iptv_store, monkeypatch, caplog,
-                                                               exception, reason, details):
+def test_import_failure_reports_phase_without_provider_secrets(iptv_store, tmp_path, monkeypatch,
+                                                               caplog, exception, reason, details):
     from e2proxy import iptv_catalog
 
     provider = {"id": "legacy", "username": "secret-user", "password": "secret-password"}
     iptv_catalog._jobs[provider["id"]] = {"running": True, "ok": None, "completed": []}
 
-    def fetch(account, kind):
+    def import_kind(account, kind, path):
         if kind == "movies":
             raise exception
-        return [(provider["id"], kind, "1", "News", "", "", "", "news")]
+        return 1
 
-    monkeypatch.setattr(iptv_catalog, "_fetch", fetch)
+    monkeypatch.setattr(iptv_catalog, "_import_catalogue_kind", import_kind)
     monkeypatch.setattr(iptv_catalog, "_same_account", lambda account: True)
     monkeypatch.setattr(iptv_catalog.iptv, "get_provider", lambda ident: provider)
+    staged_dir = tmp_path / "staged"
+    staged_dir.mkdir()
+    staged = {"directory": str(staged_dir), "files": {}, "sizes": {"live": 10},
+              "created": time.monotonic(), "account": ("", "", "")}
+    for kind in iptv_catalog.KINDS:
+        staged["files"][kind] = str(staged_dir / (kind + ".json"))
     with caplog.at_level("INFO", logger="e2proxy"):
-        iptv_catalog._run(provider)
+        iptv_catalog._run(provider, staged)
     request = type("Request", (), {"arg": lambda self, key: "legacy"})()
     result = iptv_catalog.status(request)
     assert result["result"] is False
@@ -254,6 +335,17 @@ def test_catalogue_import_search_and_failed_refresh_preserves_cache(server, iptv
         monkeypatch.setitem(channels.channel_cache, "last_update", time.time())
 
         def refresh():
+            assert http(server + "/api/iptv/catalog/inspect", "POST", {"id": provider_id})[0] == 200
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                _, result = http(server + "/api/iptv/catalog/status?id=" + provider_id)
+                state = json.loads(result)
+                if not state["running"]:
+                    assert state["result"] is True, state
+                    break
+                time.sleep(0.02)
+            else:
+                pytest.fail("Catalogue size check did not finish")
             assert http(server + "/api/iptv/catalog/refresh", "POST", {"id": provider_id})[0] == 200
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
@@ -314,6 +406,60 @@ def test_catalogue_import_search_and_failed_refresh_preserves_cache(server, iptv
         provider.shutdown()
         provider.server_close()
         thread.join()
+
+
+def test_catalogue_size_check_reuses_staged_files_after_limit_change(
+        server, iptv_store, monkeypatch):
+    from e2proxy import iptv_catalog
+
+    account = {"name": "Large", "url": "https://provider.example", "username": "demo",
+               "password": "secret", "catalog_limit_mb": 1}
+    status, body = http(server + "/api/iptv/providers", "POST", account)
+    assert status == 200
+    provider_id = json.loads(body)["provider"]["id"]
+    downloaded = []
+
+    def fake_download(provider, kind, path, byte_limit, progress):
+        payload = b" " * (1024 * 1024 + 8) + b"[]" if kind == "live" else b"[]"
+        assert len(payload) <= byte_limit
+        with open(path, "wb") as target:
+            target.write(payload)
+        downloaded.append(kind)
+        progress(len(payload))
+        return len(payload)
+
+    monkeypatch.setattr(iptv_catalog, "_download_catalogue", fake_download)
+    monkeypatch.setattr(iptv_catalog, "_fetch_epg", lambda provider: (0, 0))
+
+    def wait_for_job():
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            _, body = http(server + f"/api/iptv/catalog/status?id={provider_id}")
+            state = json.loads(body)
+            if not state["running"]:
+                return state
+            time.sleep(0.02)
+        pytest.fail("Catalogue operation did not finish")
+
+    assert http(server + "/api/iptv/catalog/inspect", "POST", {"id": provider_id})[0] == 200
+    measured = wait_for_job()
+    assert measured["result"] is True
+    assert measured["sizes"]["live"] == 1024 * 1024 + 10
+    assert measured["total_bytes"] == sum(measured["sizes"].values())
+    assert measured["max_catalog_bytes"] == 256 * 1024 * 1024
+    assert downloaded == ["live", "movies", "series"]
+
+    status, body = http(server + "/api/iptv/catalog/refresh", "POST", {"id": provider_id})
+    rejected = json.loads(body)
+    assert status == 413 and rejected["reason"] == "catalog_too_large"
+    assert rejected["total_bytes"] == measured["total_bytes"]
+
+    account.update(id=provider_id, password="", catalog_limit_mb=2)
+    assert http(server + "/api/iptv/providers", "POST", account)[0] == 200
+    assert http(server + "/api/iptv/catalog/refresh", "POST", {"id": provider_id})[0] == 200
+    imported = wait_for_job()
+    assert imported["result"] is True
+    assert downloaded == ["live", "movies", "series"]
 
 
 def test_imported_live_channels_are_available_without_satellite(iptv_store, monkeypatch):

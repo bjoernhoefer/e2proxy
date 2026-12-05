@@ -83,7 +83,7 @@ Read it via `gh api repos/bjoernhoefer/raspberrypi_management/contents/docs/stan
 | OpenWebif | `e2length` is `MIN:SS` | `tests/test_core.py` |
 | Plex lineup | service identifiers, stream URLs and XMLTV associations remain stable across favorite changes | `tests/test_core.py`, `tests/test_plex_contract.py`, selftest `plex-lineup` |
 | IPTV account | multiple separate provider credentials; legacy account preserved; expiry warns without blocking; optional provider details exclude secrets | `tests/test_iptv.py`, selftest `iptv-settings` |
-| IPTV catalogue | bounded import, local search and XMLTV cache; failed refresh preserves the affected part and exposes safe stage/reason diagnostics | `tests/test_iptv.py`, selftest `iptv-catalog` |
+| IPTV catalogue | exact bounded size check; per-provider 1–256 MiB total limit; incremental JSON parsing; 256 MiB download / 512 MiB scratch-db caps; one-hour private staging; failed refresh preserves the affected part | `tests/test_iptv.py`, `tests/test_webui.py`, selftest `iptv-catalog` |
 | Log filtering | live and file history can be filtered by component; legacy untagged lines remain visible | `tests/test_http.py`, selftest `log-filter` |
 | IPTV playback/recording | live streams are proxied without exposing credentials; stream/record provider roles win among confirmed alternatives, SAT is fallback; Dream Player and Plex lineups keep stable favorite IDs | `tests/test_iptv.py`, `tests/test_core.py`, `tests/test_plex_contract.py` |
 | EPG | provider XMLTV merges by provider channel ID, works without SAT, and a run without data keeps the previous EPG | `tests/test_core.py`, `tests/test_iptv.py` |
@@ -93,4 +93,4 @@ Read it via `gh api repos/bjoernhoefer/raspberrypi_management/contents/docs/stan
 
 ### Resource profile
 - Idle: ~110 MB RSS · Peak: + ~80–150 MB per transcoding ffmpeg (estimate – ⚠️ OFFEN: measure on the Pi) (passthrough: ~5 MB + ≤ 24 MB jitter buffer per stream)
-- Heavy operations: transcoding, EPG refresh, compression of recordings (bounded by: tuner count, scheduled compression window)
+- Heavy operations: transcoding, EPG refresh, compression of recordings, IPTV catalogue staging (bounded by: tuner count, scheduled compression window, 256 MiB total temporary catalogue data; JSON parsing is incremental)

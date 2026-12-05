@@ -86,20 +86,29 @@ def test_iptv_details_and_component_filter_in_browser(monkeypatch, tmp_path):
     stub = """
 <script>
 window.detailCalls = 0;
+window.catalogMode = '';
 window.fetch = async (url) => {
   let data = {};
   if (url === '/api/iptv/providers') data = {providers: [{
     id:'demo', name:'Demo', url:'https://example.invalid', username:'demo',
-    expires:'', stream:false, record:false, has_password:true, warning:''
+    expires:'', stream:false, record:false, has_password:true, warning:'', catalog_limit_mb:16
   }]};
   else if (url === '/api/iptv/test') {
     window.detailCalls++;
     data = {ok:true, details:{status:'active', max_connections:2, active_connections:1}};
+  } else if (url === '/api/iptv/catalog/inspect') {
+    window.catalogMode = 'inspect';
+    data = {ok:true};
   } else if (url === '/api/iptv/catalog/refresh') {
+    window.catalogMode = 'import';
     data = {ok:true};
   } else if (url.startsWith('/api/iptv/catalog/status?')) {
-    data = {ok:true, running:false, result:false, completed:['live'],
-            stage:'movies', reason:'duplicate_identifier', details:{item_index:2}};
+    data = window.catalogMode === 'inspect'
+      ? {ok:true, running:false, result:true, completed:[], mode:'inspect',
+         sizes:{live:1024, movies:2048, series:512}, total_bytes:3584,
+         provider_limit_bytes:16*1024*1024}
+      : {ok:true, running:false, result:true, completed:['live','movies','series','epg'],
+         mode:'import', sizes:{live:1024, movies:2048, series:512}, total_bytes:3584};
   } else if (url.startsWith('/api/iptv/catalog?')) data = {ok:true, items:[], more:false};
   return {ok:true, json:async () => data};
 };
@@ -107,7 +116,9 @@ window.fetch = async (url) => {
 """
     probe = """
 <script>
+window.onerror = (message) => { document.body.dataset.uiError = message; };
 (async () => {
+  try {
   await loadIptv();
   const before = window.detailCalls;
   const panel = document.querySelector('#iptv-providers details');
@@ -116,15 +127,23 @@ window.fetch = async (url) => {
   const text = panel.textContent;
   const controls = document.querySelectorAll('.log-component');
   controls.forEach(el => { el.checked = ['iptv', 'recorder'].includes(el.value); });
+  const limit = document.getElementById('iptv-catalog-limit').value;
+  await inspectIptvCatalog();
+  await new Promise(resolve => setTimeout(resolve, 600));
+  const measured = document.getElementById('iptv-catalog-status').textContent;
   await refreshIptvCatalog();
-  await new Promise(resolve => setTimeout(resolve, 1100));
-  const error = document.getElementById('iptv-catalog-status').textContent;
+  await new Promise(resolve => setTimeout(resolve, 600));
+  const imported = document.getElementById('iptv-catalog-status').textContent;
   document.body.dataset.uiResult = [
     before === 0, window.detailCalls === 1,
     text.includes('Maximum connections: 2'), text.includes('Active connections: 1'),
     text.includes('Not reported'), logComponentQuery() === '&component=iptv&component=recorder',
-    error.includes('Movies'), error.includes('duplicate identifier'), error.includes('item_index=2')
+    limit === '16', measured.includes('Channels: 1024 B'),
+    measured.includes('Total: 3.5 KB'), imported.includes('Catalogue imported.')
   ].join(',');
+  } catch (e) {
+    document.body.dataset.uiError = e.stack || String(e);
+  }
 })();
 </script>
 """
@@ -135,12 +154,12 @@ window.fetch = async (url) => {
     result = subprocess.run(
         [browser, "--headless", "--no-sandbox", "--disable-gpu",
          "--disable-dev-shm-usage", "--host-resolver-rules=MAP * ~NOTFOUND",
-         f"--user-data-dir={tmp_path / 'chrome'}", "--virtual-time-budget=2500",
+         f"--user-data-dir={tmp_path / 'chrome'}", "--virtual-time-budget=8000",
          "--dump-dom", page.as_uri()],
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr[-1500:]
-    assert 'data-ui-result="true,true,true,true,true,true,true,true,true"' in result.stdout
+    assert 'data-ui-result="true,true,true,true,true,true,true,true,true,true"' in result.stdout, result.stdout[-2000:]
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node not installed")

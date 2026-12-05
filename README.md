@@ -148,14 +148,27 @@ accessible. Existing `/favorites` URLs
 remain available. When a favorite has several sources, a provider marked
 **Preferred for streaming** is tried first, then other IPTV sources, then SAT.
 
-Use **Import catalogue** for the selected provider to fetch its live channels,
-movies, series and XMLTV in the background. Search is local, accent-insensitive
-and paginated; a failed refresh retains the previous data for the failed part.
-The catalogue is limited to 16 MiB per list and the uncompressed XMLTV to 64 MiB;
-failure is reported if the provider exceeds the limits or returns invalid data.
+For a provider, click **Check catalogue size** first. It downloads the channels,
+movies and series lists to a private temporary directory, measures them, and
+keeps those files for **Import measured catalogue** (one provider at a time,
+for up to one hour).
+The configured provider limit defaults to 48 MiB total (preserving the former
+16 MiB allowance per list) and can be raised from 1 to 256 MiB. A separate hard
+cap of 256 MiB total bounds staged download data;
+the temporary SQLite validation database is capped at 512 MiB per list. XMLTV
+is fetched during import and has its own 64 MiB uncompressed limit.
+**Import measured catalogue** reuses the staged lists and parses JSON one entry
+at a time through a temporary SQLite database, so response size does not become
+a similarly large in-memory JSON object. Individual entries are capped at 1 MiB.
+The Pi's separately enforced e2proxy RSS/memory limit is 512 MiB; the provider
+size setting is a network/data-volume limit, not a way to increase container RAM.
+An exact size check itself transfers the full catalogue lists and temporarily
+uses disk space; lists above the hard cap stop before import. Search is local,
+accent-insensitive and paginated; a failed refresh retains the previous data
+for the failed part.
 During import, the UI and log show the current step, completed steps and a
 safe error category (plus relevant numeric details such as an HTTP status or
-limit). Logs also show item counts and duration. Provider responses, URLs,
+limit and measured sizes). Logs also show item counts and duration. Provider responses, URLs,
 usernames and passwords are not included in these import diagnostics. The
 previously imported data for a failed part is retained; completed parts may
 already have been updated.
