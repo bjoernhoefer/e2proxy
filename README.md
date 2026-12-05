@@ -141,12 +141,24 @@ are requested on demand and are not saved.
 
 The previously configured single account is retained automatically. Use
 **Settings → Configuration → Channels & Sources** to maintain SAT and IPTV
-channels in named hybrid favorite folders. Matching source suggestions are only
-linked after you click the alternate-source button. Favorite controls wrap onto
-additional lines in narrow panels so folder, category and source controls remain
-accessible. Existing `/favorites` URLs
+channels in named hybrid favorite folders. Enter a folder name on a favorite;
+the folder selector can rename or dissolve that folder for all its favorites.
+Changes take effect when saved. Select a favorite in **Alternative for** and
+use `↔` on a channel to link it explicitly as another source. No channels are
+merged automatically. Existing EPG genre values are retained for compatibility
+but are no longer edited on this page. Existing `/favorites` URLs
 remain available. When a favorite has several sources, a provider marked
 **Preferred for streaming** is tried first, then other IPTV sources, then SAT.
+
+The main page and **Channels & Sources** load bouquet summaries first; opening
+a bouquet loads up to 50 channels at a time. Search is server-side and also
+loads 50 results at a time. SAT and IPTV bouquet requests are independent.
+Missing IPTV bouquet names are fetched from the provider on demand and cached;
+the refresh button reloads them without reimporting the full catalogue. Failed
+name refreshes retain the previous names. A first browse builds a local SQLite
+index. Old catalogues contain their original single `category_id`; if a provider
+only supplied additional `category_ids`, reimport is needed to recover those
+additional memberships. Sender IDs and existing favorites do not change.
 
 For a provider, click **Check catalogue size** first. It downloads the channels,
 movies and series lists to a private temporary directory, measures them, and

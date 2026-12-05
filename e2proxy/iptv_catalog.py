@@ -87,7 +87,105 @@ def _db():
         name TEXT NOT NULL, category TEXT NOT NULL, epg_id TEXT NOT NULL,
         extension TEXT NOT NULL, search TEXT NOT NULL,
         PRIMARY KEY(provider, kind, item_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS live_categories (
+        provider TEXT NOT NULL, category_id TEXT NOT NULL, name TEXT NOT NULL,
+        PRIMARY KEY(provider, category_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS live_extra_categories (
+        provider TEXT NOT NULL, category_id TEXT NOT NULL, item_id TEXT NOT NULL,
+        PRIMARY KEY(provider, category_id, item_id))""")
     return db
+
+
+@extensions.route("GET", "/api/iptv/bouquets")
+def live_bouquets(req):
+    provider_id = req.arg("id")
+    if not iptv.get_provider(provider_id):
+        return {"ok": False, "error": "Provider not found"}, 404
+    with closing(_db()) as db:
+        db.execute("""CREATE INDEX IF NOT EXISTS idx_live_bouquets
+            ON items(provider, category, search, item_id) WHERE kind='live'""")
+        rows = db.execute("""SELECT g.category, COALESCE(c.name, ''), COUNT(*)
+            FROM (SELECT category FROM items WHERE provider=? AND kind='live'
+                  UNION ALL
+                  SELECT category_id FROM live_extra_categories WHERE provider=?) g
+            LEFT JOIN live_categories c ON c.provider=? AND c.category_id=g.category
+            GROUP BY g.category, c.name ORDER BY c.name, g.category""",
+                          (provider_id, provider_id, provider_id)).fetchall()
+    return {"ok": True, "bouquets": [
+        {"id": category, "name": name or (f"Bouquet {category}" if category else "Ohne Bouquet"),
+         "count": count, "named": bool(name) or not category}
+        for category, name, count in rows]}
+
+
+@extensions.route("POST", "/api/iptv/bouquets/refresh")
+def refresh_live_bouquets(req):
+    provider = iptv.get_provider(req.data.get("id"))
+    if not provider:
+        return {"ok": False, "error": "Provider not found"}, 404
+    query = urllib.parse.urlencode({"username": provider["username"],
+                                    "password": provider["password"],
+                                    "action": "get_live_categories"})
+    request = urllib.request.Request(provider["url"] + "/player_api.php?" + query,
+                                     headers={"User-Agent": "e2proxy"})
+    try:
+        with urllib.request.build_opener(iptv.NoRedirect).open(request, timeout=15) as response:
+            data = response.read(4 * 1024 * 1024 + 1)
+        if len(data) > 4 * 1024 * 1024:
+            raise CatalogueError("categories_too_large")
+        categories = json.loads(data)
+        if not isinstance(categories, list):
+            raise CatalogueError("invalid_categories")
+        rows = []
+        seen = set()
+        for entry in categories:
+            if not isinstance(entry, dict):
+                raise CatalogueError("invalid_categories")
+            ident = _field(entry.get("category_id"), 100, "category_id", 0)
+            name = _field(entry.get("category_name"), 500, "category_name", 0)
+            if not ident or not name or ident in seen:
+                raise CatalogueError("invalid_categories")
+            seen.add(ident)
+            rows.append((provider["id"], ident, name))
+        if not rows or not _same_account(provider):
+            raise CatalogueError("empty_categories" if not rows else "account_changed")
+        with closing(_db()) as db, db:
+            db.execute("DELETE FROM live_categories WHERE provider=?", (provider["id"],))
+            db.executemany("INSERT INTO live_categories VALUES (?, ?, ?)", rows)
+        return {"ok": True, "count": len(rows)}
+    except (OSError, ValueError, UnicodeError, sqlite3.Error, HTTPException) as exc:
+        reason, details = _failure(exc)
+        log.warning("IPTV bouquet refresh failed provider=%s reason=%s details=%s",
+                    provider["id"], reason, details)
+        return {"ok": False, "error": "Bouquet names could not be loaded", "reason": reason}, 502
+
+
+@extensions.route("GET", "/api/iptv/bouquet/channels")
+def live_bouquet_channels(req):
+    provider_id = req.arg("id")
+    if not iptv.get_provider(provider_id):
+        return {"ok": False, "error": "Provider not found"}, 404
+    try:
+        offset = int(req.arg("offset", "0"))
+        if offset < 0:
+            raise ValueError
+    except ValueError:
+        return {"ok": False, "error": "Invalid offset"}, 400
+    category = req.arg("category")
+    query = _normalize(req.arg("q").strip())
+    query = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    with closing(_db()) as db:
+        rows = db.execute("""SELECT item_id,name,search FROM items
+            WHERE provider=? AND kind='live' AND category=? AND search LIKE ? ESCAPE '\\'
+            UNION ALL
+            SELECT i.item_id,i.name,i.search FROM live_extra_categories e
+            JOIN items i ON i.provider=e.provider AND i.kind='live' AND i.item_id=e.item_id
+            WHERE e.provider=? AND e.category_id=? AND i.search LIKE ? ESCAPE '\\'
+            ORDER BY search,item_id LIMIT 51 OFFSET ?""",
+                          (provider_id, category, "%" + query + "%", provider_id,
+                           category, "%" + query + "%", offset)).fetchall()
+    return {"ok": True, "items": [
+        {"ref": f"iptv:{provider_id}:{item_id}", "name": name}
+        for item_id, name, _ in rows[:50]], "more": len(rows) > 50}
 
 
 def _normalize(value):
@@ -378,10 +476,25 @@ def _catalogue_rows(provider, kind, path):
                 if not name:
                     raise CatalogueError("missing_name", item_index=item_index)
                 category = _field(entry.get("category_id"), 100, "category_id", item_index)
+                extra_categories = []
+                if kind == "live":
+                    category_ids = entry.get("category_ids", [])
+                    if category_ids is None:
+                        category_ids = []
+                    if isinstance(category_ids, (str, int)) and not isinstance(category_ids, bool):
+                        category_ids = [category_ids]
+                    if not isinstance(category_ids, list) or len(category_ids) > 100:
+                        raise CatalogueError("invalid_field", field="category_ids", item_index=item_index)
+                    for value in category_ids:
+                        ident_category = _field(value, 100, "category_ids", item_index)
+                        if ident_category and ident_category != category and ident_category not in extra_categories:
+                            extra_categories.append(ident_category)
+                    if not category and extra_categories:
+                        category = extra_categories.pop(0)
                 epg_id = _field(entry.get("epg_channel_id"), 250, "epg_channel_id", item_index)
                 extension = _field(entry.get("container_extension"), 20, "container_extension", item_index)
-                yield (provider["id"], kind, ident, name, category, epg_id,
-                       extension, _normalize(name))
+                yield ((provider["id"], kind, ident, name, category, epg_id,
+                        extension, _normalize(name)), extra_categories)
     except UnicodeError as exc:
         raise CatalogueError("invalid_encoding") from exc
 
@@ -399,9 +512,14 @@ def _import_catalogue_kind(provider, kind, path):
                 name TEXT NOT NULL, category TEXT NOT NULL, epg_id TEXT NOT NULL,
                 extension TEXT NOT NULL, search TEXT NOT NULL,
                 PRIMARY KEY(provider, kind, item_id))""")
-            for row in _catalogue_rows(provider, kind, path):
+            staging.execute("""CREATE TABLE live_extra_categories (
+                provider TEXT NOT NULL, category_id TEXT NOT NULL, item_id TEXT NOT NULL,
+                PRIMARY KEY(provider, category_id, item_id))""")
+            for row, extra_categories in _catalogue_rows(provider, kind, path):
                 try:
                     staging.execute("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?)", row)
+                    staging.executemany("INSERT INTO live_extra_categories VALUES (?, ?, ?)",
+                                        ((row[0], category, row[2]) for category in extra_categories))
                 except sqlite3.IntegrityError as exc:
                     raise CatalogueError("duplicate_identifier", item_index=count + 1) from exc
                 count += 1
@@ -421,9 +539,14 @@ def _import_catalogue_kind(provider, kind, path):
                 raise CatalogueError("empty_catalog_preserved")
             db.execute("DELETE FROM items WHERE provider = ? AND kind = ?",
                        (provider["id"], kind))
+            if kind == "live":
+                db.execute("DELETE FROM live_extra_categories WHERE provider=?", (provider["id"],))
             with closing(sqlite3.connect(staging_path)) as staging:
                 db.executemany("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                                staging.execute("SELECT * FROM items"))
+                if kind == "live":
+                    db.executemany("INSERT INTO live_extra_categories VALUES (?, ?, ?)",
+                                   staging.execute("SELECT * FROM live_extra_categories"))
         return count
     finally:
         try:

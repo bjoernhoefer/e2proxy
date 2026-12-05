@@ -80,6 +80,7 @@ Read it via `gh api repos/bjoernhoefer/raspberrypi_management/contents/docs/stan
 | Transcoding | ffmpeg with libx264 + aac works in the image | selftest `transcode` |
 | Tuner sharing | a tuner is freed only by its last user; stale epochs ignored | `tests/test_core.py` |
 | Receiver roles | Stream/Record receiver preferred for its task, one per role, fallback → rest; legacy `default` flag migrated + removed | `tests/test_core.py`, `tests/test_http.py`, `tests/test_webui.py` (node click test) |
+| Bouquet browser | SAT/IPTV bouquets are listed without loading their IPTV channels; channel pages are bounded; provider memberships and favorites remain distinct | `tests/test_iptv.py`, `tests/test_webui.py`, selftest `iptv-catalog` |
 | OpenWebif | `e2length` is `MIN:SS` | `tests/test_core.py` |
 | Plex lineup | service identifiers, stream URLs and XMLTV associations remain stable across favorite changes | `tests/test_core.py`, `tests/test_plex_contract.py`, selftest `plex-lineup` |
 | IPTV account | multiple separate provider credentials; legacy account preserved; expiry warns without blocking; optional provider details exclude secrets | `tests/test_iptv.py`, selftest `iptv-settings` |
@@ -95,3 +96,4 @@ Read it via `gh api repos/bjoernhoefer/raspberrypi_management/contents/docs/stan
 ### Resource profile
 - Idle: ~110 MB RSS · Peak: + ~80–150 MB per transcoding ffmpeg (estimate – ⚠️ OFFEN: measure on the Pi) (passthrough: ~5 MB + ≤ 24 MB jitter buffer per stream)
 - Heavy operations: transcoding, EPG refresh, compression of recordings, IPTV catalogue staging (bounded by: tuner count, scheduled compression window, 256 MiB total temporary catalogue data; JSON parsing is incremental)
+- The first bouquet browse creates a persistent SQLite index; provider bouquet-name refresh is bounded to 4 MiB per provider.

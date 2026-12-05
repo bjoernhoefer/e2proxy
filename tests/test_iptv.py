@@ -643,6 +643,114 @@ def test_imported_live_channels_are_available_without_satellite(iptv_store, monk
                        "stream_id": "42", "epg_id": "news.xml", "category_id": "3"}]
 
 
+def test_live_bouquets_use_existing_catalog_and_load_channels_on_demand(server, iptv_store, monkeypatch):
+    from e2proxy import channels, iptv, iptv_catalog
+
+    class Provider(http_server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            assert query["action"] == ["get_live_categories"]
+            payload = json.dumps([
+                {"category_id": "3", "category_name": "Nachrichten"},
+                {"category_id": "4", "category_name": "Sport"},
+            ]).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, fmt, *args):
+            pass
+
+    provider = http_server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    thread = threading.Thread(target=provider.serve_forever, daemon=True)
+    thread.start()
+    try:
+        account = {"name": "Demo", "url": f"http://127.0.0.1:{provider.server_port}",
+                   "username": "demo", "password": "top-secret"}
+        provider_id = iptv.save_provider(type("Request", (), {"data": account})())["provider"]["id"]
+        rows = [(provider_id, "live", str(i), f"News {i:03}", "3", "", "ts", f"news {i:03}")
+                for i in range(65)]
+        rows.append((provider_id, "live", "sport", "News 000", "4", "", "ts", "news 000"))
+        with iptv_catalog._db() as db:
+            db.executemany("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+            db.execute("INSERT INTO live_extra_categories VALUES (?, ?, ?)", (provider_id, "4", "0"))
+        monkeypatch.setattr(channels, "get_sat_channels", lambda: [
+            {"ref": "sat:1", "name": "SAT News", "bouquet": "Free TV"}])
+
+        status, body = http(server + "/api/channel-bouquets?source=iptv")
+        overview = json.loads(body)
+        assert status == 200 and overview["missing_names"] == [provider_id]
+        assert len(overview["bouquets"]) == 2 and "News 000" not in body
+        assert http(server + "/api/iptv/bouquets/refresh", "POST", {"id": provider_id})[0] == 200
+        overview = json.loads(http(server + "/api/channel-bouquets?source=iptv")[1])
+        assert overview["missing_names"] == []
+        assert {(g["name"], g["count"]) for g in overview["bouquets"]} == {
+            ("Nachrichten", 65), ("Sport", 2)}
+        url = server + f"/api/channel-bouquet?source=iptv&id={provider_id}&category=3"
+        first = json.loads(http(url)[1])
+        second = json.loads(http(url + "&offset=50")[1])
+        assert len(first["items"]) == 50 and first["more"] is True
+        assert len(second["items"]) == 15 and second["more"] is False
+        assert all(item["ref"].startswith(f"iptv:{provider_id}:") for item in first["items"])
+        sport = json.loads(http(url.replace("category=3", "category=4"))[1])
+        assert {item["ref"] for item in sport["items"]} == {
+            f"iptv:{provider_id}:sport", f"iptv:{provider_id}:0"}
+        assert http(url + "&offset=-1")[0] == 400
+        search = json.loads(http(server + "/api/channel-search?q=News%20000")[1])
+        assert len(search["items"]) == 2  # both provider entries remain distinct
+        assert "top-secret" not in json.dumps(overview)
+        for path in ("/", "/settings/senders"):
+            body = http(server + path)[1]
+            assert "News 000" not in body
+    finally:
+        provider.shutdown()
+        provider.server_close()
+        thread.join()
+
+
+def test_import_preserves_multiple_bouquet_memberships(iptv_store, tmp_path):
+    from e2proxy import iptv, iptv_catalog
+    from e2proxy.extensions import Request
+
+    account = {"name": "Demo", "url": "https://provider.example",
+               "username": "demo", "password": "secret"}
+    provider_id = iptv.save_provider(Request("POST", "", {}, account, ""))["provider"]["id"]
+    path = tmp_path / "live.json"
+    path.write_text(json.dumps([
+        {"stream_id": 1, "name": "News", "category_id": "3", "category_ids": ["3", "4", "4"]},
+        {"stream_id": 2, "name": "Other", "category_ids": ["4", "5"]},
+    ]))
+    assert iptv_catalog._import_catalogue_kind(iptv.get_provider(provider_id), "live", str(path)) == 2
+    with iptv_catalog._db() as db:
+        assert db.execute("SELECT item_id,category FROM items ORDER BY item_id").fetchall() == [
+            ("1", "3"), ("2", "4")]
+        assert db.execute("SELECT item_id,category_id FROM live_extra_categories ORDER BY item_id").fetchall() == [
+            ("1", "4"), ("2", "5")]
+
+
+def test_failed_bouquet_refresh_preserves_cached_names(iptv_store, monkeypatch):
+    from e2proxy import iptv, iptv_catalog
+    from e2proxy.extensions import Request
+
+    account = {"name": "Demo", "url": "https://provider.example",
+               "username": "demo", "password": "secret"}
+    provider_id = iptv.save_provider(Request("POST", "", {}, account, ""))["provider"]["id"]
+    with iptv_catalog._db() as db:
+        db.execute("INSERT INTO live_categories VALUES (?, ?, ?)", (provider_id, "3", "Nachrichten"))
+
+    class Opener:
+        def open(self, request, timeout):
+            return io.BytesIO(b"[]")
+
+    monkeypatch.setattr(iptv_catalog.urllib.request, "build_opener", lambda *_: Opener())
+    response, status = iptv_catalog.refresh_live_bouquets(
+        Request("POST", "", {}, {"id": provider_id}, ""))
+    assert status == 502 and response["reason"] == "empty_categories"
+    with iptv_catalog._db() as db:
+        assert db.execute("SELECT name FROM live_categories").fetchone() == ("Nachrichten",)
+
+
 def test_iptv_stream_is_proxied_without_exposing_credentials(server, iptv_store, monkeypatch):
     from e2proxy import http_proxy, iptv, iptv_catalog
 

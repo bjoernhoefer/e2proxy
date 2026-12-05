@@ -8,6 +8,7 @@ from e2proxy.favorites import get_favorites, resolve_favorite_channel
 from e2proxy.receivers import is_receiver_online, receiver_health_snapshot
 from e2proxy.recordings import _active_recordings, _active_recordings_lock
 from e2proxy.webui.base import html_page
+from e2proxy.webui.bouquet_browser import BOUQUET_JS
 from e2proxy import receivers
 
 def build_web_ui(channels):
@@ -87,11 +88,6 @@ def build_web_ui(channels):
     from e2proxy import iptv
     preferred_providers = {provider["id"] for provider in iptv.get_providers()
                            if provider.get("stream")}
-    bouquet_groups = {}
-    for ch in channels:
-        b = ch["bouquet"]
-        bouquet_groups.setdefault(b, []).append(ch)
-
     def ch_row(ch):
         ref_enc = urllib.parse.quote(ch["ref"])
         name = ch["name"].replace("'", "\\'").replace("<", "&lt;").replace('"', '&quot;')
@@ -110,11 +106,6 @@ def build_web_ui(channels):
     if fav_channels:
         rows = "\n".join(ch_row(ch) for ch in fav_channels)
         channels_html += f'<div class="group-section open" id="group-favorites"><div class="group-label" onclick="toggleGroup(\'group-favorites\')"><span>⭐ Favoriten</span><span class="group-arrow">▾</span><span class="group-count">{len(fav_channels)}</span></div><div class="group-rows">{rows}</div></div>\n'
-
-    for bouquet, chs in bouquet_groups.items():
-        label = bouquet.replace("_", " ").title()
-        rows = "\n".join(ch_row(ch) for ch in chs)
-        channels_html += f'<div class="group-section" id="group-{bouquet}"><div class="group-label" onclick="toggleGroup(\'group-{bouquet}\')"><span>{label}</span><span class="group-arrow">▸</span><span class="group-count">{len(chs)}</span></div><div class="group-rows" style="display:none">{rows}</div></div>\n'
 
     now = datetime.now().strftime("%d.%m.%Y %H:%M")
     total = len(channels)
@@ -220,7 +211,8 @@ video{width:100%;height:100%;object-fit:contain;}
   <div class="sidebar">
     <div class="search-bar">
       <input class="search-input" id="search" type="text" data-i18n-ph="common.search" placeholder="Search channels…" oninput="filterChannels(this.value)" autocomplete="off">
-      <div class="stats" id="stats">{total} <span data-i18n="common.channels">channels</span></div>
+      <div class="stats" id="stats">{total} <span data-i18n="browse.favorite_count">Favoriten</span></div>
+      <button class="btn" onclick="loadBouquets(renderBouquets, true)" data-i18n="browse.refresh_names">Bouquetnamen aktualisieren</button>
     </div>
     <div class="channel-list" id="channel-list">
       {channels_html}
@@ -250,6 +242,7 @@ video{width:100%;height:100%;object-fit:contain;}
 </div>
 
 <script>
+{BOUQUET_JS}
 const PROXY = 'http://{proxy_host}:{proxy_port}';
 let activeRow = null;
 
@@ -331,34 +324,108 @@ function toggleGroup(id) {{
   rows.style.display = open ? 'none' : 'block';
   arrow.textContent = open ? '▸' : '▾';
   open ? s.classList.remove('open') : s.classList.add('open');
+  if (!open && s._bouquet && !s._loaded) loadGroupPage(s);
 }}
 
-function filterChannels(q) {{
-  const rows = document.querySelectorAll('.channel-row');
-  const ql = q.toLowerCase().trim();
-  let visible = 0;
-  rows.forEach(r => {{
-    const m = !ql || (r.dataset.name||'').includes(ql);
-    r.classList.toggle('hidden', !m);
-    if (m) visible++;
-  }});
-  document.querySelectorAll('.group-section').forEach(s => {{
-    const rows2 = s.querySelector('.group-rows');
-    const arrow = s.querySelector('.group-arrow');
-    const hasVisible = s.querySelectorAll('.channel-row:not(.hidden)').length > 0;
-    if (ql) {{
-      rows2.style.display = hasVisible ? 'block' : 'none';
-      arrow.textContent = hasVisible ? '▾' : '▸';
-      hasVisible ? s.classList.add('open') : s.classList.remove('open');
-    }} else {{
-      const isFav = s.id === 'group-favorites';
-      rows2.style.display = isFav ? 'block' : 'none';
-      arrow.textContent = isFav ? '▾' : '▸';
-      isFav ? s.classList.add('open') : s.classList.remove('open');
+function renderBouquets(groups) {{
+  const list = document.getElementById('channel-list');
+  const existing = new Map(Array.from(list.querySelectorAll('[data-bouquet]')).map(node => [node.dataset.key, node]));
+  groups.forEach(group => {{
+    const key = JSON.stringify([group.source, group.provider || '', group.id]);
+    const old = existing.get(key);
+    if (old) {{
+      old.querySelector('.group-label span:first-child').textContent =
+        (group.provider_name ? group.provider_name + ' · ' : 'SAT · ') + group.name;
+      old.querySelector('.group-count').textContent = group.count;
+      existing.delete(key);
+      return;
     }}
+    const section = document.createElement('div');
+    section.className = 'group-section';
+    if (document.getElementById('search').value.trim()) section.style.display = 'none';
+    section.id = 'bouquet-' + (nextBouquetId++);
+    section.dataset.bouquet = 'true';
+    section.dataset.key = key;
+    section._bouquet = group;
+    const label = document.createElement('div');
+    label.className = 'group-label';
+    const name = document.createElement('span');
+    name.textContent = (group.provider_name ? group.provider_name + ' · ' : 'SAT · ') + group.name;
+    const arrow = document.createElement('span');
+    arrow.className = 'group-arrow'; arrow.textContent = '▸';
+    const count = document.createElement('span');
+    count.className = 'group-count'; count.textContent = group.count;
+    label.append(name, arrow, count);
+    label.addEventListener('click', () => toggleGroup(section.id));
+    const rows = document.createElement('div');
+    rows.className = 'group-rows'; rows.style.display = 'none';
+    section.append(label, rows); list.appendChild(section);
   }});
-  document.getElementById('stats').textContent = ql ? `${{visible}} von {total}` : `{total} Sender`;
+  existing.forEach(node => node.remove());
 }}
+
+let nextBouquetId = 0;
+function appendChannel(rows, ch) {{
+  const row = document.createElement('div');
+  row.className = 'channel-row';
+  row.dataset.ref = encodeURIComponent(ch.ref);
+  row.dataset.chname = ch.name;
+  row.dataset.name = ch.name.toLowerCase();
+  const name = document.createElement('span');
+  name.className = 'ch-name'; name.textContent = ch.name;
+  const actions = document.createElement('div');
+  actions.className = 'ch-actions';
+  const play = document.createElement('button');
+  play.className = 'btn-play'; play.textContent = '▶'; play.title = 'Abspielen';
+  const copy = document.createElement('button');
+  copy.className = 'btn-copy'; copy.textContent = '⎘'; copy.title = 'URL kopieren';
+  copy.addEventListener('click', () => copyStream(row.dataset.ref));
+  actions.append(play, copy); row.append(name, actions); rows.appendChild(row);
+}}
+
+async function loadGroupPage(section) {{
+  if (section._loading) return;
+  section._loading = true;
+  const rows = section.querySelector('.group-rows');
+  const more = rows.querySelector('.more-channels');
+  if (more) more.remove();
+  try {{
+    const data = await loadChannelPage(section._bouquet, section._offset || 0, section._query || '');
+    data.items.forEach(ch => appendChannel(rows, ch));
+    section._offset = (section._offset || 0) + data.items.length;
+    section._loaded = true;
+    if (data.more) {{
+      const button = document.createElement('button');
+      button.className = 'btn more-channels'; button.textContent = t('browse.more');
+      button.addEventListener('click', () => loadGroupPage(section));
+      rows.appendChild(button);
+    }}
+  }} catch (e) {{ showToast(e.message, 'error'); }}
+  finally {{ section._loading = false; }}
+}}
+
+let searchTimer = null;
+function filterChannels(q) {{
+  clearTimeout(searchTimer);
+  const query = q.trim();
+  document.querySelectorAll('#channel-list > .group-section').forEach(s => {{
+    s.style.display = query ? 'none' : '';
+  }});
+  const previous = document.getElementById('search-results');
+  if (previous) previous.remove();
+  if (!query) return;
+  searchTimer = setTimeout(() => {{
+    const section = document.createElement('div');
+    section.id = 'search-results'; section.className = 'group-section open';
+    section._bouquet = {{source:'search'}}; section._query = query;
+    const heading = document.createElement('div');
+    heading.className = 'group-label'; heading.textContent = t('browse.search_results');
+    const rows = document.createElement('div'); rows.className = 'group-rows';
+    section.append(heading, rows); document.getElementById('channel-list').prepend(section);
+    loadGroupPage(section);
+  }}, 250);
+}}
+loadBouquets(renderBouquets);
 
 let _lastStatus = [];
 let _modalRxId = null;

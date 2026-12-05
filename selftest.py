@@ -134,6 +134,13 @@ def check_iptv_catalog():
         assert iptv_catalog.status(req)["result"] is True
         req.query.update(kind="live", q="osterreich")
         assert iptv_catalog.search(req)["items"][0]["name"] == "Österreich"
+        req.query = {"id": provider_id}
+        bouquets = iptv_catalog.live_bouquets(req)["bouquets"]
+        assert len(bouquets) == 1 and bouquets[0]["count"] == 1
+        req.query["category"] = bouquets[0]["id"]
+        page = iptv_catalog.live_bouquet_channels(req)
+        assert page["items"][0]["name"] == "Österreich" and not page["more"]
+        req.query = {"id": provider_id}
         assert iptv_catalog.inspect(req)["ok"]
         deadline = time.monotonic() + 10
         while iptv_catalog.status(req)["running"] and time.monotonic() < deadline:
