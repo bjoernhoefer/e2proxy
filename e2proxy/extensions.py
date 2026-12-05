@@ -23,6 +23,7 @@ the config needs no restart for its API to disappear.
 from __future__ import annotations
 
 import json
+import os
 import threading
 import urllib.parse
 from dataclasses import dataclass, field
@@ -51,6 +52,13 @@ class Extension:
     start: Callable[[], None] | None = None
     enabled: Callable[[], bool] = lambda: True
     started: bool = field(default=False, init=False)
+
+
+@dataclass
+class FileResponse:
+    path: str
+    filename: str
+    cleanup: Callable[[], None]
 
 
 _routes: dict[tuple[str, str], tuple[Handler, str | None]] = {}
@@ -124,7 +132,21 @@ def dispatch(handler, method: str, data: dict | None = None) -> bool:
     status = 200
     if isinstance(result, tuple):
         result, status = result
-    if isinstance(result, str):
+    if isinstance(result, FileResponse):
+        try:
+            with open(result.path, "rb") as source:
+                handler.send_response(status)
+                handler.send_header("Content-Type", "application/octet-stream")
+                handler.send_header("Content-Disposition", f'attachment; filename="{result.filename}"')
+                handler.send_header("Content-Length", str(os.fstat(source.fileno()).st_size))
+                handler.send_header("Cache-Control", "no-store")
+                handler.send_header("Connection", "close")
+                handler.end_headers()
+                while chunk := source.read(65536):
+                    handler.wfile.write(chunk)
+        finally:
+            result.cleanup()
+    elif isinstance(result, str):
         handler.send_html(result, status)
     else:
         handler.send_json(result, status)

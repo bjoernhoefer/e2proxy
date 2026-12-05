@@ -7,6 +7,7 @@ API health, WebUI served + its embedded JS self-check, ffmpeg can transcode
 with the codecs the stream profiles use.
 """
 import json
+import io
 import os
 import subprocess
 import sys
@@ -103,6 +104,18 @@ def check_iptv_catalog():
         req = Request("POST", "", {}, {"name": "Test", "url": "https://example.invalid",
                                       "username": "test", "password": "test"}, "127.0.0.1")
         provider_id = iptv.save_provider(req)["provider"]["id"]
+        req.data = {"id": provider_id, "schema_notes": "live: stream_id"}
+        assert iptv.save_provider_schema(req)["ok"]
+        req.data = {"id": provider_id, "kind": "live"}
+        url = iptv_catalog.catalogue_url(req)["url"]
+        assert "action=get_live_streams" in url and "password=test" in url
+        req.query = {"id": provider_id, "kind": "live"}
+        exported = iptv_catalog.download_catalogue(req)
+        try:
+            with open(exported.path, "rb") as source:
+                assert json.load(source)[0]["name"] == "Österreich"
+        finally:
+            exported.cleanup()
         req.data = {"id": provider_id}
         assert iptv_catalog.inspect(req)["ok"]
         req.query = {"id": provider_id}
@@ -135,6 +148,38 @@ def check_iptv_catalog():
             state = iptv_catalog.status(req)
             assert state["result"] is False and state["stage"] == "live"
             assert state["reason"] == "duplicate_identifier" and state["details"] == {"item_index": 2}
+
+
+def check_iptv_xmltv():
+    from e2proxy import iptv, iptv_catalog
+
+    class Response(io.BytesIO):
+        headers = {}
+
+    class Opener:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def open(self, request, timeout):
+            return Response(self.payload)
+
+    provider = {"id": "test", "url": "https://example.invalid", "username": "u", "password": "p"}
+    safe = b'<!DOCTYPE tv SYSTEM "xmltv.dtd"><tv><programme><title>News</title></programme></tv>'
+    unsafe = b'<!DOCTYPE tv [<!ENTITY x "x">]><tv><programme>&x;</programme></tv>'
+    with tempfile.TemporaryDirectory() as d, \
+         patch.object(iptv, "DATA_DIR", d), \
+         patch.object(iptv_catalog, "_same_account", return_value=True):
+        with patch.object(iptv_catalog.urllib.request, "build_opener", return_value=Opener(safe)):
+            assert iptv_catalog._fetch_epg(provider)[1] == 1
+        with patch.object(iptv_catalog.urllib.request, "build_opener", return_value=Opener(unsafe)):
+            try:
+                iptv_catalog._fetch_epg(provider)
+            except iptv_catalog.CatalogueError as exc:
+                assert exc.reason == "xml_dtd"
+            else:
+                raise AssertionError("Internal DTD was accepted")
+        with open(iptv_catalog.epg_path(provider["id"]), "rb") as cached:
+            assert cached.read() == safe
 
 
 def check_webui_selfcheck():
@@ -185,7 +230,7 @@ def check_transcode():
 
 def main():
     checks = [("health", check_health), ("ui", check_ui), ("iptv-settings", check_iptv_settings),
-              ("iptv-catalog", check_iptv_catalog),
+              ("iptv-catalog", check_iptv_catalog), ("iptv-xmltv", check_iptv_xmltv),
               ("plex-lineup", check_plex_lineup), ("log-filter", check_log_filter),
               ("webui-selfcheck", check_webui_selfcheck), ("transcode", check_transcode)]
     failed = 0

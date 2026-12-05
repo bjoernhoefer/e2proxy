@@ -135,6 +135,105 @@ def test_legacy_catalog_limit_migrates_independently_for_each_provider(server, i
     assert two["catalog_limits_mb"] == {"live": 32, "movies": 32, "series": 32}
 
 
+def test_provider_schema_notes_are_isolated_and_survive_provider_edits(server, iptv_store):
+    account = {"name": "One", "url": "https://example.test", "username": "u", "password": "p"}
+    _, body = http(server + "/api/iptv/providers", "POST", account)
+    one = json.loads(body)["provider"]["id"]
+    _, body = http(server + "/api/iptv/providers", "POST", {**account, "name": "Two"})
+    two = json.loads(body)["provider"]["id"]
+    assert http(server + "/api/iptv/providers/schema", "POST",
+                {"id": one, "schema_notes": "live: stream_id, name"})[0] == 200
+    for bad in (None, {}, "x" * 8193):
+        assert http(server + "/api/iptv/providers/schema", "POST",
+                    {"id": one, "schema_notes": bad})[0] == 400
+    assert http(server + "/api/iptv/providers/schema", "POST",
+                {"id": "missing", "schema_notes": "x"})[0] == 404
+    assert http(server + "/api/iptv/providers", "POST",
+                {**account, "id": one, "password": ""})[0] == 200
+    _, body = http(server + "/api/iptv/providers")
+    providers = {p["id"]: p for p in json.loads(body)["providers"]}
+    assert providers[one]["schema_notes"] == "live: stream_id, name"
+    assert providers[two]["schema_notes"] == ""
+
+
+def test_catalogue_urls_and_bounded_downloads(server, iptv_store, monkeypatch, caplog):
+    import gzip
+    import urllib.request
+
+    from e2proxy import iptv_catalog
+    payloads = {"get_live_streams": b'[{"stream_id":1}]',
+                "get_vod_streams": b'[{"stream_id":2}]',
+                "get_series": b'[{"series_id":3}]'}
+    epg = b'<!DOCTYPE tv [<!ENTITY x "x">]><tv><programme>&x;</programme></tv>'
+    observed = []
+
+    class Provider(http_server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            parsed = urllib.parse.urlsplit(self.path)
+            query = urllib.parse.parse_qs(parsed.query)
+            observed.append((parsed.path, query))
+            if parsed.path == "/xmltv.php":
+                body = gzip.compress(epg)
+            else:
+                body = payloads[query["action"][0]]
+            self.send_response(200)
+            if parsed.path == "/xmltv.php":
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt, *args):
+            pass
+
+    provider = http_server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    thread = threading.Thread(target=provider.serve_forever, daemon=True)
+    thread.start()
+    try:
+        account = {"name": "Demo", "url": f"http://127.0.0.1:{provider.server_port}",
+                   "username": "demo user", "password": "top-secret&special"}
+        _, body = http(server + "/api/iptv/providers", "POST", account)
+        provider_id = json.loads(body)["provider"]["id"]
+        kinds = {"live": "get_live_streams", "movies": "get_vod_streams", "series": "get_series", "epg": None}
+        for kind, action in kinds.items():
+            request = urllib.request.Request(
+                server + "/api/iptv/catalog/url",
+                data=json.dumps({"id": provider_id, "kind": kind}).encode(),
+                headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(request) as response:
+                assert response.headers["Cache-Control"] == "no-store"
+                parsed = urllib.parse.urlsplit(json.load(response)["url"])
+            query = urllib.parse.parse_qs(parsed.query)
+            assert query["username"] == ["demo user"] and query["password"] == ["top-secret&special"]
+            assert query.get("action") == ([action] if action else None)
+            with urllib.request.urlopen(server + f"/api/iptv/catalog/download?id={provider_id}&kind={kind}") as response:
+                assert response.headers["Cache-Control"] == "no-store"
+                assert "attachment" in response.headers["Content-Disposition"]
+                assert response.read() == (payloads[action] if action else epg)
+        assert not list(iptv_store.parent.glob(".iptv-export-*"))
+        assert "top-secret" not in caplog.text
+        assert http(server + "/api/iptv/catalog/url", "POST", {"id": provider_id, "kind": "other"})[0] == 400
+        assert http(server + "/api/iptv/catalog/url", "POST", {"id": "missing", "kind": "live"})[0] == 404
+        monkeypatch.setattr(iptv_catalog, "MAX_RESPONSE", 4)
+        status, body = http(server + f"/api/iptv/catalog/download?id={provider_id}&kind=live")
+        assert status == 502 and json.loads(body)["reason"] == "catalog_too_large"
+        assert not list(iptv_store.parent.glob(".iptv-export-*"))
+        assert not iptv_catalog._exporting
+        monkeypatch.setattr(iptv_catalog, "MAX_EPG", 4)
+        status, body = http(server + f"/api/iptv/catalog/download?id={provider_id}&kind=epg")
+        assert status == 502 and json.loads(body)["reason"] == "epg_too_large"
+        assert not list(iptv_store.parent.glob(".iptv-export-*"))
+        assert not iptv_catalog._exporting
+        with monkeypatch.context() as m:
+            m.setattr(iptv_catalog, "_exporting", True)
+            assert http(server + f"/api/iptv/catalog/download?id={provider_id}&kind=epg")[0] == 409
+            assert http(server + "/api/iptv/catalog/inspect", "POST", {"id": provider_id})[0] == 409
+    finally:
+        provider.shutdown()
+        provider.server_close()
+        thread.join()
+
+
 def test_catalogue_json_is_decoded_incrementally_with_an_item_bound(monkeypatch):
     from e2proxy import iptv_catalog
 
@@ -313,10 +412,13 @@ def test_catalogue_import_search_and_failed_refresh_preserves_cache(server, iptv
     compressed = threading.Event()
     bad_gzip = threading.Event()
     requests = []
+    dtd_requests = []
 
     class Provider(http_server.BaseHTTPRequestHandler):
         def do_GET(self):
             parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path == "/external.dtd":
+                dtd_requests.append(parsed.path)
             query = urllib.parse.parse_qs(parsed.query)
             requests.append(query)
             action = query.get("action", [""])[0]
@@ -393,16 +495,41 @@ def test_catalogue_import_search_and_failed_refresh_preserves_cache(server, iptv
         assert b"<title>News</title>" in epg
         compressed.set()
         assert refresh()["result"] is True
+        external_dtd = f"http://127.0.0.1:{provider.server_port}/external.dtd".encode()
+        for declaration in (
+                b"<!DOCTYPE tv>",
+                b'<!DOCTYPE tv SYSTEM "' + external_dtd + b'">',
+                b'<!DOCTYPE tv PUBLIC "-//XMLTV//DTD XMLTV 1.0//EN" "' + external_dtd + b'">'):
+            epg_override[0] = (b'<?xml version="1.0"?>' + declaration +
+                               b'<tv><programme><title>News</title></programme></tv>')
+            state = refresh()
+            assert state["result"] is True, state
+            with open(epg_file, "rb") as f:
+                assert b"<title>News</title>" in f.read()
+        assert not dtd_requests
+        epg_override[0] = b"<tv><programme><title><![CDATA[<!DOCTYPE tv>]]></title></programme></tv>"
+        assert refresh()["result"] is True
+        epg_override[0] = None
+        assert refresh()["result"] is True
         for invalid in (b"<tv>", b"<tv/>",
                         b'<!DOCTYPE tv [<!ENTITY x "x">]><tv><programme>&x;</programme></tv>',
+                        b'<!DOCTYPE tv [<!ELEMENT tv ANY>]><tv><programme/></tv>',
+                        b'<!DOCTYPE tv [<!ENTITY x SYSTEM "file:///etc/passwd">]>'
+                        b'<tv><programme>&x;</programme></tv>',
+                        b'<!DOCTYPE tv SYSTEM "' + external_dtd + b'">'
+                        b'<tv><programme>&unknown;</programme></tv>',
                         '<?xml version="1.0" encoding="UTF-16"?><tv/>'.encode("utf-16")):
             epg_override[0] = invalid
             state = refresh()
             assert state["result"] is False and state["completed"] == ["live", "movies", "series"]
             assert state["stage"] == "epg"
             assert state["reason"] in ("invalid_xml", "empty_epg", "xml_dtd", "invalid_encoding")
+            if invalid.startswith(b"<!DOCTYPE tv ["):
+                assert state["reason"] == "xml_dtd"
+                assert state["details"]["internal_subset"] is True
             with open(epg_file, "rb") as f:
                 assert f.read() == epg
+        assert not dtd_requests
         epg_override[0] = None
         bad_gzip.set()
         state = refresh()

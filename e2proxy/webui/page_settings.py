@@ -1432,6 +1432,62 @@ async function loadIptv() {{
       const refresh = document.createElement('button');
       refresh.className = 'btn';
       refresh.textContent = t('iptv.details_refresh');
+      const accessHint = document.createElement('p');
+      accessHint.className = 'card-desc';
+      accessHint.textContent = t('iptv.access_hint');
+      const access = document.createElement('div');
+      for (const [kind, label] of [['live','iptv.channels'], ['movies','iptv.movies'],
+                                    ['series','iptv.series'], ['epg','iptv.epg']]) {{
+        const row = document.createElement('div');
+        row.className = 'flex';
+        const title = document.createElement('span');
+        title.textContent = t(label);
+        const download = document.createElement('a');
+        download.className = 'btn';
+        download.textContent = t('iptv.download');
+        download.href = '/api/iptv/catalog/download?' + new URLSearchParams({{id:p.id, kind}});
+        download.target = '_blank';
+        download.rel = 'noopener noreferrer';
+        const copy = document.createElement('button');
+        copy.className = 'btn';
+        copy.textContent = t('iptv.copy_url');
+        copy.onclick = async () => {{
+          copy.disabled = true;
+          try {{
+            const result = await apiPost('/api/iptv/catalog/url', {{id:p.id, kind}});
+            if (!result.ok) throw new Error();
+            await iptvCopyUrl(result.url);
+            showToast(t('iptv.url_copied'), 'success');
+          }} catch (e) {{ showToast(t('iptv.copy_error'), 'error'); }}
+          finally {{ copy.disabled = false; }}
+        }};
+        row.append(title, download, copy);
+        access.append(row);
+      }}
+      const schemaLabel = document.createElement('label');
+      schemaLabel.textContent = t('iptv.schema');
+      const schema = document.createElement('textarea');
+      schema.className = 'input';
+      schema.rows = 5;
+      schema.maxLength = 8192;
+      schema.value = p.schema_notes || '';
+      schemaLabel.appendChild(schema);
+      const schemaHint = document.createElement('p');
+      schemaHint.className = 'card-desc';
+      schemaHint.textContent = t('iptv.schema_hint');
+      const saveSchema = document.createElement('button');
+      saveSchema.className = 'btn';
+      saveSchema.textContent = t('common.save');
+      saveSchema.onclick = async () => {{
+        saveSchema.disabled = true;
+        try {{
+          const result = await apiPost('/api/iptv/providers/schema', {{id:p.id, schema_notes:schema.value}});
+          if (!result.ok) throw new Error();
+          p.schema_notes = schema.value;
+          showToast(t('toast.saved'), 'success');
+        }} catch (e) {{ showToast(t('toast.error'), 'error'); }}
+        finally {{ saveSchema.disabled = false; }}
+      }};
       let loaded = false;
       let loading = false;
       const queryDetails = async () => {{
@@ -1468,7 +1524,7 @@ async function loadIptv() {{
       }};
       panel.addEventListener('toggle', () => {{ if (panel.open && !loaded) queryDetails(); }});
       refresh.addEventListener('click', queryDetails);
-      panel.append(summary, hint, info, refresh);
+      panel.append(summary, hint, info, refresh, accessHint, access, schemaLabel, schemaHint, saveSchema);
       card.append(title, details, roles, edit, panel);
       container.append(card);
     }});
@@ -1477,6 +1533,25 @@ async function loadIptv() {{
     else if (iptvProviders.length) selectIptv(iptvProviders[0]);
     else newIptv();
   }} catch (e) {{ showToast(t('iptv.load_error'), 'error'); }}
+}}
+
+async function iptvCopyUrl(url) {{
+  if (navigator.clipboard && window.isSecureContext) {{
+    await navigator.clipboard.writeText(url);
+    return;
+  }}
+  const field = document.createElement('textarea');
+  field.value = url;
+  field.style.position = 'fixed';
+  field.style.left = '-10000px';
+  document.body.appendChild(field);
+  try {{
+    field.select();
+    if (!document.execCommand('copy')) throw new Error('Clipboard unavailable');
+  }} finally {{
+    field.value = '';
+    field.remove();
+  }}
 }}
 
 let iptvProviders = [];
