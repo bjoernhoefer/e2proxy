@@ -63,6 +63,78 @@ def test_log_components_filter_live_and_history(server, monkeypatch, tmp_path):
     assert http(server + "/api/logs/history?component=invalid")[0] == 400
 
 
+def test_log_history_recent_scope_is_bounded_and_preserves_full_history(server, monkeypatch, tmp_path):
+    from e2proxy import logs
+
+    monkeypatch.setattr(logs, "DATA_DIR", str(tmp_path))
+    current = ("2026-12-05 12:00:00 [INFO] [component=iptv source=iptv] Neuigkeiten ä\n")
+    old = "2026-12-04 12:00:00 [INFO] [component=iptv source=iptv] Old entry\n"
+    (tmp_path / "e2proxy.log").write_text(current, encoding="utf-8")
+    (tmp_path / "e2proxy.log.2026-12-04.log").write_text(old, encoding="utf-8")
+    _, body = http(server + "/api/logs/history?hours=all&component=iptv&scope=recent")
+    state = json.loads(body)
+    assert state["scope"] == "recent"
+    assert [entry["msg"] for entry in state["entries"]] == ["Neuigkeiten ä"]
+    _, body = http(server + "/api/logs/history?hours=all&component=iptv")
+    assert [entry["msg"] for entry in json.loads(body)["entries"]] == ["Neuigkeiten ä", "Old entry"]
+    assert http(server + "/api/logs/history?scope=invalid")[0] == 400
+    (tmp_path / "e2proxy.log.2026-12-04.log").write_bytes((old + old).replace("\n", "\r").encode())
+    entries = logs.get_log_entries_from_disk(components=["iptv"])
+    assert [entry["msg"] for entry in entries] == ["Neuigkeiten ä", "Old entry", "Old entry"]
+
+    prefix = b"x" * 100 + b"\n"
+    tail = current.encode("utf-8")
+    (tmp_path / "e2proxy.log").write_bytes(prefix + tail)
+    for extra in (0, 10):
+        entries = logs.get_log_entries_from_disk(components=["iptv"], recent_bytes=len(tail) + extra)
+        assert [entry["msg"] for entry in entries] == ["Neuigkeiten ä"]
+    assert logs.get_log_entries_from_disk(components=["iptv"], recent_bytes=10) == []
+    with (tmp_path / "e2proxy.log.2026-01-01.log").open("wb") as archive:
+        archive.truncate(139 * 1024 * 1024)
+    with (tmp_path / "e2proxy.log").open("wb") as active:
+        active.write(b"x" * (2 * 1024 * 1024) + b"\n" + tail)
+    status, body = http(server + "/api/logs/history?hours=all&component=iptv&scope=recent", timeout=5)
+    assert status == 200 and [entry["msg"] for entry in json.loads(body)["entries"]] == ["Neuigkeiten ä"]
+
+
+def test_log_rotation_retains_old_archives_and_limits_new_backups(monkeypatch, tmp_path):
+    from e2proxy import logs
+
+    monkeypatch.setattr(logs, "DATA_DIR", str(tmp_path))
+    handlers = []
+    monkeypatch.setattr(logs.log, "addHandler", handlers.append)
+    monkeypatch.setattr(logs.log, "info", lambda *args: None)
+    old = tmp_path / "e2proxy.log.2000-01-01.log"
+    old.write_text("archive", encoding="utf-8")
+    old_unextended = tmp_path / "e2proxy.log.2000-01-02"
+    old_unextended.write_text("older archive", encoding="utf-8")
+    for day in range(1, 8):
+        (tmp_path / f"e2proxy.log.2000-01-{day:02d}.managed").write_text("new backup", encoding="utf-8")
+    logs._setup_file_logging(retention_days=5)
+    handler = handlers[0]
+    try:
+        handler.doRollover()
+        retained = list(tmp_path.glob("e2proxy.log.2000-01-*"))
+        assert old.read_text(encoding="utf-8") == "archive"
+        assert old_unextended.read_text(encoding="utf-8") == "older archive"
+        assert len([p for p in retained if p.name.endswith(".managed")]) == 4
+    finally:
+        handler.close()
+
+
+def test_log_selftest_reports_which_endpoint_timed_out(monkeypatch):
+    import selftest
+
+    def get(path):
+        if "/history" in path:
+            raise TimeoutError("timed out")
+        return 200, '{"ok": true, "entries": []}'
+
+    monkeypatch.setattr(selftest, "get", get)
+    with pytest.raises(RuntimeError, match=r"/api/logs/history.*TimeoutError"):
+        selftest.check_log_filter()
+
+
 def test_unknown_routes_404(server):
     assert http(server + "/api/does-not-exist", "POST", {})[0] == 404
     assert http(server + "/api/does-not-exist", "PUT", {})[0] == 404

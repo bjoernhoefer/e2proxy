@@ -1034,7 +1034,11 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             level = params.get("level", ["INFO"])[0]
             # hours zurück (1, 6, 12, 24, 48, 120, oder "all")
             hours = params.get("hours", ["6"])[0]
+            scope = params.get("scope", ["all"])[0]
             components = params.get("component")
+            if scope not in ("all", "recent"):
+                self.send_json({"ok": False, "error": "Invalid log history scope"}, 400)
+                return
             if components and not set(components) <= (LOG_COMPONENTS | {"none"}):
                 self.send_json({"ok": False, "error": "Invalid log component"}, 400)
                 return
@@ -1046,11 +1050,13 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 except Exception:
                     since_f = time.time() - 6 * 3600
             entries = get_log_entries_from_disk(level, since_unix=since_f, max_lines=20000,
-                                                components=components)
+                                                components=components,
+                                                recent_bytes=1024 * 1024 if scope == "recent" else None)
             self.send_json({
                 "ok": True,
                 "level": level,
                 "hours": hours,
+                "scope": scope,
                 "count": len(entries),
                 "entries": entries,
             })

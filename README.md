@@ -574,6 +574,14 @@ receiver/streaming, IPTV, recorder/recordings, EPG and other system modules are
 grouped separately; messages from shared modules are assigned to their emitting
 module unless explicitly tagged.
 
+New rotated logs use `e2proxy.log.YYYY-MM-DD.managed`, so the configured
+`log_retention_days` (default 5) applies at rotation. Existing
+`e2proxy.log.YYYY-MM-DD` and `e2proxy.log.YYYY-MM-DD.log` archives are preserved
+and remain searchable; they are not automatically deleted. Full history still
+scans those archives. The container selftest requests `scope=recent`, which
+reads the last 1 MiB of the current log plus one byte to detect a partial line,
+instead of loading the entire retained history.
+
 `config.json` is host-local persistent configuration and is not included in the
 repository or image. At startup, e2proxy loads it first; only if it is missing or
 unreadable does it try `/data/config_default.json`. If neither can be loaded,

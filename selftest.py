@@ -191,11 +191,24 @@ def check_webui_selfcheck():
 
 
 def check_log_filter():
-    for path in ("/api/logs?component=iptv", "/api/logs/history?hours=all&component=iptv"):
-        status, body = get(path)
+    from e2proxy import logs
+
+    for path in ("/api/logs?component=iptv", "/api/logs/history?hours=all&component=iptv&scope=recent"):
+        try:
+            status, body = get(path)
+        except OSError as exc:
+            raise RuntimeError(f"{path}: {type(exc).__name__}") from exc
         data = json.loads(body)
         assert status == 200 and data["ok"]
         assert all(entry["component"] == "iptv" for entry in data["entries"])
+        if "history" in path:
+            assert data["scope"] == "recent"
+    with tempfile.TemporaryDirectory() as d, patch.object(logs, "DATA_DIR", d):
+        with open(os.path.join(d, "e2proxy.log"), "w", encoding="utf-8") as f:
+            f.write("2026-12-05 12:00:00 [INFO] [component=iptv source=iptv] marker\n")
+            f.write("2026-12-05 12:00:01 [INFO] [component=sat source=receivers] other\n")
+        entries = logs.get_log_entries_from_disk(components=["iptv"], recent_bytes=1024)
+        assert [entry["msg"] for entry in entries] == ["marker"]
 
 
 def check_plex_lineup():
