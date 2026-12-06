@@ -88,7 +88,7 @@ Read it via `gh api repos/bjoernhoefer/raspberrypi_management/contents/docs/stan
 | IPTV catalogue | bounded size check; per-provider 1–256 MiB limits per category; sequential incremental JSON parsing; 256 MiB total download / 512 MiB scratch-db caps; one-hour private staging; failed refresh preserves the affected part | `tests/test_iptv.py`, `tests/test_webui.py`, selftest `iptv-catalog` |
 | IPTV diagnostics | explicit credential-bearing URL copy and bounded raw downloads; private temporary files cleaned; per-provider schema notes are documentation only | `tests/test_iptv.py`, `tests/test_webui.py`, selftest `iptv-catalog` |
 | Log filtering | live and file history can be filtered by component; legacy untagged lines remain visible; selftest reads a bounded recent slice, and rotation preserves legacy archives | `tests/test_http.py`, selftest `log-filter` |
-| IPTV playback/recording | live streams are proxied without exposing credentials; stream/record provider roles win among confirmed alternatives, SAT is fallback; Dream Player and Plex lineups keep stable favorite IDs | `tests/test_iptv.py`, `tests/test_core.py`, `tests/test_plex_contract.py` |
+| IPTV playback/recording | bounded public redirects; one IPTV WebUI transcode at a time without a SAT tuner; other clients retain passthrough; stream/record roles win among confirmed alternatives, SAT is fallback; Dream Player and Plex keep stable favorite IDs | `tests/test_iptv.py`, `tests/test_webui.py`, `tests/test_core.py`, `tests/test_plex_contract.py`, selftest `iptv-playback` |
 | EPG | provider XMLTV merges by provider channel ID, works without SAT, and a run without data keeps the previous EPG; simple DOCTYPE allowed without fetching external DTDs or permitting internal entities | `tests/test_core.py`, `tests/test_iptv.py`, selftest `iptv-xmltv` |
 | Package | every module imports standalone (no import-order cycles) | `tests/test_package.py` |
 | Recorder | optional; API 404 when off; dedupe, skip, keep-last, recovery | `tests/test_recorder.py`, `tests/test_http.py` |
@@ -96,5 +96,5 @@ Read it via `gh api repos/bjoernhoefer/raspberrypi_management/contents/docs/stan
 
 ### Resource profile
 - Idle: ~110 MB RSS · Peak: + ~80–150 MB per transcoding ffmpeg (estimate – ⚠️ OFFEN: measure on the Pi) (passthrough: ~5 MB + ≤ 24 MB jitter buffer per stream)
-- Heavy operations: transcoding, EPG refresh, compression of recordings, IPTV catalogue staging (bounded by: tuner count, scheduled compression window, 256 MiB total temporary catalogue data; JSON parsing is incremental)
+- Heavy operations: transcoding (one IPTV WebUI transcode, independent of SAT tuners), EPG refresh, compression of recordings, IPTV catalogue staging (SAT bounded by tuner count; compression by scheduled window; 256 MiB total temporary catalogue data; JSON parsing is incremental)
 - The first bouquet browse creates a persistent SQLite index; provider bouquet-name refresh is bounded to 4 MiB per provider.

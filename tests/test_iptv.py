@@ -4,6 +4,8 @@ import http.server as http_server
 import io
 import json
 import os
+import shutil
+import subprocess
 import threading
 import time
 import urllib.error
@@ -789,6 +791,282 @@ def test_iptv_stream_is_proxied_without_exposing_credentials(server, iptv_store,
     finally:
         provider_server.shutdown()
         provider_server.server_close()
+        thread.join()
+
+
+def test_stream_redirects_are_bounded_and_do_not_reach_private_destinations():
+    from e2proxy import iptv_stream
+
+    requests = []
+
+    class Provider(http_server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            if self.path == "/start":
+                self.send_response(302)
+                self.send_header("Location", "/media")
+            elif self.path == "/loop":
+                self.send_response(302)
+                self.send_header("Location", "/loop")
+            elif self.path == "/private":
+                self.send_response(302)
+                self.send_header("Location", "http://127.0.0.2/private")
+            elif self.path == "/malformed":
+                self.send_response(302)
+                self.send_header("Location", "http://[invalid")
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type", "video/mp2t")
+            self.end_headers()
+            if self.path == "/media":
+                self.wfile.write(b"stream")
+
+        def log_message(self, fmt, *args):
+            pass
+
+    provider = http_server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    thread = threading.Thread(target=provider.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{provider.server_port}"
+    try:
+        with iptv_stream.open_stream(base + "/start", "test") as response:
+            assert response.read() == b"stream"
+        with pytest.raises(iptv_stream.StreamOpenError, match="excessive"):
+            iptv_stream.open_stream(base + "/loop", "test")
+        with pytest.raises(iptv_stream.StreamOpenError, match="non-public"):
+            iptv_stream.open_stream(base + "/private", "test")
+        with pytest.raises(iptv_stream.StreamOpenError) as malformed:
+            iptv_stream.open_stream(base + "/malformed", "test")
+        assert "[invalid" not in str(malformed.value)
+        assert requests == ["/start", "/media"] + ["/loop"] * 4 + ["/private", "/malformed"]
+    finally:
+        provider.shutdown()
+        provider.server_close()
+        thread.join()
+
+
+def test_stream_cross_host_redirect_uses_pinned_address_without_forwarding_credentials(monkeypatch):
+    import socket
+    from e2proxy import iptv_stream
+
+    requests = []
+
+    class Provider(http_server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append((self.path, self.headers.get("Authorization"), self.headers.get("Referer")))
+            if self.path.startswith("/live/"):
+                self.send_response(302)
+                self.send_header("Location", f"http://cdn.example:{self.server.server_port}/media")
+            else:
+                self.send_response(200)
+            self.end_headers()
+            if self.path == "/media":
+                self.wfile.write(b"stream")
+
+        def log_message(self, fmt, *args):
+            pass
+
+    provider = http_server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    thread = threading.Thread(target=provider.serve_forever, daemon=True)
+    thread.start()
+    original_getaddrinfo = socket.getaddrinfo
+    original_opener = iptv_stream._pinned_opener
+    selected = []
+
+    def resolve(host, port, *args, **kwargs):
+        if host == "cdn.example":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", port))]
+        return original_getaddrinfo(host, port, *args, **kwargs)
+
+    def pinned(address):
+        selected.append(address)
+        return original_opener("127.0.0.1")
+
+    monkeypatch.setattr(iptv_stream.socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(iptv_stream, "_pinned_opener", pinned)
+    try:
+        url = f"http://127.0.0.1:{provider.server_port}/live/user/secret/42.ts"
+        with iptv_stream.open_stream(url, "test") as response:
+            assert response.read() == b"stream"
+        assert selected == ["8.8.8.8"]
+        assert requests == [("/live/user/secret/42.ts", None, None), ("/media", None, None)]
+    finally:
+        provider.shutdown()
+        provider.server_close()
+        thread.join()
+
+
+@pytest.mark.parametrize("location", [
+    "http://cdn.example/stream",
+    "https://user:secret@cdn.example/stream",
+    "file:///etc/passwd",
+])
+def test_stream_rejects_unsafe_redirects_without_disclosing_urls(monkeypatch, location):
+    from email.message import Message
+    from e2proxy import iptv_stream
+
+    class Opener:
+        def open(self, request, timeout):
+            headers = Message()
+            headers["Location"] = location
+            raise urllib.error.HTTPError(request.full_url, 302, "redirect", headers, io.BytesIO())
+
+    monkeypatch.setattr(iptv_stream.urllib.request, "build_opener", lambda *args: Opener())
+    with pytest.raises(iptv_stream.StreamOpenError, match="unsafe redirect") as error:
+        iptv_stream.open_stream("https://provider.example/live/user/password/42.ts", "test")
+    assert "password" not in str(error.value)
+    assert "secret" not in str(error.value)
+
+
+def test_iptv_web_player_uses_selected_profile(server, iptv_store, monkeypatch):
+    from e2proxy import http_proxy, iptv, iptv_catalog
+
+    class Provider(http_server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp2t")
+            self.end_headers()
+            self.wfile.write(b"transport stream")
+
+        def log_message(self, fmt, *args):
+            pass
+
+    provider = http_server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    thread = threading.Thread(target=provider.serve_forever, daemon=True)
+    thread.start()
+    try:
+        account = {"name": "Provider", "url": f"http://127.0.0.1:{provider.server_port}",
+                   "username": "demo", "password": "secret", "stream": True}
+        provider_id = iptv.save_provider(type("Request", (), {"data": account})())["provider"]["id"]
+        with iptv_catalog._db() as db:
+            db.execute("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       (provider_id, "live", "42", "News", "", "", "ts", "news"))
+        monkeypatch.setattr(http_proxy, "get_favorites", lambda: [])
+        monkeypatch.setattr(http_proxy, "get_device_profile", lambda name: {"transcode_profile": "web"})
+        monkeypatch.setattr(http_proxy, "get_transcode_profile", lambda name: {"codec": "vp8"})
+        seen = []
+
+        def transcode(handler, response, profile, provider_id):
+            seen.append((response.read(), profile, provider_id))
+            handler.send_text("converted", 200)
+            return True
+
+        monkeypatch.setattr(http_proxy, "_transcode_iptv_stream", transcode)
+        url = server + "/stream?ref=" + urllib.parse.quote(f"iptv:{provider_id}:42")
+        assert http(url + "&profile=Web-SD&web_player=1") == (200, "converted")
+        assert seen == [(b"transport stream", {"codec": "vp8"}, provider_id)]
+        assert http(url + "&profile=Web-SD") == (200, "transport stream")
+        http_proxy._iptv_transcode_slot.acquire()
+        try:
+            assert http(url + "&profile=Web-SD&web_player=1")[0] == 503
+            assert http(url + "&profile=Web-SD") == (200, "transport stream")
+        finally:
+            http_proxy._iptv_transcode_slot.release()
+        assert http(url + "&profile=Web-SD&web_player=1") == (200, "converted")
+        http_proxy._iptv_transcode_slot.acquire()
+        release = threading.Timer(0.1, http_proxy._iptv_transcode_slot.release)
+        release.start()
+        try:
+            assert http(url + "&profile=Web-SD&web_player=1") == (200, "converted")
+        finally:
+            release.join()
+    finally:
+        provider.shutdown()
+        provider.server_close()
+        thread.join()
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
+                    reason="ffmpeg and ffprobe required")
+def test_iptv_redirect_to_browser_webm_end_to_end(server, iptv_store, monkeypatch):
+    import urllib.request
+    from e2proxy import http_proxy, iptv, iptv_catalog
+
+    sample = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+         "testsrc=duration=2:size=160x90:rate=10", "-f", "lavfi", "-i",
+         "sine=duration=2", "-c:v", "libx264", "-c:a", "aac", "-f", "mpegts", "-"],
+        capture_output=True, timeout=30, check=True).stdout
+
+    class Provider(http_server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.startswith("/live/"):
+                self.send_response(302)
+                self.send_header("Location", "/media")
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type", "video/mp2t")
+                self.send_header("Content-Length", str(len(sample)))
+                self.end_headers()
+                self.wfile.write(sample)
+
+        def log_message(self, fmt, *args):
+            pass
+
+    provider = http_server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    thread = threading.Thread(target=provider.serve_forever, daemon=True)
+    thread.start()
+    try:
+        account = {"name": "Provider", "url": f"http://127.0.0.1:{provider.server_port}",
+                   "username": "demo", "password": "secret", "stream": True}
+        provider_id = iptv.save_provider(type("Request", (), {"data": account})())["provider"]["id"]
+        with iptv_catalog._db() as db:
+            db.execute("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       (provider_id, "live", "42", "News", "", "", "ts", "news"))
+        monkeypatch.setattr(http_proxy, "get_favorites", lambda: [])
+        monkeypatch.setattr(http_proxy, "get_device_profile", lambda name: {"transcode_profile": "web"})
+        monkeypatch.setattr(http_proxy, "get_transcode_profile", lambda name: {
+            "codec": "vp8", "container": "webm", "height": 90, "vbitrate": "300k", "abitrate": "64k"})
+        url = server + "/stream?ref=" + urllib.parse.quote(f"iptv:{provider_id}:42")
+        with urllib.request.urlopen(url + "&profile=Web-SD&web_player=1", timeout=60) as response:
+            assert response.headers["Content-Type"] == "video/webm"
+            output = response.read()
+        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name",
+                                "-of", "csv=p=0", "pipe:0"], input=output, capture_output=True,
+                               timeout=30, check=True)
+        assert b"vp8" in probe.stdout and b"vorbis" in probe.stdout
+        with urllib.request.urlopen(url + "&profile=Web-SD", timeout=30) as response:
+            assert response.read() == sample
+
+        class DisconnectedHandler:
+            class Writer:
+                def write(self, data):
+                    raise BrokenPipeError()
+
+            wfile = Writer()
+
+            def send_response(self, status):
+                assert status == 200
+
+            def send_header(self, name, value):
+                pass
+
+            def end_headers(self):
+                pass
+
+            def send_text(self, text, status):
+                pytest.fail(f"unexpected HTTP {status}: {text}")
+
+        processes = []
+        popen = subprocess.Popen
+
+        def capture_process(cmd, **kwargs):
+            assert "secret" not in " ".join(cmd)
+            process = popen(cmd, **kwargs)
+            processes.append(process)
+            return process
+
+        with monkeypatch.context() as patch:
+            patch.setattr(http_proxy.subprocess, "Popen", capture_process)
+            profile = {"codec": "vp8", "container": "webm", "height": 90,
+                       "vbitrate": "300k", "abitrate": "64k"}
+            assert http_proxy._transcode_iptv_stream(DisconnectedHandler(), io.BytesIO(sample), profile,
+                                                    provider_id)
+        assert len(processes) == 1 and processes[0].poll() is not None
+    finally:
+        provider.shutdown()
+        provider.server_close()
         thread.join()
 
 

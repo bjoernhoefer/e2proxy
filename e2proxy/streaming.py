@@ -219,14 +219,16 @@ def stream_passthrough(rid, service_ref, wfile, use_chunked=False):
     return bytes_sent
 
 
-def build_ffmpeg_cmd(rid, service_ref, tp, probesize=None, analyzeduration=None, low_latency=False):
+def build_ffmpeg_cmd(rid, service_ref, tp, probesize=None, analyzeduration=None, low_latency=False,
+                     input_url=None):
     """Baut ffmpeg Kommando basierend auf Transcode-Profil.
 
     probesize/analyzeduration: optionale Overrides (Umschalt-Tuning). low_latency
     setzt zusätzlich Input-Flags für minimales Buffering (schnelleres Umschalten)."""
-    r = get_receiver_by_id(rid)
-    encoded_ref = urllib.parse.quote(service_ref, safe=":@")
-    input_url = f"http://{r['ip']}:{r['stream_port']}/{encoded_ref}"
+    if input_url is None:
+        r = get_receiver_by_id(rid)
+        encoded_ref = urllib.parse.quote(service_ref, safe=":@")
+        input_url = f"http://{r['ip']}:{r['stream_port']}/{encoded_ref}"
 
     codec = tp.get("codec", "h264")
     container = tp.get("container", "mpegts")

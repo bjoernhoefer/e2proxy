@@ -8,10 +8,12 @@ with the codecs the stream profiles use.
 """
 import json
 import io
+import http.server
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -264,12 +266,76 @@ def check_transcode():
     return time.time() - t0
 
 
+def check_iptv_playback():
+    from e2proxy import http_proxy, iptv_stream
+
+    class Provider(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/start":
+                self.send_response(302)
+                self.send_header("Location", "/media")
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"stream")
+
+        def log_message(self, fmt, *args):
+            pass
+
+    provider = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    thread = threading.Thread(target=provider.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with iptv_stream.open_stream(f"http://127.0.0.1:{provider.server_port}/start", "selftest") as result:
+            assert result.read() == b"stream"
+    finally:
+        provider.shutdown()
+        provider.server_close()
+        thread.join()
+
+    class Handler:
+        def __init__(self):
+            self.wfile = io.BytesIO()
+            self.status = None
+            self.headers = {}
+
+        def send_response(self, status):
+            self.status = status
+
+        def send_header(self, name, value):
+            self.headers[name] = value
+
+        def end_headers(self):
+            pass
+
+        def send_text(self, text, status):
+            self.status = status
+
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+           "testsrc=duration=2:size=160x90:rate=10", "-f", "lavfi", "-i",
+           "sine=duration=2", "-c:v", "libx264", "-c:a", "aac", "-f", "mpegts", "-"]
+    sample = subprocess.run(cmd, capture_output=True, timeout=30, check=True).stdout
+    handler = Handler()
+    profile = {"codec": "vp8", "container": "webm", "height": 90,
+               "vbitrate": "300k", "abitrate": "64k"}
+    assert http_proxy._transcode_iptv_stream(handler, io.BytesIO(sample), profile, "selftest")
+    assert handler.status == 200 and handler.headers["Content-Type"] == "video/webm"
+    output = handler.wfile.getvalue()
+    assert output.startswith(b"\x1a\x45\xdf\xa3"), "invalid WebM output"
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name",
+                            "-of", "csv=p=0", "pipe:0"], input=output, capture_output=True,
+                           timeout=30, check=True)
+    assert b"vp8" in probe.stdout and b"vorbis" in probe.stdout, "unexpected IPTV codecs"
+
+
 def main():
     checks = [("health", check_health), ("ui", check_ui), ("iptv-settings", check_iptv_settings),
               ("iptv-favorite", check_iptv_favorite),
               ("iptv-catalog", check_iptv_catalog), ("iptv-xmltv", check_iptv_xmltv),
               ("plex-lineup", check_plex_lineup), ("log-filter", check_log_filter),
-              ("webui-selfcheck", check_webui_selfcheck), ("transcode", check_transcode)]
+              ("webui-selfcheck", check_webui_selfcheck), ("transcode", check_transcode),
+              ("iptv-playback", check_iptv_playback)]
     failed = 0
     for name, fn in checks:
         try:
