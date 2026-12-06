@@ -2,6 +2,8 @@
 import http.server
 import json
 import os
+import select
+import subprocess
 import sys
 import threading
 import time
@@ -159,8 +161,10 @@ from e2proxy import extensions
 import e2proxy.iptv  # noqa: F401  registers IPTV settings routes
 import e2proxy.iptv_catalog  # noqa: F401  registers catalogue routes
 
+_iptv_transcode_slot = threading.BoundedSemaphore(1)
 
-def _serve_iptv_stream(handler, service_ref):
+
+def _serve_iptv_stream(handler, service_ref, profile=None):
     """Proxy one Xtream live stream without exposing account credentials."""
     parts = service_ref.split(":", 2)
     if len(parts) != 3 or not parts[1] or not parts[2]:
@@ -173,6 +177,20 @@ def _serve_iptv_stream(handler, service_ref):
     item = iptv_catalog.get_live_item(provider_id, item_id)
     if not provider or not item:
         return False
+    if profile and profile.get("codec") != "pass":
+        if not _iptv_transcode_slot.acquire(timeout=5):
+            handler.send_text("IPTV transcoder is busy", 503)
+            return True
+        try:
+            return _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile)
+        finally:
+            _iptv_transcode_slot.release()
+    return _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile)
+
+
+def _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile):
+    from e2proxy import iptv_stream
+
     extension = item["extension"]
     if not extension or not extension.isalnum():
         extension = "ts"
@@ -182,14 +200,11 @@ def _serve_iptv_stream(handler, service_ref):
         urllib.parse.quote(item_id, safe=""),
         extension,
     )
-    request = urllib.request.Request(
-        provider["url"] + path,
-        headers={"User-Agent": handler.headers.get("User-Agent", "e2proxy")},
-    )
     try:
-        response = urllib.request.build_opener(iptv.NoRedirect).open(request, timeout=15)
-    except (OSError, urllib.error.URLError, ValueError):
-        log.warning("IPTV stream could not be opened for provider %s", provider_id,
+        response = iptv_stream.open_stream(
+            provider["url"] + path, handler.headers.get("User-Agent", "e2proxy"))
+    except iptv_stream.StreamOpenError as error:
+        log.warning("IPTV stream could not be opened for provider %s: %s", provider_id, error,
                     extra={"component": "iptv"})
         return False
 
@@ -197,10 +212,11 @@ def _serve_iptv_stream(handler, service_ref):
         content_type = response.headers.get("Content-Type", "video/mp2t")
         content_type_lower = content_type.lower()
         if (content_type_lower.startswith("text/") or
-                any(kind in content_type_lower for kind in ("json", "xml", "html"))):
-            response.close()
+                any(kind in content_type_lower for kind in ("json", "xml", "html", "mpegurl"))):
             handler.send_text("Provider returned an invalid stream", 502)
             return True
+        if profile and profile.get("codec") != "pass":
+            return _transcode_iptv_stream(handler, response, profile, provider_id)
         handler.send_response(200)
         handler.send_header("Content-Type", content_type)
         handler.send_header("Cache-Control", "no-cache")
@@ -210,14 +226,104 @@ def _serve_iptv_stream(handler, service_ref):
             handler.send_header("Content-Length", length)
         handler.end_headers()
         while True:
-            chunk = response.read(64 * 1024)
+            chunk = response.read1(64 * 1024)
             if not chunk:
                 break
             handler.wfile.write(chunk)
-    except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+    except (BrokenPipeError, ConnectionResetError):
         pass
+    except OSError as error:
+        log.warning("IPTV stream interrupted for provider %s: %s", provider_id,
+                    type(error).__name__, extra={"component": "iptv"})
     finally:
         response.close()
+    return True
+
+
+def _transcode_iptv_stream(handler, response, profile, provider_id):
+    """Feed ffmpeg through a pipe so provider credentials never enter its arguments."""
+    try:
+        cmd, content_type = build_ffmpeg_cmd(None, "", profile, input_url="pipe:0")
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, bufsize=0)
+    except (OSError, ValueError) as error:
+        log.warning("IPTV transcode could not start for provider %s: %s",
+                    provider_id, type(error).__name__, extra={"component": "iptv"})
+        handler.send_text("IPTV transcoding could not start", 502)
+        return True
+
+    def feed():
+        try:
+            while True:
+                data = response.read1(64 * 1024)
+                if not data:
+                    break
+                pending = memoryview(data)
+                while pending:
+                    written = proc.stdin.write(pending)
+                    if not written:
+                        raise OSError("ffmpeg input closed")
+                    pending = pending[written:]
+        except BrokenPipeError:
+            pass
+        except OSError as error:
+            log.warning("IPTV input interrupted for provider %s: %s", provider_id,
+                        type(error).__name__, extra={"component": "iptv"})
+        finally:
+            proc.stdin.close()
+
+    feeder = threading.Thread(target=feed, daemon=True, name="iptv-transcode-input")
+    feeder.start()
+    ended_on_eof = False
+    try:
+        ready, _, _ = select.select([proc.stdout], [], [], 45)
+        first = proc.stdout.read(64 * 1024) if ready else b""
+        if not first:
+            log.warning("IPTV transcode produced no data for provider %s", provider_id,
+                        extra={"component": "iptv"})
+            handler.send_text("IPTV transcoding produced no data", 502)
+            return True
+        handler.send_response(200)
+        handler.send_header("Content-Type", content_type)
+        handler.send_header("Cache-Control", "no-cache")
+        handler.send_header("Connection", "close")
+        handler.end_headers()
+        handler.wfile.write(first)
+        while True:
+            ready, _, _ = select.select([proc.stdout], [], [], 45)
+            if not ready:
+                log.warning("IPTV transcode timed out for provider %s", provider_id,
+                            extra={"component": "iptv"})
+                break
+            data = proc.stdout.read(64 * 1024)
+            if not data:
+                ended_on_eof = True
+                break
+            handler.wfile.write(data)
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        pass
+    finally:
+        if ended_on_eof:
+            try:
+                code = proc.wait(timeout=3)
+                if code:
+                    log.warning("IPTV transcode exited with status %s for provider %s",
+                                code, provider_id, extra={"component": "iptv"})
+            except subprocess.TimeoutExpired:
+                log.warning("IPTV transcode did not exit for provider %s", provider_id,
+                            extra={"component": "iptv"})
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+            except ProcessLookupError:
+                pass
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        proc.stdout.close()
+        feeder.join(timeout=16)
     return True
 
 
@@ -1595,7 +1701,16 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             sat_fallback = None
             for source_ref in source_options:
                 if source_ref.startswith("iptv:"):
-                    if _serve_iptv_stream(self, source_ref):
+                    profile = None
+                    if params.get("web_player", ["0"])[0] == "1":
+                        profile_name = params.get("profile", [get_default_profile()])[0]
+                        device_profile = get_device_profile(profile_name)
+                        tp_name = device_profile.get("transcode_profile", "webm-sd") if device_profile else profile_name
+                        profile = get_transcode_profile(tp_name)
+                        if not profile:
+                            self.send_text(f"Unbekanntes Profil: {profile_name}", 400)
+                            return
+                    if _serve_iptv_stream(self, source_ref, profile):
                         return
                 else:
                     sat_fallback = source_ref

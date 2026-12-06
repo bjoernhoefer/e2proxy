@@ -168,6 +168,19 @@ index. Old catalogues contain their original single `category_id`; if a provider
 only supplied additional `category_ids`, reimport is needed to recover those
 additional memberships. Sender IDs and existing favorites do not change.
 
+For live IPTV transport streams, provider HTTP redirects are followed up to three
+times. A different destination must resolve to a public address; HTTPS-to-HTTP
+downgrades and redirect URL userinfo are rejected. The configured provider may
+use plain HTTP, which does not protect credentials or stream traffic on the network.
+The WebUI applies its selected transcoding profile to IPTV without occupying a
+SAT tuner; choose Web-SD or Web-HD rather than passthrough for browser playback.
+Plex, OpenWebif and recording requests retain their existing IPTV passthrough.
+Provider URLs are not passed to ffmpeg or logged. HLS playlists are not supported
+by this transport-stream path. Transcoding uses additional CPU and memory.
+Only one IPTV WebUI transcode can run at a time; a second waits up to five
+seconds for it to stop and then returns HTTP 503 if it is still busy.
+This limit does not include SAT transcodes, which also consume memory.
+
 For a provider, click **Check catalogue size** first. It downloads the channels,
 movies and series lists to a private temporary directory, measures them, and
 keeps those files for **Import measured catalogue** (one provider at a time,

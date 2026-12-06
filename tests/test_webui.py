@@ -327,7 +327,9 @@ window.onerror = message => { document.body.dataset.uiError = message; };
   const failed = !rows[2].querySelector('.btn-favorite').disabled
     && document.getElementById('toast').className.includes('error')
     && document.querySelector('#group-favorites .group-count').textContent === '1';
-  document.body.dataset.uiResult = [already, added, notPlaying, failed].join(',');
+  rows[1].querySelector('.ch-name').click();
+  const webProfile = document.getElementById('player').getAttribute('src').includes('&web_player=1');
+  document.body.dataset.uiResult = [already, added, notPlaying, failed, webProfile].join(',');
 })();
 </script>
 """
@@ -343,7 +345,7 @@ window.onerror = message => { document.body.dataset.uiError = message; };
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr[-1500:]
-    assert 'data-ui-result="true,true,true,true"' in result.stdout, result.stdout[-3000:]
+    assert 'data-ui-result="true,true,true,true,true"' in result.stdout, result.stdout[-3000:]
 
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),

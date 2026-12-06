@@ -270,7 +270,7 @@ function playChannel(btn) {{ startPlay(btn.closest('.channel-row')); }}
 function startPlay(row) {{
   const ref = row.dataset.ref;
   const name = row.dataset.chname;
-  const url = getStreamUrl(ref, name);
+  const url = getStreamUrl(ref, name) + '&web_player=1';
   if (activeRow) activeRow.classList.remove('active');
   row.classList.add('active');
   activeRow = row;
