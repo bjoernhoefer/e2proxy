@@ -1,5 +1,6 @@
 """EPG: multi-source fetch, merged XMLTV, disk cache and daily scheduler."""
 import gzip
+import html
 import json
 import os
 import re
@@ -15,7 +16,7 @@ from e2proxy.logs import log
 from e2proxy.config import get_config, get_receivers, is_receiver_usable
 from e2proxy.favorites import load_favorites, normalize_ref, source_refs
 from e2proxy.channels import BOUQUETS, channel_cache, channel_cache_lock
-from e2proxy.logos import get_channel_logo_urls, get_logo_for_epg
+from e2proxy.logos import get_channel_logo_urls, get_logo_for_xmltv, logo_cache_filename
 from e2proxy.receivers import is_receiver_unhealthy
 from e2proxy.metadata import (
     _load_tmdb_cache,
@@ -73,16 +74,22 @@ def load_epg_from_disk():
     return None, 0
 
 
+def _xmltv_logo(name):
+    """XML-attribute-safe logo URL for the XMLTV guide."""
+    return html.escape(get_logo_for_xmltv(name), quote=True)
+
+
 _EPG_CHANNEL_RE = re.compile(
     r'  <channel id="([^"]*)">\n'
     r'    <display-name>(.*?)</display-name>\n'
     r'(?:    <icon src="[^"]*"/>\n)?'
     r'  </channel>')
+_EPG_LOCAL_ICON_RE = re.compile(r'<icon src="https?://[^"/]+/(?:custom_)?logos/([^"?/]+)(?:\?[^"]*)?"/>')
 
 
 def apply_custom_logos_to_epg_cache():
     """Aktualisiert die <icon>-Einträge im bereits gecachten EPG-XML anhand der
-    aktuellen Logo-Auflösung (Custom-Logo > lokaler Cache > URL).
+    aktuellen Logo-Auflösung (get_logo_for_xmltv: öffentliche URLs für Plex).
 
     Das EPG-XML wird nur bei einem vollständigen EPG-Run neu gebaut und danach
     24 h gecached. Ohne diese Funktion würden neu hinterlegte Custom-Logos erst
@@ -96,16 +103,26 @@ def apply_custom_logos_to_epg_cache():
     def _unescape(s):
         return s.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 
+    by_file = {}
+
     def _repl(m):
         cid, name_esc = m.group(1), m.group(2)
-        logo = get_logo_for_epg(_unescape(name_esc))
+        name = _unescape(name_esc)
+        logo = _xmltv_logo(name)
+        by_file.setdefault(logo_cache_filename(name), logo)
         block = f'  <channel id="{cid}">\n    <display-name>{name_esc}</display-name>\n'
         if logo:
             block += f'    <icon src="{logo}"/>\n'
         block += '  </channel>'
         return block
 
+    def _repl_local(m):
+        logo = by_file.get(m.group(1))
+        return f'<icon src="{logo}"/>' if logo else m.group(0)
+
     new_xml, n = _EPG_CHANNEL_RE.subn(_repl, xml)
+    # Programme icons that fell back to an old local channel-logo URL
+    new_xml = _EPG_LOCAL_ICON_RE.sub(_repl_local, new_xml)
     if new_xml != xml:
         with epg_cache_lock:
             epg_cache["xml"] = new_xml
@@ -173,7 +190,7 @@ def fetch_epg_from_receiver(favorites_only=False):
         safe_name = ch_name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         lines.append(f'  <channel id="{safe_id}">')
         lines.append(f'    <display-name>{safe_name}</display-name>')
-        logo_url = get_logo_for_epg(ch_name)
+        logo_url = _xmltv_logo(ch_name)
         if logo_url:
             lines.append(f'    <icon src="{logo_url}"/>')
         lines.append('  </channel>')
@@ -561,7 +578,7 @@ def build_merged_xmltv(all_channels, merged_events, rytec_progs, ref_to_name, fe
         safe_id = ref_raw.replace(":", "_")
         lines.append(f'  <channel id="{safe_id}">')
         lines.append(f'    <display-name>{esc(ch_name)}</display-name>')
-        logo_url = get_logo_for_epg(ch_name)
+        logo_url = _xmltv_logo(ch_name)
         if logo_url:
             lines.append(f'    <icon src="{logo_url}"/>')
         lines.append('  </channel>')
@@ -658,7 +675,7 @@ def build_merged_xmltv(all_channels, merged_events, rytec_progs, ref_to_name, fe
                     if not poster:
                         # Fallback: Sender-Logo verwenden
                         ch_name = channel_ref_to_name.get(ref, "")
-                        poster = get_logo_for_epg(ch_name) if ch_name else ""
+                        poster = _xmltv_logo(ch_name) if ch_name else ""
                     if poster:
                         lines.append(f'    <icon src="{poster}"/>')
                 lines.append('  </programme>')

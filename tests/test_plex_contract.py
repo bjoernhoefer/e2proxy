@@ -27,7 +27,7 @@ class PlexLineupContractTest(unittest.TestCase):
             for name, ref in refs.items()
         }
 
-        with patch.object(epg, "get_logo_for_epg", return_value=""), \
+        with patch.object(epg, "get_logo_for_xmltv", return_value=""), \
              patch.object(epg, "load_favorites", return_value=[]):
             xml = epg.build_merged_xmltv(channels, events, {}, refs, fetch_tmdb=False)
 

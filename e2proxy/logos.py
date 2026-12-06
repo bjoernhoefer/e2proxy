@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import threading
+import time
 import urllib.parse
 import urllib.request
 
@@ -232,6 +233,42 @@ def get_logo_for_epg(name):
     return get_channel_logo(name)
 
 
+def is_public_url(url):
+    """True for http(s) URLs whose host is not obviously private/LAN.
+
+    Plex >= 1.43.5 refuses to fetch XMLTV image URLs that resolve to private,
+    loopback or link-local addresses. No DNS lookup here (no stalls); IP
+    literals and typical LAN-only hostnames are rejected."""
+    import ipaddress
+    try:
+        parts = urllib.parse.urlsplit(url or "")
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or not host:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        pass
+    if "." not in host or host == "localhost":
+        return False
+    return not host.endswith((".local", ".lan", ".home", ".internal", ".localdomain",
+                              ".fritz.box", ".home.arpa"))
+
+
+def get_logo_for_xmltv(name):
+    """Logo URL for the XMLTV guide (Plex).
+
+    Plex >= 1.43.5 only loads images from public addresses, so local proxy
+    URLs are avoided: custom logo with a public source URL > logo database
+    URL > local custom logo (visible to other XMLTV clients, not to Plex)."""
+    if has_custom_logo(name):
+        return custom_logo_public_url(name) or custom_logo_local_url(name)
+    urls = get_channel_logo_urls(name)
+    return urls[0] if urls else ""
+
+
 # ── Custom Sender-Logos (manuell, nur für Favoriten) ──────────────────
 # Nutzer können in den Einstellungen (Wartung) pro Favorit ein eigenes Logo
 # hinterlegen — entweder per Datei-Upload oder per URL. Das Bild wird mit
@@ -240,7 +277,71 @@ def get_logo_for_epg(name):
 # automatischen Cache.
 CUSTOM_LOGO_DIR   = f"{DATA_DIR}/custom_logos"
 CUSTOM_LOGOS_FILE = f"{DATA_DIR}/custom_logos.json"
+CUSTOM_LOGO_SOURCES_FILE = f"{DATA_DIR}/custom_logo_sources.json"
 custom_logos_lock = threading.Lock()
+
+_PLEX_IMAGE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")
+
+
+def _is_plex_image(data):
+    """PNG/JPEG/GIF/WebP – formats Plex' photo transcoder reads directly (not SVG)."""
+    return data.startswith(_PLEX_IMAGE_MAGIC) or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")
+
+
+_sources_cache = {"key": None, "data": {}}
+
+
+def _load_custom_logo_sources():
+    """name → public source URL; cached by file mtime (read per programme in EPG builds).
+    A corrupt file is moved aside instead of being overwritten later."""
+    path = CUSTOM_LOGO_SOURCES_FILE
+    try:
+        st = os.stat(path)
+    except OSError:
+        return {}
+    key = (path, st.st_ino, st.st_mtime_ns, st.st_size)
+    if _sources_cache["key"] == key:
+        return dict(_sources_cache["data"])
+    try:
+        with open(path, "r") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("kein JSON-Objekt")
+    except Exception as e:
+        bad = f"{path}.corrupt-{int(time.time())}"
+        log.error(f"Custom-Logo-Quellen unlesbar ({e}) – verschoben nach {bad}")
+        try:
+            os.replace(path, bad)
+        except OSError:
+            pass
+        return {}
+    _sources_cache.update(key=key, data=data)
+    return dict(data)
+
+
+def _set_custom_logo_source(name, url):
+    """Store (url) or drop (None) the public source URL of a custom logo.
+    Caller holds custom_logos_lock."""
+    sources = _load_custom_logo_sources()
+    if url:
+        sources[name] = url
+    elif name in sources:
+        del sources[name]
+    else:
+        return
+    try:
+        tmp = CUSTOM_LOGO_SOURCES_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(sources, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, CUSTOM_LOGO_SOURCES_FILE)
+    except Exception as e:
+        log.error(f"Custom-Logo-Quellen speichern fehlgeschlagen ({name}): {e}")
+
+
+def custom_logo_public_url(name):
+    """Public source URL of a custom logo (usable by Plex) or ''."""
+    url = _load_custom_logo_sources().get(name, "")
+    return url if is_public_url(url) else ""
 
 def load_custom_logos():
     """Mapping Sendername → Dateiname der hinterlegten Custom-Logos."""
@@ -306,10 +407,11 @@ def _fetch_image_bytes(url, max_bytes=8 * 1024 * 1024):
                          "Bild-URL verwenden (Rechtsklick aufs Bild, Bildadresse kopieren).")
     return data
 
-def convert_and_store_custom_logo(name, img_bytes):
+def convert_and_store_custom_logo(name, img_bytes, source_url=None):
     """Konvertiert ein beliebiges Bild (inkl. SVG) via ffmpeg nach PNG
     (max. 400px breit, Seitenverhältnis erhalten) und speichert es als
-    Custom-Logo für 'name'. Wirft bei Fehler eine Exception."""
+    Custom-Logo für 'name'. Eine öffentliche source_url eines direkt von Plex
+    lesbaren Bildes wird für das XMLTV gemerkt. Wirft bei Fehler eine Exception."""
     if not name:
         raise ValueError("Sendername fehlt")
     if not img_bytes or len(img_bytes) < 100:
@@ -356,10 +458,13 @@ def convert_and_store_custom_logo(name, img_bytes):
         except OSError:
             pass
     os.replace(tmp, out)
+    public = source_url if (source_url and is_public_url(source_url)
+                            and _is_plex_image(img_bytes)) else None
     with custom_logos_lock:
         mapping = load_custom_logos()
         mapping[name] = logo_cache_filename(name)
         save_custom_logos(mapping)
+        _set_custom_logo_source(name, public)
     log.info(f"Custom-Logo gespeichert: {name} → {out}")
     return True
 
@@ -379,6 +484,7 @@ def delete_custom_logo(name):
             del mapping[name]
             save_custom_logos(mapping)
             removed = True
+        _set_custom_logo_source(name, None)
     if removed:
         log.info(f"Custom-Logo entfernt: {name}")
     return removed
@@ -406,6 +512,7 @@ def get_favorite_logo_overview():
             "custom": is_custom,
             "logo_url": custom_logo_local_url(name) if is_custom else get_logo_for_epg(name),
             "auto_url": auto_urls[0] if auto_urls else "",
+            "plex_ok": is_public_url(get_logo_for_xmltv(name)),
         })
     return out
 

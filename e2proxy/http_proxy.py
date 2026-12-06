@@ -507,7 +507,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 else:
                     self.send_json({"ok": False, "message": "Weder URL noch Bild angegeben"})
                     return
-                convert_and_store_custom_logo(name, img_bytes)
+                convert_and_store_custom_logo(name, img_bytes, source_url=url or None)
                 threading.Thread(target=apply_custom_logos_to_epg_cache, daemon=True).start()
                 self.send_json({"ok": True, "logo_url": custom_logo_local_url(name)})
             except Exception as e:

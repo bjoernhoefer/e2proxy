@@ -272,3 +272,70 @@ def test_instantly_dead_recording_is_not_left_running(monkeypatch, tmp_path):
     monkeypatch.setattr(recordings.threading, "Thread", SyncThread)
     run("1:0:1:C:")
     assert receivers._receiver_state["rx1"] is None
+
+
+def test_xmltv_logos_are_public_for_plex(monkeypatch, tmp_path):
+    """v6.9: Plex >= 1.43.5 refuses XMLTV image URLs on private addresses."""
+    from e2proxy import epg, logos
+    monkeypatch.setattr(logos, "CUSTOM_LOGO_DIR", str(tmp_path / "custom"))
+    monkeypatch.setattr(logos, "CUSTOM_LOGOS_FILE", str(tmp_path / "custom.json"))
+    monkeypatch.setattr(logos, "CUSTOM_LOGO_SOURCES_FILE", str(tmp_path / "sources.json"))
+    monkeypatch.setattr(logos, "LOGO_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(logos, "get_proxy_host", lambda: "192.168.88.67")
+    monkeypatch.setattr(logos, "get_proxy_port", lambda: 8888)
+    for url, ok in (("https://example.org/a.png", True), ("http://8.8.8.8/a.png", True),
+                    ("http://192.168.88.67:8888/logos/a.png", False), ("http://[::1]/a", False),
+                    ("http://localhost/a", False), ("http://nas.local/a", False),
+                    ("http://nas/a", False), ("ftp://example.org/a", False), ("", False)):
+        assert logos.is_public_url(url) is ok, url
+
+    # database logo: public upstream URL even when cached locally
+    (tmp_path / "cache").mkdir()
+    (tmp_path / "cache" / "ZDF_HD.png").write_bytes(b"x" * 200)
+    assert logos.get_logo_for_epg("ZDF HD").startswith("http://192.168.88.67:8888/logos/")
+    assert logos.get_logo_for_xmltv("ZDF HD") == logos.CHANNEL_LOGOS["ZDF HD"]
+
+    class _Done:
+        returncode, stderr = 0, b""
+
+    def fake_ffmpeg(cmd, **kw):
+        with open(cmd[-1], "wb") as f:
+            f.write(b"x" * 200)
+        return _Done()
+
+    monkeypatch.setattr(logos.subprocess, "run", fake_ffmpeg)
+
+    def store(name, data, src):
+        logos.convert_and_store_custom_logo(name, data, source_url=src)
+
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 100
+    store("PULS 4 Austria", png, "https://cdn.example.org/p4.png?a=1&b=2")
+    store("ATV HD", png, "http://192.168.1.5/atv.png")
+    store("SVG TV", b"<svg/>" + b" " * 100, "https://cdn.example.org/s.svg")
+    assert logos.get_logo_for_xmltv("PULS 4 Austria") == "https://cdn.example.org/p4.png?a=1&b=2"
+    assert logos.get_logo_for_xmltv("ATV HD").startswith("http://192.168.88.67:8888/custom_logos/")
+    assert logos.get_logo_for_xmltv("SVG TV").startswith("http://192.168.88.67:8888/custom_logos/")
+    logos.delete_custom_logo("PULS 4 Austria")
+    assert "PULS 4 Austria" not in logos._load_custom_logo_sources()
+    store("PULS 4 Austria", png, "https://cdn.example.org/p4.png?a=1&b=2")
+
+    # cached XMLTV from an older version: channel + programme icons rewritten, XML-escaped
+    old = ('<tv>\n'
+           '  <channel id="c1">\n    <display-name>ZDF HD</display-name>\n'
+           '    <icon src="http://192.168.88.67:8888/logos/ZDF_HD.png"/>\n  </channel>\n'
+           '  <channel id="c2">\n    <display-name>PULS 4 Austria</display-name>\n'
+           '    <icon src="http://192.168.88.67:8888/custom_logos/PULS_4_Austria.png?v=1"/>\n  </channel>\n'
+           '  <programme channel="c1">\n    <icon src="http://192.168.88.67:8888/logos/ZDF_HD.png"/>\n'
+           '  </programme>\n</tv>')
+    monkeypatch.setattr(epg, "save_epg_to_disk", lambda xml: None)
+    monkeypatch.setitem(epg.epg_cache, "xml", old)
+    assert epg.apply_custom_logos_to_epg_cache()
+    new = epg.epg_cache["xml"]
+    assert "192.168.88.67" not in new
+    assert new.count(logos.CHANNEL_LOGOS["ZDF HD"]) == 2
+    assert 'src="https://cdn.example.org/p4.png?a=1&amp;b=2"' in new
+
+    # corrupt sources file is moved aside, not silently overwritten
+    (tmp_path / "sources.json").write_text("{broken")
+    assert logos.custom_logo_public_url("PULS 4 Austria") == ""
+    assert list(tmp_path.glob("sources.json.corrupt-*"))

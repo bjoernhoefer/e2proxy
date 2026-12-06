@@ -83,6 +83,7 @@ Read it via `gh api repos/bjoernhoefer/raspberrypi_management/contents/docs/stan
 | Bouquet browser | SAT/IPTV bouquets are listed without loading their IPTV channels; the favorites page expands bouquets inline; channel pages are bounded; provider memberships and favorites remain distinct | `tests/test_iptv.py`, `tests/test_webui.py`, selftest `ui`/`iptv-catalog` |
 | OpenWebif | `e2length` is `MIN:SS` | `tests/test_core.py` |
 | Plex lineup | service identifiers, stream URLs and XMLTV associations remain stable across favorite changes | `tests/test_core.py`, `tests/test_plex_contract.py`, selftest `plex-lineup` |
+| Plex logos | XMLTV icons use public URLs (Plex ≥ 1.43.5 refuses private addresses); custom logos keep a public PNG/JPEG/GIF/WebP source URL, otherwise flagged "not in Plex" | `tests/test_core.py`, selftest `plex-logos` |
 | IPTV account | multiple separate provider credentials; legacy account preserved; expiry warns without blocking; optional provider details exclude secrets | `tests/test_iptv.py`, selftest `iptv-settings` |
 | IPTV favorites | add from main page without overwriting existing favorites or duplicating alternative sources | `tests/test_iptv.py`, `tests/test_webui.py` (browser), selftest `iptv-favorite` |
 | IPTV catalogue | bounded size check; per-provider 1–256 MiB limits per category; sequential incremental JSON parsing; 256 MiB total download / 512 MiB scratch-db caps; one-hour private staging; failed refresh preserves the affected part | `tests/test_iptv.py`, `tests/test_webui.py`, selftest `iptv-catalog` |
