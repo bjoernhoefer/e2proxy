@@ -254,6 +254,17 @@ def check_plex_lineup():
         row["GuideName"]: row["GuideNumber"] for row in second}
 
 
+def check_plex_logos():
+    """Plex >= 1.43.5 refuses XMLTV images on private addresses."""
+    from e2proxy import logos
+
+    with patch.object(logos, "has_custom_logo", return_value=False), \
+         patch.object(logos, "get_proxy_host", return_value="192.168.1.2"):
+        for name in ("ZDF HD", "Das Erste HD", "RTL HD"):
+            assert logos.is_public_url(logos.get_logo_for_xmltv(name)), name
+    assert not logos.is_public_url("http://192.168.1.2:8888/logos/ZDF_HD.png")
+
+
 def check_transcode():
     """Same codec path as the H.264 stream profile, 2 s of test video in < 60 s."""
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
@@ -333,7 +344,8 @@ def main():
     checks = [("health", check_health), ("ui", check_ui), ("iptv-settings", check_iptv_settings),
               ("iptv-favorite", check_iptv_favorite),
               ("iptv-catalog", check_iptv_catalog), ("iptv-xmltv", check_iptv_xmltv),
-              ("plex-lineup", check_plex_lineup), ("log-filter", check_log_filter),
+              ("plex-lineup", check_plex_lineup), ("plex-logos", check_plex_logos),
+              ("log-filter", check_log_filter),
               ("webui-selfcheck", check_webui_selfcheck), ("transcode", check_transcode),
               ("iptv-playback", check_iptv_playback)]
     failed = 0

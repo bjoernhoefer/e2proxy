@@ -19,7 +19,7 @@ Pure-stdlib Python package, runs in Docker on a Raspberry Pi, manages SAT receiv
 - **Usage Report** — Aggregated statistics on which device streams most, which channel is watched most, which programmes are worth recording, and which interfaces are used (only real streaming clients count – pure recordings are not booked)
 - **Tuner Lock** — Temporarily lock a tuner in Settings so e2proxy won't use it (handy in exceptional situations)
 - **Favorites** — Drag & drop channel ordering with group/category assignments
-- **Editable Logos** — Set a custom logo per favorite (upload or URL), auto-converted to PNG via ffmpeg
+- **Editable Logos** — Set a custom logo per favorite (upload or URL), auto-converted to PNG via ffmpeg. Plex ≥ 1.43.5 only loads guide images from public addresses, so the XMLTV references public logo URLs (logo database or the public source URL of a custom logo); uploaded/LAN/SVG custom logos are marked "not in Plex" and should be re-set via a public PNG/JPEG URL, then refresh the guide in Plex
 - **Bilingual UI** — English/German with browser language auto-detection
 - **IPTV account setup** — store an Xtream Codes server URL, username, password and optional expiry; test authentication without starting a stream
 - **Dark/Light Theme** — Switchable in settings
@@ -351,7 +351,7 @@ Static analysis has limits — it finds missing functions and broken syntax, not
 | `/api/channels` | GET | All channels (247+) |
 | `/api/favorites` | GET/POST | Favorite channels |
 | `/api/favorites/add` | POST | Add one IPTV favorite without replacing the existing list |
-| `/api/favorites/logos` | GET | Favorite logos overview (name, ref, current + auto URL, custom flag) |
+| `/api/favorites/logos` | GET | Favorite logos overview (name, ref, current + auto URL, custom flag, `plex_ok`) |
 | `/api/favorites/logo` | POST | Set a custom favorite logo (`{name, url}` or `{name, data}` base64) — converted to PNG |
 | `/api/favorites/logo/reset` | POST | Remove custom logo, fall back to automatic (`{name}`) |
 | `/api/epg/data` | GET | EPG data (28h window, JSON) |
@@ -598,6 +598,7 @@ sum by (kind) (count_over_time({container="e2proxy"} |= `DIAG event=ffmpeg_issue
 | `/data/tvdb_cache.json` | TVDB series cache |
 | `/data/logos/` | Channel logo cache |
 | `/data/custom_logos/` | Manually set favorite logos (uploaded/URL, PNG-converted) |
+| `/data/custom_logo_sources.json` | Public source URL per custom logo (used in XMLTV for Plex) |
 | `/data/recorder/` | Recorder series rules + recordings (`series.json`, `recordings.json`) |
 
 In **Settings → Maintenance → Live Logs**, select one or more components to

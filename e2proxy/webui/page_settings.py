@@ -3304,13 +3304,14 @@ function loadFavLogos() {{
     box.innerHTML = d.logos.map(function(l) {{
       const nm = String(l.name).replace(/"/g, '&quot;');
       const badge = l.custom ? '<span style="font-size:9px;color:var(--accent);border:1px solid var(--accent);border-radius:3px;padding:1px 4px;margin-left:6px">' + t('set.fav_logos_custom') + '</span>' : '';
+      const noPlex = l.plex_ok === false ? '<span title="' + t('set.fav_logos_no_plex_tip') + '" style="font-size:9px;color:var(--amber);border:1px solid var(--amber);border-radius:3px;padding:1px 4px;margin-left:6px">' + t('set.fav_logos_no_plex') + '</span>' : '';
       const resetBtn = l.custom ? '<button class="btn" style="font-size:10px" data-name="' + nm + '" onclick="resetFavLogo(this)">↺ ' + t('set.reset') + '</button>' : '';
       const img = l.logo_url
         ? '<img src="' + l.logo_url + '" title="' + t('set.fav_logos_zoom') + '" onclick="showLogoModal(this.src, this.dataset.nm)" data-nm="' + nm + '" style="width:52px;height:32px;object-fit:contain;background:var(--surface2);border:1px solid var(--border);border-radius:4px;cursor:zoom-in" onerror="this.style.opacity=0.2">'
         : '<div style="width:52px;height:32px;background:var(--surface2);border:1px solid var(--border);border-radius:4px"></div>';
       return '<div class="fav-logo-row" data-name="' + nm + '" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;border:1px solid var(--border);border-radius:6px;padding:6px 8px;background:var(--surface)">' +
         img +
-        '<div style="min-width:150px;flex:0 0 auto;font-size:12px">' + l.name + badge + '</div>' +
+        '<div style="min-width:150px;flex:0 0 auto;font-size:12px">' + l.name + badge + noPlex + '</div>' +
         '<input type="text" class="input logo-url-inp" placeholder="' + t('set.fav_logos_url_ph') + '" style="flex:1;min-width:180px;font-size:11px">' +
         '<button class="btn" style="font-size:10px" onclick="setFavLogoUrl(this)">' + t('set.fav_logos_save_url') + '</button>' +
         '<label class="btn" style="font-size:10px;cursor:pointer">📁 ' + t('set.fav_logos_upload') + '<input type="file" accept="image/*" style="display:none" onchange="uploadFavLogo(this)"></label>' +

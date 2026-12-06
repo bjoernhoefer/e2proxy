@@ -1084,7 +1084,7 @@ def test_provider_xmltv_merges_to_stable_channel_id(iptv_store, monkeypatch):
         f.write(b'<tv><channel id="news.xml"/><programme channel="news.xml" '
                 b'start="20261205120000 +0000" stop="20261205130000 +0000">'
                 b"<title>Provider News</title></programme></tv>")
-    monkeypatch.setattr(epg, "get_logo_for_epg", lambda name: "")
+    monkeypatch.setattr(epg, "get_logo_for_xmltv", lambda name: "")
     xml = epg.build_merged_xmltv(channels, {}, {}, {}, fetch_tmdb=False)
     assert '<channel id="iptv_' + provider_id + '_42">' in xml
     assert 'channel="iptv_' + provider_id + '_42"' in xml
@@ -1108,7 +1108,7 @@ def test_provider_epg_run_works_without_satellite(iptv_store, monkeypatch, tmp_p
     monkeypatch.setattr(epg, "load_favorites", lambda: [{"ref": channel["ref"], "name": channel["name"]}])
     monkeypatch.setattr(epg, "get_receivers", lambda: [])
     monkeypatch.setattr(epg, "fetch_rytec_epg", lambda: {})
-    monkeypatch.setattr(epg, "get_logo_for_epg", lambda name: "")
+    monkeypatch.setattr(epg, "get_logo_for_xmltv", lambda name: "")
     monkeypatch.setattr(epg, "EPG_CACHE_FILE", str(tmp_path / "epg.xml"))
     monkeypatch.setattr(epg, "EPG_RUNS_FILE", str(tmp_path / "runs.json"))
     monkeypatch.setattr(epg, "channel_cache", {"channels": [channel], "last_update": 1})
@@ -1130,7 +1130,7 @@ def test_epg_normalizes_legacy_favorite_reference(monkeypatch, tmp_path):
                          "title": "News"}]
     } if refs == {"1:0:1:NEWS:"} else {})
     monkeypatch.setattr(epg, "fetch_rytec_epg", lambda: {})
-    monkeypatch.setattr(epg, "get_logo_for_epg", lambda name: "")
+    monkeypatch.setattr(epg, "get_logo_for_xmltv", lambda name: "")
     monkeypatch.setattr(epg, "save_epg_to_disk", lambda xml: None)
     monkeypatch.setattr(epg, "_save_tmdb_cache", lambda: None)
     monkeypatch.setattr(epg, "EPG_RUNS_FILE", str(tmp_path / "runs.json"))
