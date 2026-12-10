@@ -51,7 +51,8 @@ def check_ui():
             assert 'href="/iptv"' in body, "IPTV VOD page link missing"
         if path == "/iptv":
             assert "/api/iptv/plex/series" in body and "vod-movies-tab" in body
-            assert "Plex integration is untested" in body
+            assert 'data-i18n="vod.warning"' in body and "remain to be verified" in body, \
+                "Plex compatibility warning missing"
         if path == "/settings":   # v5.2/5.3: only receiver roles Stream / Record
             assert "applyReceiverRoles" in body and ">Record</th>" in body, "receiver roles missing"
             assert "<th>Default</th>" not in body, "legacy Default column still shown"

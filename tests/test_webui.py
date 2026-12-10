@@ -36,6 +36,22 @@ def test_builtin_selfcheck_clean(recorder_mode):
     assert webui_selfcheck() == []
 
 
+def test_container_ui_selftest_checks_current_plex_warning(server, monkeypatch):
+    import selftest
+
+    monkeypatch.setattr(selftest, "BASE", server)
+    selftest.check_ui()
+    get = selftest.get
+
+    def without_warning(path, timeout=5):
+        status, body = get(path, timeout)
+        return status, body.replace("remain to be verified", "verified")
+
+    monkeypatch.setattr(selftest, "get", without_warning)
+    with pytest.raises(AssertionError, match="Plex compatibility warning missing"):
+        selftest.check_ui()
+
+
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
                     reason="headless Chrome/Chromium not installed")
 def test_favorite_controls_fit_narrow_panel(monkeypatch, tmp_path):
