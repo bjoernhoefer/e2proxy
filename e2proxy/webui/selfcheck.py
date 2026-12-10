@@ -7,6 +7,7 @@ from e2proxy.webui.page_help import build_help_ui
 from e2proxy.webui.page_favorites import build_favorites_ui
 from e2proxy.webui.page_epg import build_epg_browser
 from e2proxy.webui.page_settings import build_settings_ui
+from e2proxy.webui.page_iptv import build_iptv_ui
 
 # ── WebUI self-check ───────────────────────────────────────────────────────────
 # Guards against the recurring class of bug where JS embedded in Python f-strings
@@ -461,6 +462,7 @@ def webui_selfcheck():
         "/settings/senders": lambda: build_favorites_ui(chans, settings_mode=True),
         "/epg":          build_epg_browser,
         "/settings":     build_settings_ui,
+        "/iptv":         build_iptv_ui,
     }
     for name, builder in pages.items():
         try:

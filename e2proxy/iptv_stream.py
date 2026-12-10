@@ -1,6 +1,7 @@
 """Xtream live-stream opening with bounded and isolated redirects."""
 import http.client
 import ipaddress
+import re
 import socket
 import urllib.error
 import urllib.parse
@@ -11,6 +12,10 @@ from e2proxy import iptv
 
 class StreamOpenError(Exception):
     """A provider stream could not be opened safely."""
+
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
 
 
 def _pinned_opener(address):
@@ -42,21 +47,29 @@ def _pinned_opener(address):
         urllib.request.ProxyHandler({}), iptv.NoRedirect, HTTPHandler, HTTPSHandler)
 
 
-def open_stream(url, user_agent):
+def open_stream(url, user_agent, method="GET", range_header=None):
     """Follow up to three provider redirects, never forwarding the original URL."""
+    if method not in ("GET", "HEAD"):
+        raise StreamOpenError("unsupported method")
+    if range_header and (len(range_header) > 100 or
+                         not re.fullmatch(r"bytes=\d*-\d*", range_header)):
+        raise StreamOpenError("invalid range", status=416)
     origin = urllib.parse.urlsplit(url)
     origin_key = (origin.scheme, origin.hostname, origin.port or (443 if origin.scheme == "https" else 80))
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), iptv.NoRedirect)
     for redirects in range(4):
         try:
-            request = urllib.request.Request(url, headers={"User-Agent": user_agent})
+            headers = {"User-Agent": user_agent}
+            if range_header:
+                headers["Range"] = range_header
+            request = urllib.request.Request(url, headers=headers, method=method)
             return opener.open(request, timeout=15)
         except urllib.error.HTTPError as error:
             status = error.code
             location = error.headers.get("Location")
             error.close()
             if status not in (301, 302, 303, 307, 308):
-                raise StreamOpenError(f"HTTP {status}") from None
+                raise StreamOpenError(f"HTTP {status}", status=status) from None
             if redirects == 3 or not location:
                 raise StreamOpenError("invalid or excessive redirects") from None
             try:

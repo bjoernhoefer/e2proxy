@@ -94,6 +94,11 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v6.10</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-10</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)">Neue IPTV-Seite: Filme sowie ganze Serien, Staffeln oder einzelne Folgen für Plex auswählen. Plex erhält `.strm`-Dateien im gemeinsam einzubindenden Exportordner; e2proxy leitet Stream- und Byte-Range-Anfragen an den Anbieter weiter. Serienauswahl wird täglich und manuell aktualisiert. Plex-Erkennung, Wiedergabe und Seeking wurden ausdrücklich nicht getestet; Offline-Downloads sind nicht implementiert.</div>
+        </div>
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v6.9</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-06</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)">Plex-Senderlogos wieder sichtbar: Plex ab 1.43.5 lädt XMLTV-Bilder nicht mehr von privaten Adressen (SSRF-Schutz, „not a permitted destination for a caller-supplied URL“). Das XMLTV verweist deshalb auf die öffentlichen Logo-URLs der Logo-Datenbank bzw. auf die öffentliche Quell-URL eigener Logos (PNG/JPEG/GIF/WebP); ältere lokale Logo-URLs im EPG-Cache werden beim Start umgeschrieben. Hochgeladene oder von LAN-Adressen/SVG gesetzte eigene Logos werden in den Einstellungen als „nicht in Plex“ markiert – für Plex per öffentlicher Bild-URL neu setzen. Danach in Plex den Guide aktualisieren.</div>

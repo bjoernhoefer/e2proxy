@@ -10,6 +10,7 @@ import json
 import io
 import http.server
 import os
+import pathlib
 import subprocess
 import sys
 import tempfile
@@ -41,11 +42,15 @@ def check_health():
 
 
 def check_ui():
-    for path in ("/", "/settings", "/settings/senders", "/epg-browser"):
+    for path in ("/", "/settings", "/settings/senders", "/epg-browser", "/iptv"):
         status, body = get(path, timeout=15)
         assert status == 200 and "</html>" in body.lower(), f"{path}: {status}"
         if path == "/":
             assert "/api/favorites/add" in body and "btn-favorite" in body, "IPTV favorite action missing"
+            assert 'href="/iptv"' in body, "IPTV VOD page link missing"
+        if path == "/iptv":
+            assert "/api/iptv/plex/series" in body and "vod-movies-tab" in body
+            assert "Plex integration is untested" in body
         if path == "/settings":   # v5.2/5.3: only receiver roles Stream / Record
             assert "applyReceiverRoles" in body and ">Record</th>" in body, "receiver roles missing"
             assert "<th>Default</th>" not in body, "legacy Default column still shown"
@@ -340,6 +345,30 @@ def check_iptv_playback():
     assert b"vp8" in probe.stdout and b"vorbis" in probe.stdout, "unexpected IPTV codecs"
 
 
+def check_iptv_vod():
+    from e2proxy import iptv, iptv_vod
+
+    with tempfile.TemporaryDirectory() as d, \
+         patch.object(iptv, "DATA_DIR", d), \
+         patch.object(iptv, "get_providers", return_value=[
+             {"id": "test-provider", "name": "Test", "username": "test-user",
+              "password": "test-pass"}]):
+        with iptv_vod._db() as db, db:
+            db.execute("INSERT INTO settings VALUES ('base_url','http://127.0.0.1:8888')")
+            db.execute("INSERT INTO movies VALUES ('test-provider','42','Demo Movie','mp4')")
+            db.execute("""INSERT INTO series_rules VALUES
+                       ('test-provider','7','Demo Show','all','[]','[]')""")
+            db.execute("""INSERT INTO episodes VALUES
+                       ('test-provider','7','101','Pilot',1,1,'mp4')""")
+        assert iptv_vod._sync_files() == 2
+        files = list((pathlib.Path(d) / "iptv_plex").rglob("*.strm"))
+        assert len(files) == 2
+        contents = [path.read_text(encoding="utf-8") for path in files]
+        assert any("/movie/42" in value for value in contents)
+        assert any("/episode/7/101" in value for value in contents)
+        assert all("test-user" not in value and "test-pass" not in value for value in contents)
+
+
 def main():
     checks = [("health", check_health), ("ui", check_ui), ("iptv-settings", check_iptv_settings),
               ("iptv-favorite", check_iptv_favorite),
@@ -347,7 +376,7 @@ def main():
               ("plex-lineup", check_plex_lineup), ("plex-logos", check_plex_logos),
               ("log-filter", check_log_filter),
               ("webui-selfcheck", check_webui_selfcheck), ("transcode", check_transcode),
-              ("iptv-playback", check_iptv_playback)]
+              ("iptv-playback", check_iptv_playback), ("iptv-vod", check_iptv_vod)]
     failed = 0
     for name, fn in checks:
         try:

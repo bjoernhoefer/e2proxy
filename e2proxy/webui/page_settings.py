@@ -275,7 +275,7 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
     </div>
     <div class="card">
       <div class="card-title" data-i18n="iptv.catalog">Provider catalogue</div>
-      <p class="card-desc" data-i18n="iptv.catalog_hint">Import and search channels, movies and series. Live channels can be passed through; provider XMLTV is merged on the next EPG run. Plex VOD is not available yet.</p>
+      <p class="card-desc" data-i18n="iptv.catalog_hint">Import and search channels, movies and series. Manage selected Plex VOD media on the IPTV page.</p>
       <div class="flex">
         <button class="btn" onclick="inspectIptvCatalog()" data-i18n="iptv.inspect">Check catalogue size</button>
         <button class="btn" onclick="refreshIptvCatalog()" data-i18n="iptv.import">Import catalogue</button>
