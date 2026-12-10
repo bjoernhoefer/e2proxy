@@ -235,6 +235,8 @@ or M3U. e2proxy does not transcode these streams; clients may still request
 transcoding at their own playback server. The provider XMLTV is merged into
 e2proxy's XMLTV output on the next EPG run, including when no SAT receiver is
 available. Catalogue import is manual.
+Catalogue downloads can briefly return HTTP 409 while a previous download is
+still being cleaned up, even after its response body has been received.
 
 Scheduled and manual recordings use the provider marked **Preferred for
 recording** when selecting among linked alternate sources. IPTV recordings use
