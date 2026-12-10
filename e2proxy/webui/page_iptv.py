@@ -16,17 +16,18 @@ def build_iptv_ui():
   <h1 data-i18n="vod.title">IPTV movies and series</h1>
   <p class="hint" data-i18n="vod.intro">Choose the IPTV movies and series to publish in Plex.</p>
   <div class="warning" data-i18n="vod.warning">
-    Plex integration is untested. Mount the export folder read-only in Plex and use an e2proxy URL reachable from Plex.
+    Plex reads these titles through an rclone HTTP mount of /iptv/plexfs/. Real Plex playback and seeking depend on the provider and remain to be verified.
   </div>
   <section class="card">
     <h2 data-i18n="vod.connection">Plex file access</h2>
-    <label for="vod-base" data-i18n="vod.base_url">e2proxy URL reachable from Plex</label>
-    <input id="vod-base" type="url" placeholder="http://192.168.1.10:8888">
+    <p class="hint"><span data-i18n="vod.tree">Virtual Plex directory</span>: <code id="vod-tree">/iptv/plexfs/</code></p>
+    <p class="hint" data-i18n="vod.mount_hint">Mount this URL with rclone (http backend) read-only and add its Movies and TV folders to Plex libraries. Files appear once their size is known.</p>
+    <p class="hint"><span data-i18n="vod.pending">Files waiting for size check</span>: <b id="vod-pending">0</b> · <span data-i18n="vod.active">Active provider streams</span>: <b id="vod-active">0</b></p>
+    <label for="vod-streams" data-i18n="vod.max_streams">Concurrent provider connections (VOD)</label>
+    <input id="vod-streams" type="number" min="1" max="8" step="1" value="1">
     <label for="vod-section" data-i18n="vod.section">Plex library section ID (optional)</label>
     <input id="vod-section" type="text" inputmode="numeric" maxlength="20">
     <button class="btn primary" id="vod-save" data-i18n="common.save">Save</button>
-    <p class="hint"><span data-i18n="vod.output">Export directory</span>: <code id="vod-output">/data/iptv_plex</code></p>
-    <p class="hint" data-i18n="vod.mount_hint">Bind this directory into the Plex container as read-only, then add its Movies and TV folders to Plex libraries.</p>
   </section>
   <section class="card">
     <h2 data-i18n="vod.selection">Media selection</h2>
@@ -155,13 +156,15 @@ function refreshSelected() {
     check.checked = check.dataset.kind === 'movies' ? selected : selected?.mode === 'all';
     check.indeterminate = check.dataset.kind === 'series' && selected?.mode === 'custom';
   }
-  $('vod-output').textContent = state.output_path;
+  $('vod-tree').textContent = location.origin + state.plexfs_path;
+  $('vod-pending').textContent = state.pending_sizes;
+  $('vod-active').textContent = state.active_streams;
   $('vod-refresh-status').textContent = state.refresh.running ?
     t('vod.refreshing') + ' ' + state.refresh.done + '/' + state.refresh.total +
       ' · ' + t('vod.errors') + ': ' + state.refresh.errors :
     (state.refresh.last_run ? t('vod.last_refresh') + ': ' +
       new Date(state.refresh.last_run * 1000).toLocaleString() : '');
-  if (document.activeElement !== $('vod-base')) $('vod-base').value = state.base_url;
+  if (document.activeElement !== $('vod-streams')) $('vod-streams').value = state.max_streams;
   if (document.activeElement !== $('vod-section')) $('vod-section').value = state.section_id;
 }
 function makeCard(item) {
@@ -380,7 +383,7 @@ function search() {
 }
 $('vod-save').addEventListener('click', async () => {
   try {
-    await post('/api/iptv/plex/settings', {base_url:$('vod-base').value,
+    await post('/api/iptv/plex/settings', {max_streams:Number($('vod-streams').value),
       section_id:$('vod-section').value.trim()});
     await loadState();
     $('vod-status').textContent = t('vod.saved');

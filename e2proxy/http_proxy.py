@@ -370,9 +370,9 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
     def do_HEAD(self):
         """Kodi schickt HEAD Request zum Testen — wir antworten mit 200 OK."""
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path.startswith("/iptv/vod/"):
-            from e2proxy.iptv_vod import serve_stream
-            serve_stream(self, "HEAD", parsed.path)
+        if parsed.path == "/iptv/plexfs" or parsed.path.startswith("/iptv/plexfs/"):
+            from e2proxy.iptv_vod import serve_plexfs
+            serve_plexfs(self, "HEAD", parsed.path)
             return
         if parsed.path == "/stream":
             self.send_response(200)
@@ -838,9 +838,9 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         params = urllib.parse.parse_qs(parsed.query)
         client_ip = self.client_address[0]
 
-        if path.startswith("/iptv/vod/"):
-            from e2proxy.iptv_vod import serve_stream
-            serve_stream(self, "GET", path)
+        if path == "/iptv/plexfs" or path.startswith("/iptv/plexfs/"):
+            from e2proxy.iptv_vod import serve_plexfs
+            serve_plexfs(self, "GET", path)
             return
 
         if extensions.dispatch(self, "GET"):

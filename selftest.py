@@ -353,25 +353,35 @@ def check_iptv_vod():
          patch.object(iptv, "DATA_DIR", d), \
          patch.object(iptv, "get_providers", return_value=[
              {"id": "test-provider", "name": "Test", "username": "test-user",
-              "password": "test-pass"}]):
+              "password": "test-pass", "url": "http://127.0.0.1:9"}]):
+        legacy = pathlib.Path(d) / "iptv_plex" / "Movies"
+        legacy.mkdir(parents=True)
+        (legacy / "Old [12345678-9abcdef0].strm").write_text(
+            "http://127.0.0.1:8888/iptv/vod/test-provider/movie/1\n")
+        assert iptv_vod._cleanup_legacy_export() == 1, "legacy .strm not removed"
+        assert not (pathlib.Path(d) / "iptv_plex").exists()
         with iptv_vod._db() as db, db:
-            db.execute("INSERT INTO settings VALUES ('base_url','http://127.0.0.1:8888')")
             db.execute("INSERT INTO movies VALUES ('test-provider','42','Demo Movie','mp4')")
             db.execute("""INSERT INTO series_rules VALUES
                        ('test-provider','7','Demo Show','all','[]','[]')""")
             db.execute("""INSERT INTO episodes VALUES
-                       ('test-provider','7','101','Pilot',1,1,'mp4')""")
-        assert iptv_vod._sync_files() == 2
-        files = list((pathlib.Path(d) / "iptv_plex").rglob("*.strm"))
-        assert len(files) == 2
-        contents = [path.read_text(encoding="utf-8") for path in files]
-        assert any("/movie/42" in value for value in contents)
-        assert any("/episode/7/101" in value for value in contents)
-        assert all("test-user" not in value and "test-pass" not in value for value in contents)
+                       ('test-provider','7','101','Pilot',1,1,'MKV')""")
+        assert iptv_vod._build_tree() == {"Movies": {}, "TV": {}}, "sizeless file listed"
+        iptv_vod._record_size("test-provider", "movie", "42", 1000)
+        iptv_vod._record_size("test-provider", "episode", "101", 2000)
+        tree = iptv_vod._build_tree()
+        movie_dir, = tree["Movies"].values()
+        movie, = movie_dir
+        assert movie.startswith("Demo Movie [") and movie.endswith("].mp4"), movie
+        season = tree["TV"][next(iter(tree["TV"]))]["Season 01"]
+        episode, = season
+        assert episode.startswith("Demo Show - S01E01 - Pilot [") and episode.endswith(".mkv")
+        page = iptv_vod._listing_html("/iptv/plexfs/TV/", tree["TV"])
+        assert 'href="Demo%20Show%20%5B' in page and "test-pass" not in page
         request = types.SimpleNamespace(data={
             "provider_id": "test-provider", "id": "7", "selected": False})
         assert iptv_vod.select_series(request)["ok"]
-        assert len(list((pathlib.Path(d) / "iptv_plex").rglob("*.strm"))) == 1
+        assert iptv_vod._build_tree()["TV"] == {}
         assert iptv_vod.get_state(None)["series"] == []
 
 

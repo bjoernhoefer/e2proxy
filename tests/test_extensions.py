@@ -44,7 +44,8 @@ def test_handler_exception_becomes_500():
     assert ext.dispatch(h, "GET") and h.sent[2] == 500
 
 
-def test_start_all_isolates_failures():
+def test_start_all_isolates_failures(monkeypatch):
+    monkeypatch.setattr(ext, "_extensions", {})  # never start real background loops
     calls = []
     ext.register(ext.Extension(name="t-bad", start=lambda: 1 / 0))
     ext.register(ext.Extension(name="t-good", start=lambda: calls.append(1)))

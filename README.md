@@ -22,7 +22,7 @@ Pure-stdlib Python package, runs in Docker on a Raspberry Pi, manages SAT receiv
 - **Editable Logos** — Set a custom logo per favorite (upload or URL), auto-converted to PNG via ffmpeg. Plex ≥ 1.43.5 only loads guide images from public addresses, so the XMLTV references public logo URLs (logo database or the public source URL of a custom logo); uploaded/LAN/SVG custom logos are marked "not in Plex" and should be re-set via a public PNG/JPEG URL, then refresh the guide in Plex
 - **Bilingual UI** — English/German with browser language auto-detection
 - **IPTV account setup** — store an Xtream Codes server URL, username, password and optional expiry; test authentication without starting a stream
-- **IPTV VOD for Plex** — choose movies, full series, seasons or individual episodes; publish selected items as `.strm` files and proxy playback through e2proxy
+- **IPTV VOD for Plex** — choose movies, full series, seasons or individual episodes; Plex sees them as real `.mkv`/`.mp4` files via an rclone HTTP mount of `/iptv/plexfs/`, streamed on demand through e2proxy (no local copies)
 - **Dark/Light Theme** — Switchable in settings
 
 ## Quick Start
@@ -239,42 +239,92 @@ available. Catalogue import is manual.
 Scheduled and manual recordings use the provider marked **Preferred for
 recording** when selecting among linked alternate sources. IPTV recordings use
 the existing e2proxy ffmpeg recorder and do not allocate a SAT tuner. Plex VOD
-is managed separately at **/iptv**. After importing a provider catalogue:
+is managed separately at **/iptv**; see [IPTV VOD for Plex](#iptv-vod-for-plex).
 
-1. Set the e2proxy base URL that Plex can reach, for example
-   `http://192.168.1.20:8888`. Do not use `localhost` when Plex runs in another
-   container.
-2. Select movies, whole series, individual seasons or episodes. Whole-series
-   selections include future episodes; selected seasons receive new episodes
-   automatically. Selected series are refreshed daily and can be refreshed
-   manually.
+### IPTV VOD for Plex
+
+Plex does not play `.strm` files, so e2proxy publishes the selected Xtream
+movies and episodes as a **read-only virtual HTTP directory** at
+`http://<e2proxy>:8888/iptv/plexfs/`. An rclone `http` mount turns it into a
+normal file system for Plex. Nothing is downloaded: every read is proxied to the
+provider on demand.
+
+1. Import the provider catalogue, then open **/iptv** and select movies, whole
+   series, seasons or individual episodes. Whole-series selections include
+   future episodes; selected seasons receive new episodes automatically.
+   Selected series are refreshed daily and can be refreshed manually.
    Under **Currently selected**, use **Edit** to change an existing series'
    whole-series, season or episode selection without searching the catalogue
    again. The editor stays open during automatic status updates and always
    uses that series' provider, independently of the catalogue provider filter.
    **Remove** (with confirmation) removes a movie or series from the selection
-   and deletes its exported references, not provider media. Removal also works
-   when its provider has already been deleted.
-3. Mount e2proxy's `/data/iptv_plex` export directory read-only into the Plex
-   container and create Movie and TV libraries for its `Movies` and `TV`
-   subdirectories. For the standard host deployment, the host-side path is
-   `/home/pi/e2proxy/data/iptv_plex`; add a corresponding Plex Compose volume,
-   for example
-   `/home/pi/e2proxy/data/iptv_plex:/media/iptv_plex:ro`.
-4. Optionally enter the Plex library section ID. If the existing Plex URL and
-   token are configured under **Settings → Recordings**, selection changes
-   and catalogue refreshes request a scan of that one library.
+   and from `/iptv/plexfs/`, not provider media. Removal also works when its
+   provider has already been deleted.
+2. Set **Concurrent provider connections (VOD)** to what the provider allows
+   (default and minimum **1**, maximum 8). This limit covers playback and size
+   probes; live IPTV streams are counted separately by the provider.
+3. Mount the tree with rclone (the stack lives in
+   `bjoernhoefer/raspberrypi_management`): rclone mounts
+   `http://127.0.0.1:8888/iptv/plexfs/` at `/mnt/iptv_vod/plexfs`, and the
+   Plex container gets `/mnt/iptv_vod:/media/iptv_vod:ro,rslave`. Create a
+   Movies library on `/media/iptv_vod/plexfs/Movies` and a TV library on
+   `/media/iptv_vod/plexfs/TV`. rclone sends one HEAD per file while listing;
+   e2proxy answers it from the size cache without a provider connection.
+4. Optionally enter the Plex library section ID. If the Plex URL and token are
+   configured under **Settings → Recordings**, selection changes, catalogue
+   refreshes and newly sized files trigger a scan of that one library.
 
-The export contains `.strm` references, not downloaded media. e2proxy proxies
-the Xtream movie/episode stream and passes through provider byte-range
-responses. The Web UI/API has no built-in authentication: keep e2proxy and the
-Plex media path on a trusted network, and use a Plex-reachable URL protected by
-the surrounding network controls. A maximum of four VOD streams can be open
-at once. **Real Plex library scanning, media recognition, playback and seeking
-have not been tested**; `.strm` handling and provider Range support therefore
-remain deployment-time verification items. This feature does not download
-offline copies; whether a particular provider permits full downloads and
-whether offline playback is viable remain unverified.
+**Tree contract** (stable; directories end with `/`, links are relative and
+percent-encoded, Apache/nginx autoindex-style HTML):
+
+```
+/iptv/plexfs/Movies/<Title> [<p>-<i>]/<Title> [<p>-<i>].<ext>
+/iptv/plexfs/TV/<Series> [<p>]/Season NN/<Series> - SNNEMM - <Episode> [<p>-<i>].<ext>
+```
+
+`<p>`/`<i>` are short hashes of the provider and item IDs (unique, stable,
+ignored by Plex's name matching); `<ext>` is the provider's real
+`container_extension` (for example `mkv`, `mp4`). No credentials appear in the
+tree.
+
+**File sizes.** rclone sends one `HEAD` per file while listing. e2proxy answers
+every `HEAD` from a persisted size cache (`/data/iptv_plex.sqlite3`) and never
+opens a provider connection for it. Sizes are learned in the background with a
+`Range: bytes=0-0` probe (respecting the connection limit; while all slots are
+busy the probe waits) and from every proxied response (`Content-Range` total or
+`Content-Length`). **A selected file whose size is still unknown is not listed**
+(the WebUI shows how many are pending); it appears after its probe succeeds and
+the Plex library is scanned again. Failed probes are retried every 10 minutes.
+Xtream providers answer `400` while all account connections are in use (for
+example another app is watching); the first refusal ends the probe round for
+that provider, so a full account costs one request per round, not one per file.
+
+**Playback.** `GET` forwards a single byte range to the provider and returns its
+`206`/`Content-Range`; multiple ranges get `416`. If the provider ignores a range
+with an offset, e2proxy answers `502` rather than sending wrong bytes. When all
+connection slots are busy, e2proxy waits at most 3 s and then returns `503` with
+`Retry-After: 5` – requests never queue indefinitely. A new request for the
+*same* file replaces the older reader (that is how rclone/Plex seek), so seeking
+works with a single provider connection; a second title cannot play while
+another one is streaming at limit 1.
+
+**Recommended Plex library settings** for these libraries (each avoids reading
+whole files through the single provider connection): disable *Generate video
+preview thumbnails*, *Generate chapter thumbnails*, *Generate intro video
+markers*, *Generate credits video markers*, *Analyze audio tracks for loudness*,
+and *Enable … deep media analysis*; keep *Scan my library automatically* off
+(rclone mounts do not emit change events – e2proxy triggers scans).
+
+The Web UI/API has no built-in authentication: keep e2proxy, the rclone mount
+and Plex on a trusted network. Real Plex playback/seeking depends on provider
+Range support and is a deployment-time verification item.
+
+**Upgrade from 6.10:** the old `.strm` export is gone. On start e2proxy deletes
+the `.strm` files it wrote under `/data/iptv_plex` (recognised by name pattern
+and content) and the folders that become empty; other files are left alone.
+Remove the old `/home/pi/e2proxy/data/iptv_plex` volume from the Plex container
+and the old library paths. The former "e2proxy URL reachable from Plex" setting
+is no longer needed and is dropped.
 
 The passwords are stored **unencrypted** in `/data/iptv.json` with owner-only file
 permissions, separately from `/api/config`, and are not returned by the settings
@@ -407,14 +457,13 @@ Static analysis has limits — it finds missing functions and broken syntax, not
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/api/iptv/plex` | GET | Providers, selected media and export/refresh status |
-| `/api/iptv/plex/settings` | POST | Set the Plex-reachable e2proxy URL and optional target library ID |
+| `/api/iptv/plex` | GET | Providers, selected media, stream limit, pending size probes and refresh status |
+| `/api/iptv/plex/settings` | POST | `{"max_streams": 1–8, "section_id": "…"}` – provider connection limit and optional Plex library ID |
 | `/api/iptv/plex/movie` | POST | Select or remove an imported movie |
 | `/api/iptv/plex/series?provider=…&id=…` | GET | Load bounded provider season/episode details |
 | `/api/iptv/plex/series` | POST | Select all series, seasons or individual episodes |
 | `/api/iptv/plex/refresh` | POST | Start a bounded refresh of selected series |
-| `/iptv/vod/<provider>/movie/<id>` | GET/HEAD | Stream an explicitly selected movie; forwards a single byte range |
-| `/iptv/vod/<provider>/episode/<series>/<id>` | GET/HEAD | Stream an explicitly selected episode |
+| `/iptv/plexfs/…` | GET/HEAD | Read-only virtual directory tree of selected VOD (autoindex HTML; files proxied with single byte-range support; HEAD from size cache) |
 
 ### System
 
