@@ -162,7 +162,24 @@ def test_catalogue_urls_and_bounded_downloads(server, iptv_store, monkeypatch, c
     import gzip
     import urllib.request
 
-    from e2proxy import iptv_catalog
+    from e2proxy import extensions, iptv_catalog
+    cleanup_started = threading.Event()
+    allow_cleanup = threading.Event()
+    cleanup_finished = threading.Event()
+
+    class DelayedFileResponse(extensions.FileResponse):
+        def __init__(self, path, filename, cleanup):
+            def finish():
+                cleanup_started.set()
+                try:
+                    allow_cleanup.wait(5)
+                finally:
+                    cleanup()
+                    cleanup_finished.set()
+
+            super().__init__(path, filename, finish)
+
+    monkeypatch.setattr(extensions, "FileResponse", DelayedFileResponse)
     payloads = {"get_live_streams": b'[{"stream_id":1}]',
                 "get_vod_streams": b'[{"stream_id":2}]',
                 "get_series": b'[{"series_id":3}]'}
@@ -198,6 +215,9 @@ def test_catalogue_urls_and_bounded_downloads(server, iptv_store, monkeypatch, c
         provider_id = json.loads(body)["provider"]["id"]
         kinds = {"live": "get_live_streams", "movies": "get_vod_streams", "series": "get_series", "epg": None}
         for kind, action in kinds.items():
+            cleanup_started.clear()
+            cleanup_finished.clear()
+            allow_cleanup.clear()
             request = urllib.request.Request(
                 server + "/api/iptv/catalog/url",
                 data=json.dumps({"id": provider_id, "kind": kind}).encode(),
@@ -212,6 +232,10 @@ def test_catalogue_urls_and_bounded_downloads(server, iptv_store, monkeypatch, c
                 assert response.headers["Cache-Control"] == "no-store"
                 assert "attachment" in response.headers["Content-Disposition"]
                 assert response.read() == (payloads[action] if action else epg)
+            assert cleanup_started.wait(5)
+            assert http(server + f"/api/iptv/catalog/download?id={provider_id}&kind={kind}")[0] == 409
+            allow_cleanup.set()
+            assert cleanup_finished.wait(5)
         assert not list(iptv_store.parent.glob(".iptv-export-*"))
         assert "top-secret" not in caplog.text
         assert http(server + "/api/iptv/catalog/url", "POST", {"id": provider_id, "kind": "other"})[0] == 400
@@ -231,6 +255,9 @@ def test_catalogue_urls_and_bounded_downloads(server, iptv_store, monkeypatch, c
             assert http(server + f"/api/iptv/catalog/download?id={provider_id}&kind=epg")[0] == 409
             assert http(server + "/api/iptv/catalog/inspect", "POST", {"id": provider_id})[0] == 409
     finally:
+        allow_cleanup.set()
+        if cleanup_started.is_set():
+            cleanup_finished.wait(5)
         provider.shutdown()
         provider.server_close()
         thread.join()

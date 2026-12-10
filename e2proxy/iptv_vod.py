@@ -1,15 +1,24 @@
-"""Plex .strm exports for selected Xtream movies and series episodes."""
+"""Plex VOD for selected Xtream movies and series episodes.
+
+Selected items are published as a read-only virtual directory tree under
+``/iptv/plexfs/`` (autoindex-style HTML, consumed by an rclone ``http`` mount).
+Files carry the provider's real container extension; GET/HEAD are proxied to
+the provider with single byte-range passthrough. File sizes come from a local
+cache so directory scans never open provider connections.
+"""
 import hashlib
+import html
 import json
 import os
 import re
+import socket
 import sqlite3
-import tempfile
 import threading
 import time
 import urllib.parse
 import urllib.request
 from contextlib import closing
+from email.utils import formatdate
 
 from e2proxy import extensions, iptv, iptv_catalog
 from e2proxy.logs import log
@@ -17,12 +26,24 @@ from e2proxy.logs import log
 MAX_SERIES_INFO = 4 * 1024 * 1024
 MAX_EPISODES = 5000
 MAX_EXPORT_FILES = 50000
+MAX_STREAMS_LIMIT = 8
+SLOT_GRACE_SECONDS = 3.0
+PROBE_RETRY_SECONDS = 600  # failed probes (often: account connection busy) retry after this
+PLEXFS_PREFIX = "/iptv/plexfs/"
 _refresh_lock = threading.Lock()
 _refresh_status_lock = threading.Lock()
-_file_sync_lock = threading.Lock()
-_stream_slots = threading.BoundedSemaphore(4)
 _refresh_status = {"running": False, "done": 0, "total": 0, "errors": 0,
                    "last_run": None}
+_slot_cond = threading.Condition()
+_active_streams = {}
+_max_streams = None
+_tree_lock = threading.Lock()
+_tree_cache = {"version": 0, "built": -1, "tree": None}
+_probe_wake = threading.Event()
+_CONTENT_TYPES = {"mkv": "video/x-matroska", "mp4": "video/mp4", "m4v": "video/mp4",
+                  "avi": "video/x-msvideo", "ts": "video/mp2t", "mov": "video/quicktime",
+                  "webm": "video/webm", "flv": "video/x-flv", "wmv": "video/x-ms-wmv",
+                  "mpg": "video/mpeg", "mpeg": "video/mpeg"}
 
 
 def _db():
@@ -42,6 +63,10 @@ def _db():
         name TEXT NOT NULL, season INTEGER NOT NULL, episode INTEGER NOT NULL,
         extension TEXT NOT NULL,
         PRIMARY KEY(provider,series_id,episode_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS sizes (
+        provider TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT NOT NULL,
+        size INTEGER, mtime INTEGER NOT NULL, checked INTEGER NOT NULL,
+        PRIMARY KEY(provider,kind,item_id))""")
     return db
 
 
@@ -176,17 +201,23 @@ def get_state(req):
                    "seasons": json.loads(seasons), "episodes": json.loads(episodes)}
                   for p, ident, name, mode, seasons, episodes in db.execute(
                       "SELECT provider,series_id,name,mode,seasons,episodes FROM series_rules ORDER BY name")]
+        pending = db.execute(f"SELECT COUNT(*) FROM ({_SELECTED_SQL}) AS s WHERE s.size IS NULL"
+                             ).fetchone()[0]
     for movie in movies:
         movie["provider_name"] = providers.get(movie["provider_id"], {}).get("name", "")
     for show in series:
         show["provider_name"] = providers.get(show["provider_id"], {}).get("name", "")
     with _refresh_status_lock:
         status = dict(_refresh_status)
+    with _slot_cond:
+        active = len(_active_streams)
     return {
         "ok": True,
-        "base_url": settings.get("base_url", ""),
         "section_id": settings.get("section_id", ""),
-        "output_path": os.path.join(iptv.DATA_DIR, "iptv_plex"),
+        "max_streams": _stream_limit(),
+        "active_streams": active,
+        "pending_sizes": pending,
+        "plexfs_path": PLEXFS_PREFIX,
         "movies": movies,
         "series": series,
         "refresh": status,
@@ -196,35 +227,23 @@ def get_state(req):
 
 @extensions.route("POST", "/api/iptv/plex/settings")
 def save_settings(req):
-    base_url = req.data.get("base_url", "")
+    global _max_streams
     section_id = req.data.get("section_id", "")
-    if (not isinstance(base_url, str) or len(base_url) > 300 or
-            not isinstance(section_id, str) or len(section_id) > 20):
+    max_streams = req.data.get("max_streams", _stream_limit())
+    if not isinstance(section_id, str) or len(section_id) > 20:
         return {"ok": False, "error": "Invalid settings"}, 400
-    base_url = base_url.strip().rstrip("/")
-    if base_url:
-        parsed = urllib.parse.urlsplit(base_url)
-        try:
-            port = parsed.port
-        except ValueError:
-            return {"ok": False, "error": "Invalid e2proxy URL"}, 400
-        if (parsed.scheme not in ("http", "https") or not parsed.hostname or
-                parsed.username is not None or parsed.password is not None or
-                parsed.query or parsed.fragment or parsed.path not in ("", "/") or port == 0):
-            return {"ok": False, "error": "Enter a plain HTTP(S) e2proxy base URL"}, 400
     if section_id and not section_id.isdecimal():
         return {"ok": False, "error": "Plex library ID must be numeric"}, 400
+    if (isinstance(max_streams, bool) or not isinstance(max_streams, int) or
+            not 1 <= max_streams <= MAX_STREAMS_LIMIT):
+        return {"ok": False, "error": f"Concurrent streams must be 1–{MAX_STREAMS_LIMIT}"}, 400
     try:
-        if not base_url:
-            with closing(_db()) as db:
-                if db.execute("SELECT 1 FROM movies LIMIT 1").fetchone() or db.execute(
-                        "SELECT 1 FROM series_rules LIMIT 1").fetchone():
-                    return {"ok": False, "error": "Remove selected media before clearing the e2proxy URL"}, 409
         with closing(_db()) as db, db:
             db.executemany("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)",
-                           (("base_url", base_url), ("section_id", section_id)))
-        if base_url:
-            _sync_files()
+                           (("section_id", section_id), ("max_streams", str(max_streams))))
+        with _slot_cond:
+            _max_streams = max_streams
+            _slot_cond.notify_all()
         return {"ok": True}
     except (OSError, sqlite3.Error):
         log.error("IPTV Plex settings could not be saved")
@@ -262,8 +281,6 @@ def select_movie(req):
         return {"ok": False, "error": "Invalid movie selection"}, 400
     if selected and not iptv.get_provider(provider_id):
         return {"ok": False, "error": "Provider not found"}, 404
-    if selected and not _settings().get("base_url"):
-        return {"ok": False, "error": "Save the e2proxy URL before selecting media"}, 409
     try:
         with closing(iptv_catalog._db()) as catalog:
             item = catalog.execute(
@@ -282,8 +299,7 @@ def select_movie(req):
             else:
                 db.execute("DELETE FROM movies WHERE provider=? AND item_id=?",
                            (provider_id, item_id))
-        if _settings().get("base_url"):
-            _sync_files()
+        _selection_changed()
         return {"ok": True}
     except (OSError, sqlite3.Error):
         log.error("IPTV movie selection could not be saved")
@@ -315,8 +331,7 @@ def select_series(req):
                            (provider_id, series_id))
                 db.execute("DELETE FROM episodes WHERE provider=? AND series_id=?",
                            (provider_id, series_id))
-            if _settings().get("base_url"):
-                _sync_files()
+            _selection_changed()
             return {"ok": True}
         details = _load_series(provider, series_id)
         available_seasons = {episode["season"] for episode in details["episodes"]}
@@ -343,7 +358,7 @@ def select_series(req):
                     db.execute("INSERT OR REPLACE INTO episodes VALUES (?,?,?,?,?,?,?)",
                                (provider_id, series_id, episode["id"], episode["name"],
                                 episode["season"], episode["episode"], episode["extension"]))
-        _sync_files()
+        _selection_changed()
         return {"ok": True, "selected_episodes": sum(bool(item["extension"]) for item in chosen),
                 "series": _series_response(provider_id, series_id, details)}
     except (OSError, ValueError, UnicodeError, sqlite3.Error) as error:
@@ -352,100 +367,414 @@ def select_series(req):
         return {"ok": False, "error": "Could not load or save series selection"}, 502
 
 
+_SELECTED_SQL = """
+    SELECT 'movie' AS kind, m.provider, '' AS series_id, m.item_id, m.name,
+           0 AS season, 0 AS episode, m.extension, z.size, z.mtime, z.checked
+    FROM movies m LEFT JOIN sizes z
+      ON z.provider=m.provider AND z.kind='movie' AND z.item_id=m.item_id
+    UNION ALL
+    SELECT 'episode', e.provider, e.series_id, e.episode_id, e.name,
+           e.season, e.episode, e.extension, z.size, z.mtime, z.checked
+    FROM episodes e LEFT JOIN sizes z
+      ON z.provider=e.provider AND z.kind='episode' AND z.item_id=e.episode_id"""
+
+
+class _File:
+    __slots__ = ("provider", "kind", "series_id", "item_id", "extension", "size", "mtime")
+
+    def __init__(self, provider, kind, series_id, item_id, extension, size, mtime):
+        self.provider, self.kind, self.series_id = provider, kind, series_id
+        self.item_id, self.extension, self.size, self.mtime = item_id, extension, size, mtime
+
+
 def _safe_name(value):
     clean = "".join(char if char.isalnum() or char in " ._()-" else "_"
                     for char in value).strip(" .")
     return (clean[:80].rstrip(" .") or "Untitled")
 
 
-def _provider_tag(provider_id):
-    return hashlib.sha256(provider_id.encode("utf-8")).hexdigest()[:8]
+def _tag(value):
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:8]
 
 
-def _sync_files():
-    with _file_sync_lock:
-        count, settings = _write_export()
-    _notify_plex(settings)
-    return count
+def _stream_limit():
+    global _max_streams
+    if _max_streams is None:
+        try:
+            value = int(_settings().get("max_streams", "1"))
+        except (ValueError, OSError, sqlite3.Error):
+            value = 1
+        _max_streams = min(max(value, 1), MAX_STREAMS_LIMIT)
+    return _max_streams
 
 
-def _write_export():
-    settings = _settings()
-    base_url = settings.get("base_url", "").rstrip("/")
-    if not base_url:
-        raise ValueError("e2proxy URL is not configured")
+def _build_tree():
+    """Directory tree of selected items whose size is known (dict = directory)."""
     providers = _providers()
     with closing(_db()) as db:
-        movies = db.execute(
-            "SELECT provider,item_id,name,extension FROM movies ORDER BY name,provider,item_id"
-        ).fetchall()
-        episodes = db.execute(
-            """SELECT provider,series_id,episode_id,name,season,episode,extension
-               FROM episodes ORDER BY provider,series_id,season,episode,episode_id"""
-        ).fetchall()
+        rows = db.execute(_SELECTED_SQL + " ORDER BY 2,1,3,6,7,4").fetchall()
         shows = {(p, sid): name for p, sid, name in db.execute(
             "SELECT provider,series_id,name FROM series_rules")}
-    output = os.path.join(iptv.DATA_DIR, "iptv_plex")
-    if os.path.islink(output):
-        raise OSError("IPTV Plex output directory must not be a symlink")
-    os.makedirs(output, mode=0o755, exist_ok=True)
-    desired = {}
-    for provider_id, item_id, name, extension in movies:
-        if provider_id not in providers or not re.fullmatch(r"[A-Za-z0-9]{1,10}", extension or ""):
+    root = {"Movies": {}, "TV": {}}
+    count = 0
+    for kind, provider_id, series_id, item_id, name, season, number, extension, size, mtime, _ in rows:
+        if (provider_id not in providers or size is None or
+                not re.fullmatch(r"[A-Za-z0-9]{1,10}", extension or "")):
             continue
-        item_tag = hashlib.sha256(item_id.encode("utf-8")).hexdigest()[:8]
-        filename = f"{_safe_name(name)} [{_provider_tag(provider_id)}-{item_tag}].strm"
-        relpath = os.path.join("Movies", filename)
-        url = f"{base_url}/iptv/vod/{provider_id}/movie/{item_id}"
-        desired[relpath] = url + "\n"
-    for provider_id, series_id, episode_id, name, season, number, extension in episodes:
-        if provider_id not in providers or not re.fullmatch(r"[A-Za-z0-9]{1,10}", extension or ""):
-            continue
-        series_name = shows.get((provider_id, series_id), "Series")
-        root = f"{_safe_name(series_name)} [{_provider_tag(provider_id)}]"
-        item_tag = hashlib.sha256(episode_id.encode("utf-8")).hexdigest()[:8]
-        filename = (f"{_safe_name(series_name)} - S{season:02d}E{number:02d} - "
-                    f"{_safe_name(name)} [{_provider_tag(provider_id)}-{item_tag}].strm")
-        relpath = os.path.join("TV", root, f"Season {season:02d}", filename)
-        url = f"{base_url}/iptv/vod/{provider_id}/episode/{series_id}/{episode_id}"
-        desired[relpath] = url + "\n"
-    if len(desired) > MAX_EXPORT_FILES:
-        raise ValueError("IPTV Plex export file limit exceeded")
-    for relpath, content in desired.items():
-        target = os.path.join(output, relpath)
-        parent = output
-        for component in relpath.split(os.sep)[:-1]:
-            parent = os.path.join(parent, component)
-            if os.path.islink(parent):
-                raise OSError("IPTV Plex export path must not contain symlinks")
-            os.makedirs(parent, mode=0o755, exist_ok=True)
+        count += 1
+        if count > MAX_EXPORT_FILES:
+            log.warning("IPTV Plex tree truncated at %d files", MAX_EXPORT_FILES,
+                        extra={"component": "iptv"})
+            break
+        extension = extension.lower()
+        entry = _File(provider_id, kind, series_id, item_id, extension, size, mtime)
+        provider_tag, item_tag = _tag(provider_id), _tag(item_id)
+        if kind == "movie":
+            folder = f"{_safe_name(name)} [{provider_tag}-{item_tag}]"
+            root["Movies"].setdefault(folder, {})[f"{folder}.{extension}"] = entry
+        else:
+            show = _safe_name(shows.get((provider_id, series_id), "Series"))
+            season_dir = root["TV"].setdefault(f"{show} [{provider_tag}]", {}).setdefault(
+                f"Season {season:02d}", {})
+            season_dir[(f"{show} - S{season:02d}E{number:02d} - {_safe_name(name)} "
+                        f"[{provider_tag}-{item_tag}].{extension}")] = entry
+    return root
+
+
+def _tree():
+    with _tree_lock:
+        cache = _tree_cache
+        if (cache["tree"] is None or cache["built"] != cache["version"] or
+                cache.get("data_dir") != iptv.DATA_DIR or
+                time.monotonic() - cache.get("at", 0) > 60):
+            version = cache["version"]
+            cache.update(tree=_build_tree(), built=version, data_dir=iptv.DATA_DIR,
+                         at=time.monotonic())
+        return cache["tree"]
+
+
+def _invalidate_tree():
+    with _tree_lock:
+        _tree_cache["version"] += 1
+
+
+def _record_size(provider_id, kind, item_id, size):
+    """Persist a known size (or a failed probe when ``size`` is None)."""
+    now = int(time.time())
+    with closing(_db()) as db, db:
+        old = db.execute("SELECT size FROM sizes WHERE provider=? AND kind=? AND item_id=?",
+                         (provider_id, kind, item_id)).fetchone()
+        if size is None:
+            db.execute("""INSERT INTO sizes VALUES (?,?,?,NULL,?,?)
+                          ON CONFLICT(provider,kind,item_id) DO UPDATE SET checked=excluded.checked""",
+                       (provider_id, kind, item_id, now, now))
+            return False
+        db.execute("""INSERT INTO sizes VALUES (?,?,?,?,?,?)
+                      ON CONFLICT(provider,kind,item_id) DO UPDATE
+                      SET size=excluded.size, checked=excluded.checked""",
+                   (provider_id, kind, item_id, size, now, now))
+    if not old or old[0] != size:
+        _invalidate_tree()
+        return True
+    return False
+
+
+def _size_from_response(response):
+    if response.status == 206:
+        match = re.fullmatch(r"bytes \d+-\d+/(\d+)", response.headers.get("Content-Range", ""))
+        return int(match.group(1)) if match else None
+    length = response.headers.get("Content-Length", "")
+    return int(length) if response.status == 200 and length.isdecimal() else None
+
+
+def _shutdown(connection):
+    try:
+        connection.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
+def _acquire(key, connection, wait):
+    """Take a provider connection slot; never queue longer than ``wait`` seconds.
+
+    A new reader of the same file pre-empts the older one: rclone/Plex seek by
+    abandoning a range request and opening another, which must not be refused
+    while the old connection drains under a one-connection provider limit.
+    """
+    deadline = time.monotonic() + wait
+    token = object()
+    with _slot_cond:
+        while len(_active_streams) >= _stream_limit():
+            for other_key, other_connection in list(_active_streams.values()):
+                if other_key == key and other_connection is not None:
+                    _shutdown(other_connection)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            _slot_cond.wait(remaining)
+        _active_streams[token] = (key, connection)
+    return token
+
+
+def _release(token):
+    with _slot_cond:
+        _active_streams.pop(token, None)
+        _slot_cond.notify_all()
+
+
+def _upstream_url(provider, entry):
+    return provider["url"] + "/{}/{}/{}/{}.{}".format(
+        "movie" if entry.kind == "movie" else "series",
+        urllib.parse.quote(provider["username"], safe=""),
+        urllib.parse.quote(provider["password"], safe=""),
+        urllib.parse.quote(entry.item_id, safe=""),
+        urllib.parse.quote(entry.extension, safe=""),
+    )
+
+
+def _send_simple(handler, method, status, message, headers=()):
+    body = message.encode("utf-8")
+    handler.send_response(status)
+    handler.send_header("Content-Type", "text/plain; charset=utf-8")
+    handler.send_header("Content-Length", str(len(body)))
+    for name, value in headers:
+        handler.send_header(name, value)
+    handler.send_header("Connection", "close")
+    handler.end_headers()
+    if method != "HEAD":
+        handler.wfile.write(body)
+
+
+def _send_file_head(handler, entry):
+    handler.send_response(200)
+    handler.send_header("Content-Type", _CONTENT_TYPES.get(entry.extension, "application/octet-stream"))
+    handler.send_header("Content-Length", str(entry.size))
+    handler.send_header("Accept-Ranges", "bytes")
+    handler.send_header("Last-Modified", formatdate(entry.mtime, usegmt=True))
+    handler.send_header("Connection", "close")
+    handler.end_headers()
+
+
+def _proxy_file(handler, entry):
+    provider = iptv.get_provider(entry.provider)
+    if not provider:
+        _send_simple(handler, "GET", 404, "Not found")
+        return
+    range_header = handler.headers.get("Range")
+    if range_header and (len(range_header) > 100 or range_header == "bytes=-" or
+                         not re.fullmatch(r"bytes=\d*-\d*", range_header)):
+        _send_simple(handler, "GET", 416, "Only a single byte range is supported",
+                     (("Content-Range", f"bytes */{entry.size}"),))
+        return
+    key = (entry.provider, entry.kind, entry.item_id)
+    token = _acquire(key, handler.connection, SLOT_GRACE_SECONDS)
+    if token is None:
+        log.info("IPTV VOD stream refused: provider connection limit reached",
+                 extra={"component": "iptv"})
+        _send_simple(handler, "GET", 503, "IPTV VOD stream limit reached",
+                     (("Retry-After", "5"),))
+        return
+    from e2proxy import iptv_stream
+    try:
         try:
-            if not os.path.islink(target):
-                with open(target, encoding="utf-8") as current:
-                    if current.read() == content:
-                        continue
-        except FileNotFoundError:
+            response = iptv_stream.open_stream(_upstream_url(provider, entry),
+                                               handler.headers.get("User-Agent", "e2proxy"),
+                                               method="GET", range_header=range_header)
+        except iptv_stream.StreamOpenError as error:
+            status = error.status if error.status and 400 <= error.status < 600 else 502
+            log.warning("IPTV VOD stream failed provider=%s kind=%s status=%s",
+                        entry.provider, entry.kind, status, extra={"component": "iptv"})
+            _send_simple(handler, "GET", status, "IPTV stream unavailable")
+            return
+        try:
+            size = _size_from_response(response)
+            if size is not None and size != entry.size:
+                _record_size(entry.provider, entry.kind, entry.item_id, size)
+            if (range_header and response.status == 200 and
+                    not re.fullmatch(r"bytes=0-\d*", range_header)):
+                # Forwarding the full body for an offset request would corrupt seeks.
+                log.warning("IPTV VOD provider ignored Range provider=%s", entry.provider,
+                            extra={"component": "iptv"})
+                _send_simple(handler, "GET", 502, "Provider does not support byte ranges")
+                return
+            handler.send_response(response.status)
+            handler.send_header("Content-Type",
+                                _CONTENT_TYPES.get(entry.extension, "application/octet-stream"))
+            for header in ("Content-Length", "Content-Range"):
+                value = response.headers.get(header)
+                if value and "\r" not in value and "\n" not in value:
+                    handler.send_header(header, value)
+            handler.send_header("Accept-Ranges", "bytes")
+            handler.send_header("Last-Modified", formatdate(entry.mtime, usegmt=True))
+            handler.send_header("Cache-Control", "no-store")
+            handler.send_header("Connection", "close")
+            handler.end_headers()
+            while chunk := response.read1(64 * 1024):
+                handler.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
             pass
-        fd, temporary = tempfile.mkstemp(prefix=".iptv-vod-", dir=parent)
-        try:
-            os.fchmod(fd, 0o644)
-            with os.fdopen(fd, "w", encoding="utf-8") as file:
-                file.write(content)
-            os.replace(temporary, target)
+        except OSError as error:
+            log.info("IPTV VOD client disconnected provider=%s error=%s",
+                     entry.provider, type(error).__name__, extra={"component": "iptv"})
         finally:
-            if os.path.exists(temporary):
-                os.unlink(temporary)
-    for directory, subdirs, files in os.walk(output, followlinks=False):
-        subdirs[:] = [name for name in subdirs
-                      if not os.path.islink(os.path.join(directory, name))]
-        for filename in files:
-            path = os.path.join(directory, filename)
-            if not filename.endswith(".strm") or os.path.islink(path):
+            response.close()
+    finally:
+        _release(token)
+
+
+def _listing_html(url_path, directory):
+    def stamp(node):
+        if isinstance(node, _File):
+            return node.mtime
+        return max((stamp(child) for child in node.values()), default=0)
+
+    title = html.escape(url_path)
+    lines = ['<a href="../">../</a>'] if url_path != PLEXFS_PREFIX else []
+    entries = sorted(directory.items(), key=lambda item: (isinstance(item[1], _File), item[0]))
+    for name, node in entries:
+        is_dir = isinstance(node, dict)
+        label = name + ("/" if is_dir else "")
+        href = urllib.parse.quote(name, safe="") + ("/" if is_dir else "")
+        when = time.strftime("%d-%b-%Y %H:%M", time.gmtime(stamp(node)))
+        size = "-" if is_dir else str(node.size)
+        lines.append(f'<a href="{html.escape(href)}">{html.escape(label)}</a>'
+                     f'{" " * max(1, 60 - len(label))}{when} {size:>19}')
+    return (f"<html>\n<head><title>Index of {title}</title></head>\n<body>\n"
+            f"<h1>Index of {title}</h1><hr><pre>" + "\n".join(lines) +
+            "\n</pre><hr></body>\n</html>\n")
+
+
+def serve_plexfs(handler, method, path):
+    """GET/HEAD on the read-only virtual tree under ``/iptv/plexfs/``."""
+    if path == PLEXFS_PREFIX.rstrip("/"):
+        handler.send_response(301)
+        handler.send_header("Location", PLEXFS_PREFIX)
+        handler.send_header("Content-Length", "0")
+        handler.send_header("Connection", "close")
+        handler.end_headers()
+        return
+    relative = path[len(PLEXFS_PREFIX):]
+    want_dir = relative == "" or relative.endswith("/")
+    segments = [urllib.parse.unquote(part) for part in relative.split("/")]
+    if want_dir:
+        segments = segments[:-1]
+    if any(part in ("", ".", "..") or "/" in part for part in segments):
+        _send_simple(handler, method, 404, "Not found")
+        return
+    try:
+        node = _tree()
+    except (OSError, sqlite3.Error) as error:
+        log.error("IPTV Plex tree unavailable: %s", type(error).__name__,
+                  extra={"component": "iptv"})
+        _send_simple(handler, method, 503, "IPTV Plex tree unavailable", (("Retry-After", "5"),))
+        return
+    for part in segments:
+        if not isinstance(node, dict) or part not in node:
+            _send_simple(handler, method, 404, "Not found")
+            return
+        node = node[part]
+    if isinstance(node, dict):
+        if not want_dir:
+            handler.send_response(301)
+            handler.send_header("Location", path + "/")
+            handler.send_header("Content-Length", "0")
+            handler.send_header("Connection", "close")
+            handler.end_headers()
+            return
+        body = _listing_html(path, node).encode("utf-8")
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/html; charset=utf-8")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("Connection", "close")
+        handler.end_headers()
+        if method != "HEAD":
+            handler.wfile.write(body)
+        return
+    if want_dir:
+        _send_simple(handler, method, 404, "Not found")
+    elif method == "HEAD":
+        _send_file_head(handler, node)  # from the size cache, no provider connection
+    else:
+        _proxy_file(handler, node)
+
+
+def _probe_one(provider, kind, item_id, extension):
+    """Learn one file size with a ``bytes=0-0`` request.
+
+    Returns None when no local slot is free, otherwise whether the provider answered.
+    """
+    token = _acquire(("probe",), None, 0)
+    if token is None:
+        return None
+    from e2proxy import iptv_stream
+    size = None
+    try:
+        entry = _File(provider["id"], kind, "", item_id, extension.lower(), 0, 0)
+        response = iptv_stream.open_stream(_upstream_url(provider, entry), "e2proxy",
+                                           method="GET", range_header="bytes=0-0")
+        try:
+            size = _size_from_response(response)
+        finally:
+            response.close()
+    except (iptv_stream.StreamOpenError, OSError) as error:
+        log.info("IPTV VOD size probe failed provider=%s kind=%s error=%s",
+                 provider["id"], kind, type(error).__name__, extra={"component": "iptv"})
+    finally:
+        _release(token)
+    _record_size(provider["id"], kind, item_id, size)
+    return size is not None
+
+
+def _probe_pending():
+    """Probe selected files of unknown size; returns how many became visible."""
+    found = 0
+    refused = set()  # providers that refused a probe this round (e.g. account connection in use)
+    while True:
+        providers = _providers()
+        with closing(_db()) as db:
+            rows = [row for row in db.execute(
+                f"""SELECT kind,provider,item_id,extension FROM ({_SELECTED_SQL}) AS s
+                    WHERE s.size IS NULL AND (s.checked IS NULL OR s.checked < ?)
+                    ORDER BY s.checked IS NOT NULL, s.checked""",
+                (int(time.time()) - PROBE_RETRY_SECONDS,)) if row[1] not in refused][:50]
+        if not rows:
+            return found
+        for kind, provider_id, item_id, extension in rows:
+            if provider_id in refused:
                 continue
-            relpath = os.path.relpath(path, output)
-            if relpath not in desired:
-                os.unlink(path)
-    return len(desired), settings
+            provider = providers.get(provider_id)
+            if not provider or not re.fullmatch(r"[A-Za-z0-9]{1,10}", extension or ""):
+                _record_size(provider_id, kind, item_id, None)
+                continue
+            while (answered := _probe_one(provider, kind, item_id, extension)) is None:
+                time.sleep(10)  # every slot busy (e.g. playback); try again later
+            if answered:
+                found += 1
+            else:
+                # One refusal per round and provider: never hammer a full account.
+                refused.add(provider_id)
+            time.sleep(0.2)
+
+
+def _probe_loop():
+    while True:
+        _probe_wake.wait(PROBE_RETRY_SECONDS)
+        _probe_wake.clear()
+        try:
+            if _probe_pending():
+                _notify_plex(_settings())
+        except (OSError, sqlite3.Error) as error:
+            log.warning("IPTV VOD size probing failed: %s", type(error).__name__,
+                        extra={"component": "iptv"})
+            time.sleep(60)
+
+
+def _selection_changed():
+    _invalidate_tree()
+    _probe_wake.set()
+    threading.Thread(target=lambda: _notify_plex(_settings()), name="iptv-plex-notify",
+                     daemon=True).start()
 
 
 def _notify_plex(settings):
@@ -465,106 +794,39 @@ def _notify_plex(settings):
                     extra={"component": "iptv"})
 
 
-def _stream_row(provider_id, kind, item_id, series_id=""):
-    with closing(_db()) as db:
-        if kind == "movie":
-            row = db.execute(
-                "SELECT extension FROM movies WHERE provider=? AND item_id=?",
-                (provider_id, item_id),
-            ).fetchone()
-        elif series_id:
-            row = db.execute(
-                "SELECT extension FROM episodes WHERE provider=? AND series_id=? AND episode_id=?",
-                (provider_id, series_id, item_id),
-            ).fetchone()
-        else:
-            row = None
-    return row[0] if row else None
+_LEGACY_STRM = re.compile(r".+ \[[0-9a-f]{8}-[0-9a-f]{8}\]\.strm")
 
 
-def _send_stream_error(handler, method, message, status):
-    body = message.encode("utf-8")
-    handler.send_response(status)
-    handler.send_header("Content-Type", "text/plain; charset=utf-8")
-    handler.send_header("Content-Length", str(len(body)))
-    handler.send_header("Connection", "close")
-    handler.end_headers()
-    if method != "HEAD":
-        handler.wfile.write(body)
-
-
-def serve_stream(handler, method, path):
-    parts = path.split("/")
-    if len(parts) < 6 or parts[1] != "iptv" or parts[2] != "vod":
-        _send_stream_error(handler, method, "Not found", 404)
-        return
-    provider_id = urllib.parse.unquote(parts[3])
-    kind = parts[4]
-    if kind == "movie" and len(parts) == 6:
-        series_id, item_id = "", urllib.parse.unquote(parts[5])
-    elif kind == "episode" and len(parts) == 7:
-        series_id, item_id = urllib.parse.unquote(parts[5]), urllib.parse.unquote(parts[6])
-    else:
-        _send_stream_error(handler, method, "Not found", 404)
-        return
-    if not _id(provider_id) or not _id(item_id) or (series_id and not _id(series_id)):
-        _send_stream_error(handler, method, "Not found", 404)
-        return
-    provider = iptv.get_provider(provider_id)
-    extension = _stream_row(provider_id, kind, item_id, series_id)
-    if not provider or not extension:
-        _send_stream_error(handler, method, "Not found", 404)
-        return
-    if handler.headers.get("Range", "").count(","):
-        _send_stream_error(handler, method, "Multiple byte ranges are not supported", 416)
-        return
-    if not _stream_slots.acquire(blocking=False):
-        _send_stream_error(handler, method, "IPTV VOD stream limit reached", 503)
-        return
-    from e2proxy import iptv_stream
-
-    stream_path = "/{}/{}/{}/{}.{}".format(
-        "movie" if kind == "movie" else "series",
-        urllib.parse.quote(provider["username"], safe=""),
-        urllib.parse.quote(provider["password"], safe=""),
-        urllib.parse.quote(item_id, safe=""),
-        urllib.parse.quote(extension, safe=""),
-    )
-    try:
-        response = iptv_stream.open_stream(
-            provider["url"] + stream_path,
-            handler.headers.get("User-Agent", "e2proxy"),
-            method=method,
-            range_header=handler.headers.get("Range"),
-        )
-    except iptv_stream.StreamOpenError as error:
-        status = error.status if error.status and 400 <= error.status < 600 else 502
-        log.warning("IPTV VOD stream failed provider=%s kind=%s status=%s",
-                    provider_id, kind, status, extra={"component": "iptv"})
-        _stream_slots.release()
-        _send_stream_error(handler, method, "IPTV stream unavailable", status)
-        return
-    try:
-        handler.send_response(response.status)
-        handler.send_header("Content-Type", response.headers.get("Content-Type", "application/octet-stream"))
-        for header in ("Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"):
-            value = response.headers.get(header)
-            if value and "\r" not in value and "\n" not in value:
-                handler.send_header(header, value)
-        handler.send_header("Cache-Control", "no-store")
-        handler.send_header("Connection", "close")
-        handler.end_headers()
-        if method != "HEAD":
-            while chunk := response.read1(64 * 1024):
-                handler.wfile.write(chunk)
-    except (BrokenPipeError, ConnectionResetError):
-        pass
-    except OSError as error:
-        log.warning("IPTV VOD client disconnected provider=%s error=%s",
-                    provider_id, type(error).__name__, extra={"component": "iptv"})
-    finally:
-        response.close()
-        _stream_slots.release()
+def _cleanup_legacy_export():
+    """Remove the ``.strm`` files and empty folders written by e2proxy ≤ 6.10."""
+    output = os.path.join(iptv.DATA_DIR, "iptv_plex")
+    if not os.path.isdir(output) or os.path.islink(output):
+        return 0
+    removed = 0
+    for directory, _subdirs, files in os.walk(output, topdown=False):
+        for filename in files:
+            path = os.path.join(directory, filename)
+            if os.path.islink(path):
+                continue
+            if filename.startswith(".iptv-vod-"):
+                os.unlink(path)
+                continue
+            if not _LEGACY_STRM.fullmatch(filename):
+                continue
+            with open(path, "rb") as file:
+                content = file.read(2049)
+            if re.fullmatch(rb"https?://[^\s]+/iptv/vod/[^\s]+\n", content):
+                os.unlink(path)
+                removed += 1
+        try:
+            os.rmdir(directory)  # only succeeds when empty
+        except OSError:
+            pass
+    with closing(_db()) as db, db:
+        db.execute("DELETE FROM settings WHERE key='base_url'")
+    if removed:
+        log.info("Removed %d legacy IPTV .strm files", removed, extra={"component": "iptv"})
+    return removed
 
 
 @extensions.route("POST", "/api/iptv/plex/refresh")
@@ -617,13 +879,7 @@ def refresh_selected(req):
                 finally:
                     with _refresh_status_lock:
                         _refresh_status["done"] += 1
-            try:
-                _sync_files()
-            except (OSError, ValueError, sqlite3.Error) as error:
-                with _refresh_status_lock:
-                    _refresh_status["errors"] += 1
-                log.error("IPTV Plex file export failed: %s", type(error).__name__,
-                          extra={"component": "iptv"})
+            _selection_changed()
         finally:
             with _refresh_status_lock:
                 _refresh_status["running"] = False
@@ -643,8 +899,19 @@ def _daily_refresh():
                      extra={"component": "iptv"})
 
 
+def _startup():
+    try:
+        _cleanup_legacy_export()
+    except (OSError, sqlite3.Error) as error:
+        log.warning("Legacy IPTV .strm cleanup failed: %s", type(error).__name__,
+                    extra={"component": "iptv"})
+    _probe_wake.set()
+    _probe_loop()
+
+
 def _start():
     threading.Thread(target=_daily_refresh, name="iptv-plex-daily", daemon=True).start()
+    threading.Thread(target=_startup, name="iptv-plex-sizes", daemon=True).start()
 
 
 extensions.register(extensions.Extension(name="iptv_vod", start=_start))

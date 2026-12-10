@@ -94,6 +94,12 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v6.12</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-10</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)">IPTV-VOD in Plex funktioniert jetzt wirklich: Plex spielt keine `.strm`-Dateien ab. Ausgewählte Filme und Folgen erscheinen stattdessen als echte `.mkv`/`.mp4`-Dateien in einem schreibgeschützten virtuellen Verzeichnis <code>/iptv/plexfs/</code>, das per rclone-HTTP-Mount in Plex eingebunden wird (Plex-Bibliotheken <code>/media/iptv_vod/plexfs/Movies</code> und <code>/media/iptv_vod/plexfs/TV</code>); jeder Lesezugriff wird ohne lokale Kopie mit Byte-Range an den Anbieter weitergereicht. Dateigrößen kommen aus einem lokalen Cache (HEAD ohne Anbieterverbindung, Größenprüfung im Hintergrund); Dateien ohne bekannte Größe bleiben bis zur Prüfung unsichtbar; ist der Anbieterzugang belegt, wird alle 10 Minuten mit nur einer Anfrage erneut geprüft. Gleichzeitige Anbieterverbindungen sind einstellbar (Standard 1); ist alles belegt, antwortet e2proxy nach max. 3 s mit 503, ein Spulen in derselben Datei ersetzt den alten Lesezugriff. Der `.strm`-Export und die Einstellung „von Plex erreichbare e2proxy-URL“ entfallen; alte `.strm`-Dateien werden beim Start entfernt.</div>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)">CI-Test für Katalogdownloads wartet auf die Bereinigung, damit eine kurzzeitige 409-Antwort nach dem Empfang nicht als Fehler gilt. Der Container-Selbsttest prüft den aktuellen Hinweis zur noch nicht verifizierten Plex-Wiedergabe.</div>
+        </div>
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v6.11</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-10</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)">IPTV-Auswahl direkt verwalten: Serien bearbeiten und Filme oder Serien nach Bestätigung entfernen. Der Editor bleibt bei Statusaktualisierungen geöffnet und verwendet den Anbieter der Serie unabhängig vom Katalogfilter. Beim Abwählen einer Staffel bleiben andere Staffeln ausgewählt. Entfernen funktioniert auch nach dem Löschen des Anbieters; exportierte Verweise werden bereinigt.</div>
