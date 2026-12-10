@@ -15,11 +15,12 @@ def _pages():
     from e2proxy.webui.page_favorites import build_favorites_ui
     from e2proxy.webui.page_epg import build_epg_browser
     from e2proxy.webui.page_settings import build_settings_ui
+    from e2proxy.webui.page_iptv import build_iptv_ui
     return {"main": lambda: build_web_ui([]), "help": build_help_ui,
             "favorites": lambda: build_favorites_ui([]),
             "settings-senders": lambda: build_favorites_ui([], settings_mode=True),
             "epg": build_epg_browser,
-            "settings": build_settings_ui}
+            "settings": build_settings_ui, "iptv": build_iptv_ui}
 
 
 @pytest.fixture(params=[False, True], ids=["recorder-off", "recorder-on"])

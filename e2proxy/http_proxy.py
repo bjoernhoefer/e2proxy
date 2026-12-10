@@ -155,11 +155,13 @@ from e2proxy.webui.page_help import build_help_ui
 from e2proxy.webui.page_favorites import build_favorites_ui
 from e2proxy.webui.page_epg import build_epg_browser
 from e2proxy.webui.page_settings import build_settings_ui
+from e2proxy.webui.page_iptv import build_iptv_ui
 from e2proxy import receivers
 from e2proxy import interfaces
 from e2proxy import extensions
 import e2proxy.iptv  # noqa: F401  registers IPTV settings routes
 import e2proxy.iptv_catalog  # noqa: F401  registers catalogue routes
+import e2proxy.iptv_vod  # noqa: F401  registers IPTV VOD routes
 
 _iptv_transcode_slot = threading.BoundedSemaphore(1)
 
@@ -368,6 +370,10 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
     def do_HEAD(self):
         """Kodi schickt HEAD Request zum Testen — wir antworten mit 200 OK."""
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path.startswith("/iptv/vod/"):
+            from e2proxy.iptv_vod import serve_stream
+            serve_stream(self, "HEAD", parsed.path)
+            return
         if parsed.path == "/stream":
             self.send_response(200)
             self.send_header("Content-Type", "video/mp2t")
@@ -832,6 +838,11 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         params = urllib.parse.parse_qs(parsed.query)
         client_ip = self.client_address[0]
 
+        if path.startswith("/iptv/vod/"):
+            from e2proxy.iptv_vod import serve_stream
+            serve_stream(self, "GET", path)
+            return
+
         if extensions.dispatch(self, "GET"):
             return
 
@@ -854,6 +865,10 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
 
         if path == "/epg-browser":
             self.send_html(build_epg_browser())
+            return
+
+        if path == "/iptv":
+            self.send_html(build_iptv_ui())
             return
 
         if path == "/settings":

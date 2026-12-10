@@ -22,6 +22,7 @@ Pure-stdlib Python package, runs in Docker on a Raspberry Pi, manages SAT receiv
 - **Editable Logos** — Set a custom logo per favorite (upload or URL), auto-converted to PNG via ffmpeg. Plex ≥ 1.43.5 only loads guide images from public addresses, so the XMLTV references public logo URLs (logo database or the public source URL of a custom logo); uploaded/LAN/SVG custom logos are marked "not in Plex" and should be re-set via a public PNG/JPEG URL, then refresh the guide in Plex
 - **Bilingual UI** — English/German with browser language auto-detection
 - **IPTV account setup** — store an Xtream Codes server URL, username, password and optional expiry; test authentication without starting a stream
+- **IPTV VOD for Plex** — choose movies, full series, seasons or individual episodes; publish selected items as `.strm` files and proxy playback through e2proxy
 - **Dark/Light Theme** — Switchable in settings
 
 ## Quick Start
@@ -238,10 +239,35 @@ available. Catalogue import is manual.
 Scheduled and manual recordings use the provider marked **Preferred for
 recording** when selecting among linked alternate sources. IPTV recordings use
 the existing e2proxy ffmpeg recorder and do not allocate a SAT tuner. Plex VOD
-library publication is not implemented: it requires a Plex-visible
-filesystem with correct file sizes and byte-range seeking, not an HTTP redirect
-or empty placeholder. That mount and its pi-ops deployment are a separate
-integration step and must be tested against a real Plex server and provider.
+is managed separately at **/iptv**. After importing a provider catalogue:
+
+1. Set the e2proxy base URL that Plex can reach, for example
+   `http://192.168.1.20:8888`. Do not use `localhost` when Plex runs in another
+   container.
+2. Select movies, whole series, individual seasons or episodes. Whole-series
+   selections include future episodes; selected seasons receive new episodes
+   automatically. Selected series are refreshed daily and can be refreshed
+   manually.
+3. Mount e2proxy's `/data/iptv_plex` export directory read-only into the Plex
+   container and create Movie and TV libraries for its `Movies` and `TV`
+   subdirectories. For the standard host deployment, the host-side path is
+   `/home/pi/e2proxy/data/iptv_plex`; add a corresponding Plex Compose volume,
+   for example
+   `/home/pi/e2proxy/data/iptv_plex:/media/iptv_plex:ro`.
+4. Optionally enter the Plex library section ID. If the existing Plex URL and
+   token are configured under **Settings → Recordings**, selection changes
+   and catalogue refreshes request a scan of that one library.
+
+The export contains `.strm` references, not downloaded media. e2proxy proxies
+the Xtream movie/episode stream and passes through provider byte-range
+responses. The Web UI/API has no built-in authentication: keep e2proxy and the
+Plex media path on a trusted network, and use a Plex-reachable URL protected by
+the surrounding network controls. A maximum of four VOD streams can be open
+at once. **Real Plex library scanning, media recognition, playback and seeking
+have not been tested**; `.strm` handling and provider Range support therefore
+remain deployment-time verification items. This feature does not download
+offline copies; whether a particular provider permits full downloads and
+whether offline playback is viable remain unverified.
 
 The passwords are stored **unencrypted** in `/data/iptv.json` with owner-only file
 permissions, separately from `/api/config`, and are not returned by the settings
@@ -257,6 +283,7 @@ Other configuration is stored in `/data/config.json`.
 | Page | URL | Description |
 |------|-----|-------------|
 | Main | `/` | Channel list, player, tuner status |
+| IPTV | `/iptv` | Select IPTV movies, series, seasons and episodes for Plex |
 | EPG Browser | `/epg-browser` | Interactive timeline with recording buttons |
 | Sender & Sources | `/settings/senders` | Hybrid SAT/IPTV favorite folders and source matching; `/favorites` remains compatible |
 | Settings | `/settings` | Configuration, maintenance, EPG, recordings, usage report |
@@ -368,6 +395,19 @@ Static analysis has limits — it finds missing functions and broken syntax, not
 | `/api/record/status` | GET | Active recordings |
 | `/api/recordings` | GET | Recorded files |
 | `/api/recordings/delete` | DELETE | Delete recording |
+
+### IPTV VOD for Plex
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/api/iptv/plex` | GET | Providers, selected media and export/refresh status |
+| `/api/iptv/plex/settings` | POST | Set the Plex-reachable e2proxy URL and optional target library ID |
+| `/api/iptv/plex/movie` | POST | Select or remove an imported movie |
+| `/api/iptv/plex/series?provider=…&id=…` | GET | Load bounded provider season/episode details |
+| `/api/iptv/plex/series` | POST | Select all series, seasons or individual episodes |
+| `/api/iptv/plex/refresh` | POST | Start a bounded refresh of selected series |
+| `/iptv/vod/<provider>/movie/<id>` | GET/HEAD | Stream an explicitly selected movie; forwards a single byte range |
+| `/iptv/vod/<provider>/episode/<series>/<id>` | GET/HEAD | Stream an explicitly selected episode |
 
 ### System
 
