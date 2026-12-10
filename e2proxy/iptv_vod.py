@@ -239,7 +239,12 @@ def get_series(req):
     provider = iptv.get_provider(provider_id)
     if not provider:
         return {"ok": False, "error": "Provider not found"}, 404
-    if not _series_catalog_name(provider_id, series_id):
+    with closing(_db()) as db:
+        selected = db.execute(
+            "SELECT 1 FROM series_rules WHERE provider=? AND series_id=?",
+            (provider_id, series_id),
+        ).fetchone()
+    if not selected and not _series_catalog_name(provider_id, series_id):
         return {"ok": False, "error": "Series not found in imported catalogue"}, 404
     try:
         return _series_response(provider_id, series_id, _load_series(provider, series_id))
@@ -255,7 +260,7 @@ def select_movie(req):
         req.data.get("provider_id"), req.data.get("id"), req.data.get("selected"))
     if not _id(provider_id) or not _id(item_id) or not isinstance(selected, bool):
         return {"ok": False, "error": "Invalid movie selection"}, 400
-    if not iptv.get_provider(provider_id):
+    if selected and not iptv.get_provider(provider_id):
         return {"ok": False, "error": "Provider not found"}, 404
     if selected and not _settings().get("base_url"):
         return {"ok": False, "error": "Save the e2proxy URL before selecting media"}, 409
@@ -293,10 +298,16 @@ def select_series(req):
             (selected and mode not in ("all", "custom"))):
         return {"ok": False, "error": "Invalid series selection"}, 400
     provider = iptv.get_provider(provider_id)
-    if not provider:
+    if selected and not provider:
         return {"ok": False, "error": "Provider not found"}, 404
-    if selected and not _series_catalog_name(provider_id, series_id):
-        return {"ok": False, "error": "Series not found in imported catalogue"}, 404
+    if selected:
+        with closing(_db()) as db:
+            existing = db.execute(
+                "SELECT 1 FROM series_rules WHERE provider=? AND series_id=?",
+                (provider_id, series_id),
+            ).fetchone()
+        if not existing and not _series_catalog_name(provider_id, series_id):
+            return {"ok": False, "error": "Series not found in imported catalogue"}, 404
     try:
         if not selected:
             with closing(_db()) as db, db:

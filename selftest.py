@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import urllib.parse
 import urllib.request
 from unittest.mock import patch
@@ -367,6 +368,11 @@ def check_iptv_vod():
         assert any("/movie/42" in value for value in contents)
         assert any("/episode/7/101" in value for value in contents)
         assert all("test-user" not in value and "test-pass" not in value for value in contents)
+        request = types.SimpleNamespace(data={
+            "provider_id": "test-provider", "id": "7", "selected": False})
+        assert iptv_vod.select_series(request)["ok"]
+        assert len(list((pathlib.Path(d) / "iptv_plex").rglob("*.strm"))) == 1
+        assert iptv_vod.get_state(None)["series"] == []
 
 
 def main():

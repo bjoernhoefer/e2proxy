@@ -44,6 +44,12 @@ def build_iptv_ui():
   <section class="card">
     <h2 data-i18n="vod.current">Currently selected</h2>
     <div id="vod-selected"></div>
+    <p class="hint" id="vod-selection-status" role="status"></p>
+    <section id="vod-editor" hidden>
+      <h3 id="vod-editor-title"></h3>
+      <button class="btn" id="vod-editor-close" data-i18n="common.close">Close</button>
+      <div id="vod-editor-details" class="episodes"></div>
+    </section>
     <button class="btn" id="vod-refresh" data-i18n="vod.refresh">Refresh selected series now</button>
     <p class="hint" id="vod-refresh-status" role="status"></p>
   </section>
@@ -52,6 +58,7 @@ def build_iptv_ui():
 const $ = id => document.getElementById(id);
 let state = null, kind = 'movies', offset = 0, query = '', more = false, timer = null;
 const details = new Map();
+let editing = null;
 async function request(url, options) {
   const response = await fetch(url, options);
   const data = await response.json();
@@ -69,6 +76,56 @@ function selectedMovie(id) {
 function selectedSeries(id) {
   return state.series.find(item => item.provider_id === $('vod-provider').value && item.id === id);
 }
+function closeEditor() {
+  editing = null;
+  $('vod-editor').hidden = true;
+  $('vod-editor-details').replaceChildren();
+}
+async function editSelected(item, button) {
+  button.disabled = true;
+  $('vod-selection-status').textContent = t('common.loading');
+  try {
+    const detail = await request('/api/iptv/plex/series?provider=' +
+      encodeURIComponent(item.provider_id) + '&id=' + encodeURIComponent(item.id));
+    editing = item;
+    $('vod-editor-title').textContent = item.name + ' · ' + item.provider_name;
+    $('vod-editor').hidden = false;
+    renderDetails($('vod-editor-details'), item, detail);
+    $('vod-selection-status').textContent = '';
+  } catch (error) { $('vod-selection-status').textContent = error.message; }
+  finally { button.disabled = false; }
+}
+async function removeSelected(item, mediaKind, button) {
+  if (!confirm(t('vod.remove_confirm') + ' ' + item.name)) return;
+  button.disabled = true;
+  try {
+    await post('/api/iptv/plex/' + mediaKind, {
+      provider_id:item.provider_id, id:item.id, selected:false});
+    details.delete(item.provider_id + ':' + item.id);
+    if (mediaKind === 'series' && editing?.provider_id === item.provider_id &&
+        editing.id === item.id) closeEditor();
+    await loadState();
+    $('vod-selection-status').textContent = t('vod.removed');
+  } catch (error) { $('vod-selection-status').textContent = error.message; }
+  finally { button.disabled = false; }
+}
+function selectionActions(row, item, mediaKind) {
+  const actions = document.createElement('div');
+  actions.className = 'selection-actions';
+  if (mediaKind === 'series') {
+    const edit = document.createElement('button');
+    edit.className = 'btn';
+    edit.textContent = t('vod.edit');
+    edit.addEventListener('click', () => editSelected(item, edit));
+    actions.append(edit);
+  }
+  const remove = document.createElement('button');
+  remove.className = 'btn';
+  remove.textContent = t('vod.remove');
+  remove.addEventListener('click', () => removeSelected(item, mediaKind, remove));
+  actions.append(remove);
+  row.append(actions);
+}
 function refreshSelected() {
   const root = $('vod-selected');
   root.replaceChildren();
@@ -76,18 +133,27 @@ function refreshSelected() {
     const row = document.createElement('div');
     row.className = 'selected-row';
     row.textContent = '🎬 ' + item.name + ' · ' + item.provider_name;
+    selectionActions(row, item, 'movie');
     root.append(row);
   }
   for (const item of state.series) {
     const row = document.createElement('div');
     row.className = 'selected-row';
-    const rule = item.mode === 'all' ? 'all seasons' :
-      item.seasons.length + ' seasons · ' + item.episodes.length + ' episodes';
+    const rule = item.mode === 'all' ? t('vod.all_series') :
+      item.seasons.length + ' ' + t('vod.seasons') + ' · ' +
+      item.episodes.length + ' ' + t('vod.episodes');
     row.textContent = '📺 ' + item.name + ' · ' + item.provider_name + ' · ' + rule;
+    selectionActions(row, item, 'series');
     root.append(row);
   }
   if (!root.childElementCount) {
     root.textContent = t('vod.none');
+  }
+  for (const check of document.querySelectorAll('#vod-items > .media-row > label input')) {
+    const selected = check.dataset.kind === 'movies' ? selectedMovie(check.dataset.id) :
+      selectedSeries(check.dataset.id);
+    check.checked = check.dataset.kind === 'movies' ? selected : selected?.mode === 'all';
+    check.indeterminate = check.dataset.kind === 'series' && selected?.mode === 'custom';
   }
   $('vod-output').textContent = state.output_path;
   $('vod-refresh-status').textContent = state.refresh.running ?
@@ -99,19 +165,23 @@ function refreshSelected() {
   if (document.activeElement !== $('vod-section')) $('vod-section').value = state.section_id;
 }
 function makeCard(item) {
+  item = {...item, provider_id:$('vod-provider').value};
   const row = document.createElement('div');
   row.className = 'media-row';
   const label = document.createElement('label');
   const check = document.createElement('input');
   check.type = 'checkbox';
+  check.dataset.id = item.id;
+  check.dataset.kind = kind;
   check.checked = kind === 'movies' ? selectedMovie(item.id) :
     selectedSeries(item.id)?.mode === 'all';
+  check.indeterminate = kind === 'series' && selectedSeries(item.id)?.mode === 'custom';
   label.append(check, text(' ' + item.name));
   row.append(label);
   if (kind === 'movies') {
     check.addEventListener('change', async () => {
       try {
-        await post('/api/iptv/plex/movie', {provider_id:$('vod-provider').value,
+        await post('/api/iptv/plex/movie', {provider_id:item.provider_id,
           id:item.id, selected:check.checked});
         await loadState();
       } catch (error) { check.checked = !check.checked; $('vod-status').textContent = error.message; }
@@ -129,9 +199,9 @@ function makeCard(item) {
       }
       button.disabled = true;
       try {
-        const key = $('vod-provider').value + ':' + item.id;
+        const key = item.provider_id + ':' + item.id;
         const detail = details.get(key) || await request('/api/iptv/plex/series?provider=' +
-          encodeURIComponent($('vod-provider').value) + '&id=' + encodeURIComponent(item.id));
+          encodeURIComponent(item.provider_id) + '&id=' + encodeURIComponent(item.id));
         details.set(key, detail);
         renderDetails(content, item, detail);
       } catch (error) { $('vod-status').textContent = error.message; }
@@ -139,12 +209,12 @@ function makeCard(item) {
     });
     check.addEventListener('change', async () => {
       try {
-        const result = await post('/api/iptv/plex/series', {provider_id:$('vod-provider').value,
+        const result = await post('/api/iptv/plex/series', {provider_id:item.provider_id,
           id:item.id, selected:check.checked, mode:'all'});
         if (result.selected_episodes === 0)
           $('vod-status').textContent = t('vod.no_streamable');
         await loadState();
-        const key = $('vod-provider').value + ':' + item.id;
+        const key = item.provider_id + ':' + item.id;
         if (check.checked && content.childElementCount) {
           details.set(key, result.series);
           renderDetails(content, item, result.series);
@@ -167,13 +237,14 @@ function renderDetails(root, item, detail) {
   show.append(all, text(' ' + t('vod.all_series')));
   root.append(show);
   all.addEventListener('change', async () => {
+    root.querySelectorAll('input').forEach(input => { input.disabled = true; });
     try {
-      const result = await post('/api/iptv/plex/series', {provider_id:$('vod-provider').value,
+      const result = await post('/api/iptv/plex/series', {provider_id:item.provider_id,
         id:item.id, selected:all.checked, mode:'all'});
       if (result.selected_episodes === 0 && all.checked)
         $('vod-status').textContent = t('vod.no_streamable');
       await loadState();
-      const key = $('vod-provider').value + ':' + item.id;
+      const key = item.provider_id + ':' + item.id;
       const cardCheck = root.parentElement.querySelector(':scope > label input');
       if (cardCheck) cardCheck.checked = all.checked;
       if (all.checked) {
@@ -182,8 +253,12 @@ function renderDetails(root, item, detail) {
       } else {
         details.delete(key);
         root.replaceChildren();
+        if (root.id === 'vod-editor-details') closeEditor();
       }
-    } catch (error) { $('vod-status').textContent = error.message; }
+    } catch (error) {
+      renderDetails(root, item, detail);
+      $('vod-status').textContent = error.message;
+    }
   });
   for (const season of detail.seasons) {
     const section = document.createElement('section');
@@ -191,7 +266,7 @@ function renderDetails(root, item, detail) {
     const title = document.createElement('label');
     const seasonCheck = document.createElement('input');
     seasonCheck.type = 'checkbox';
-    seasonCheck.checked = detail.mode === 'custom' &&
+    seasonCheck.checked = detail.mode === 'all' ||
       detail.selected_seasons.includes(season.number);
     seasonCheck.dataset.season = season.number;
     title.append(seasonCheck, text(' ' + t('vod.season') + ' ' + season.number));
@@ -225,9 +300,8 @@ function renderDetails(root, item, detail) {
     seasonCheck.addEventListener('change', async () => {
       if (detail.mode === 'all') {
         for (const box of root.querySelectorAll('.season input[type=checkbox][data-season]'))
-          if (box !== seasonCheck) box.checked = false;
-        for (const box of root.querySelectorAll('.episode input[type=checkbox]'))
-          box.checked = box.dataset.id ? false : box.checked;
+          if (box !== seasonCheck) box.checked = true;
+        for (const box of episodeBoxes) box.checked = seasonCheck.checked;
       } else if (!seasonCheck.checked) {
         for (const box of episodeBoxes) box.checked = box.dataset.explicit === '1';
       } else {
@@ -248,18 +322,19 @@ async function saveCustom(item, detail, root) {
       return !selectedSeasons.has(season);
     }).map(box => box.dataset.id);
   try {
+    root.querySelectorAll('input').forEach(input => { input.disabled = true; });
     let result = null;
     if (!seasons.length && !episodes.length) {
-      await post('/api/iptv/plex/series', {provider_id:$('vod-provider').value,
+      await post('/api/iptv/plex/series', {provider_id:item.provider_id,
         id:item.id, selected:false});
     } else {
-      result = await post('/api/iptv/plex/series', {provider_id:$('vod-provider').value,
+      result = await post('/api/iptv/plex/series', {provider_id:item.provider_id,
         id:item.id, selected:true, mode:'custom', seasons, episodes});
       if (result.selected_episodes === 0)
         $('vod-status').textContent = t('vod.no_streamable');
     }
     await loadState();
-    const key = $('vod-provider').value + ':' + item.id;
+    const key = item.provider_id + ':' + item.id;
     const cardCheck = root.parentElement.querySelector(':scope > label input');
     if (cardCheck) cardCheck.checked = false;
     if (result && result.series) {
@@ -268,8 +343,12 @@ async function saveCustom(item, detail, root) {
     } else {
       details.delete(key);
       root.replaceChildren();
+      if (root.id === 'vod-editor-details') closeEditor();
     }
-  } catch (error) { $('vod-status').textContent = error.message; }
+  } catch (error) {
+    renderDetails(root, item, detail);
+    $('vod-status').textContent = error.message;
+  }
 }
 async function loadItems(reset) {
   const provider = $('vod-provider').value;
@@ -308,6 +387,7 @@ $('vod-save').addEventListener('click', async () => {
   } catch (error) { $('vod-status').textContent = error.message; }
 });
 $('vod-provider').addEventListener('change', search);
+$('vod-editor-close').addEventListener('click', closeEditor);
 $('vod-search').addEventListener('input', () => {
   clearTimeout(timer); timer = setTimeout(search, 250);
 });
@@ -346,6 +426,8 @@ input,select{background:var(--surface2);border:1px solid var(--border);color:var
 .tab{border:1px solid var(--border);background:var(--surface2);color:var(--text);border-radius:6px;padding:8px 12px;cursor:pointer;}
 .tab.active{background:var(--accent);border-color:var(--accent);color:white;}
 .media-row,.selected-row{border-top:1px solid var(--border);padding:10px 0;font-size:13px;}
+.selected-row{overflow-wrap:anywhere;}
+.selection-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;}
 .media-row>label{display:inline-flex;align-items:center;gap:7px;max-width:calc(100% - 115px);overflow-wrap:anywhere;}
 .details{float:right;padding:4px 8px;}
 .episodes{clear:both;padding:8px 8px 0 20px;}

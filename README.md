@@ -248,6 +248,13 @@ is managed separately at **/iptv**. After importing a provider catalogue:
    selections include future episodes; selected seasons receive new episodes
    automatically. Selected series are refreshed daily and can be refreshed
    manually.
+   Under **Currently selected**, use **Edit** to change an existing series'
+   whole-series, season or episode selection without searching the catalogue
+   again. The editor stays open during automatic status updates and always
+   uses that series' provider, independently of the catalogue provider filter.
+   **Remove** (with confirmation) removes a movie or series from the selection
+   and deletes its exported references, not provider media. Removal also works
+   when its provider has already been deleted.
 3. Mount e2proxy's `/data/iptv_plex` export directory read-only into the Plex
    container and create Movie and TV libraries for its `Movies` and `TV`
    subdirectories. For the standard host deployment, the host-side path is

@@ -162,6 +162,24 @@ def test_movie_and_selected_series_episodes_export_and_stream(
             "provider_id": provider_id, "id": "7", "mode": "custom",
             "seasons": [], "episodes": ["999"],
         })[0] == 400
+        # A refreshed catalogue may no longer list an already selected series.
+        with iptv_catalog._db() as db, db:
+            db.execute("DELETE FROM items WHERE kind='series'")
+        assert http_request(
+            server + f"/api/iptv/plex/series?provider={provider_id}&id=7")[0] == 200
+        status, response = http_request(server + "/api/iptv/plex/series", "POST", {
+            "provider_id": provider_id, "id": "7", "mode": "custom",
+            "seasons": [], "episodes": ["101"],
+        })
+        assert status == 200 and json.loads(response)["selected_episodes"] == 1
+        assert len(list((output / "TV").rglob("*.strm"))) == 1
+        assert http_request(server + f"/iptv/vod/{provider_id}/episode/7/102")[0] == 404
+        assert http_request(server + "/api/iptv/plex/series", "POST", {
+            "provider_id": provider_id, "id": "7", "selected": False,
+        })[0] == 200
+        assert not list((output / "TV").rglob("*.strm"))
+        assert http_request(server + f"/iptv/vod/{provider_id}/episode/7/101")[0] == 404
+        assert len(list((output / "Movies").glob("*.strm"))) == 1
     finally:
         provider_server.shutdown()
         provider_server.server_close()
@@ -172,3 +190,22 @@ def test_iptv_plex_settings_reject_credentials_and_unknown_stream(server, iptv_s
         "base_url": "http://user:password@example.test", "section_id": "",
     })[0] == 400
     assert http_request(server + "/iptv/vod/provider/movie/1")[0] == 404
+
+
+def test_remove_selected_media_after_provider_deleted(server, iptv_store):
+    from e2proxy import iptv_vod
+
+    with iptv_vod._db() as db, db:
+        db.execute("INSERT INTO settings VALUES ('base_url',?)", (server,))
+        db.execute("INSERT INTO movies VALUES ('deleted','42','Movie','mp4')")
+        db.execute("INSERT INTO series_rules VALUES ('deleted','7','Show','all','[]','[]')")
+        db.execute("INSERT INTO episodes VALUES ('deleted','7','101','Pilot',1,1,'mp4')")
+    for kind, ident in (("series", "7"), ("movie", "42")):
+        assert http_request(server + f"/api/iptv/plex/{kind}", "POST", {
+            "provider_id": "deleted", "id": ident, "selected": False,
+        })[0] == 200
+    _, body = http_request(server + "/api/iptv/plex")
+    state = json.loads(body)
+    assert state["series"] == [] and state["movies"] == []
+    with iptv_vod._db() as db:
+        assert db.execute("SELECT COUNT(*) FROM episodes").fetchone()[0] == 0
