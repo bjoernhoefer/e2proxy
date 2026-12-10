@@ -44,6 +44,8 @@ const I18N = {
     "vod.details": "Seasons and episodes", "vod.all_series": "Make all seasons available",
     "vod.season": "Season", "vod.no_extension": "no stream format", "vod.no_results": "No catalogue results.",
     "vod.saved": "Settings saved.", "vod.no_streamable": "No playable episodes have a supported stream format.",
+    "vod.edit": "Edit", "vod.remove": "Remove", "vod.remove_confirm": "Remove from selection?",
+    "vod.removed": "Removed from selection.", "vod.seasons": "seasons", "vod.episodes": "episodes",
     // Stream-Info
     "sm.receiver": "Receiver", "sm.channel": "Channel", "sm.device": "Device",
     "sm.software": "Software", "sm.profile": "Profile", "sm.data": "Data streamed",
@@ -359,6 +361,8 @@ const I18N = {
     "vod.details": "Staffeln und Folgen", "vod.all_series": "Alle Staffeln freigeben",
     "vod.season": "Staffel", "vod.no_extension": "kein Streamformat", "vod.no_results": "Keine Katalogtreffer.",
     "vod.saved": "Einstellungen gespeichert.",
+    "vod.edit": "Bearbeiten", "vod.remove": "Entfernen", "vod.remove_confirm": "Aus der Auswahl entfernen?",
+    "vod.removed": "Aus der Auswahl entfernt.", "vod.seasons": "Staffeln", "vod.episodes": "Folgen",
     "vod.no_streamable": "Keine abspielbare Folge hat ein unterstütztes Streamformat.",
     // Stream-Info
     "sm.receiver": "Receiver", "sm.channel": "Sender", "sm.device": "Gerät",

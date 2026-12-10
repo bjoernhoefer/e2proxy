@@ -94,6 +94,11 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v6.11</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-10</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)">IPTV-Auswahl direkt verwalten: Serien bearbeiten und Filme oder Serien nach Bestätigung entfernen. Der Editor bleibt bei Statusaktualisierungen geöffnet und verwendet den Anbieter der Serie unabhängig vom Katalogfilter. Beim Abwählen einer Staffel bleiben andere Staffeln ausgewählt. Entfernen funktioniert auch nach dem Löschen des Anbieters; exportierte Verweise werden bereinigt.</div>
+        </div>
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v6.10</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-10</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)">Neue IPTV-Seite: Filme sowie ganze Serien, Staffeln oder einzelne Folgen für Plex auswählen. Plex erhält `.strm`-Dateien im gemeinsam einzubindenden Exportordner; e2proxy leitet Stream- und Byte-Range-Anfragen an den Anbieter weiter. Serienauswahl wird täglich und manuell aktualisiert. Plex-Erkennung, Wiedergabe und Seeking wurden ausdrücklich nicht getestet; Offline-Downloads sind nicht implementiert.</div>
