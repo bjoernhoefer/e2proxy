@@ -103,9 +103,11 @@ def check_iptv_settings():
 
 
 def check_iptv_favorite():
-    from e2proxy import favorites
+    from e2proxy import config, favorites
 
     with tempfile.TemporaryDirectory() as d, \
+         patch.object(config, "CONFIG_FILE", os.path.join(d, "config.json")), \
+         patch.object(config, "_config", {}), \
          patch.object(favorites, "FAVORITES_FILE", os.path.join(d, "favorites.json")):
         favorite = {"ref": "iptv:demo:42", "name": "Demo"}
         result, status = favorites.add_iptv_favorite(favorite)
@@ -523,6 +525,12 @@ def check_iptv_vod():
 
 
 def main():
+    with tempfile.TemporaryDirectory(prefix="e2proxy-selftest-") as data_dir, \
+         patch.dict(os.environ, {"E2PROXY_DATA_DIR": data_dir}):
+        return run_checks()
+
+
+def run_checks():
     checks = [("health", check_health), ("ui", check_ui), ("iptv-settings", check_iptv_settings),
               ("iptv-favorite", check_iptv_favorite), ("jellyfin", check_jellyfin_contract),
               ("xtream", check_xtream_gateway),

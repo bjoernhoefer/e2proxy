@@ -135,6 +135,39 @@ def test_log_selftest_reports_which_endpoint_timed_out(monkeypatch):
         selftest.check_log_filter()
 
 
+def test_iptv_favorite_selftest_does_not_overwrite_configuration(monkeypatch, tmp_path):
+    import selftest
+    from e2proxy import config
+
+    path = tmp_path / "config.json"
+    original = b'{"receivers":[{"id":"sat"}],"device_profiles":{"web":{}}}'
+    path.write_bytes(original)
+    monkeypatch.setattr(config, "CONFIG_FILE", str(path))
+    monkeypatch.setattr(config, "_config", {})
+    selftest.check_iptv_favorite()
+    assert path.read_bytes() == original
+    assert config._config == {}
+
+
+def test_container_selftest_does_not_modify_persistent_data(server, tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    original = {
+        "config.json": b'{"receivers":[{"id":"sat"}],"device_profiles":{"web":{}}}',
+        "favorites.json": b'[{"ref":"1:0:1:A:"}]',
+        "iptv.json": b'{"providers":[]}',
+    }
+    for name, contents in original.items():
+        (tmp_path / name).write_bytes(contents)
+    env = {**os.environ, "E2PROXY_DATA_DIR": str(tmp_path), "E2PROXY_SELFTEST_URL": server}
+    result = subprocess.run([sys.executable, "selftest.py"], env=env, capture_output=True,
+                            text=True, timeout=180)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == original
+
+
 def test_unknown_routes_404(server):
     assert http(server + "/api/does-not-exist", "POST", {})[0] == 404
     assert http(server + "/api/does-not-exist", "PUT", {})[0] == 404

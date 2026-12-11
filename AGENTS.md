@@ -76,6 +76,7 @@ Read it via `gh api repos/bjoernhoefer/raspberrypi_management/contents/docs/stan
 | Area | Must hold | Tested by |
 |------|-----------|-----------|
 | Health | `/api/health` answers < 1.5 s without touching receivers | `tests/test_http.py`, selftest `health`, image HEALTHCHECK |
+| Selftest isolation | synthetic selftest checks never alter the installation's persistent data | `tests/test_http.py`, container selftest |
 | WebUI | every page renders; all inline JS parses; no undefined handlers | `tests/test_webui.py` (node), `--selfcheck`, selftest `ui`/`webui-selfcheck` |
 | Transcoding | ffmpeg with libx264 + aac works in the image | selftest `transcode` |
 | Tuner sharing | a tuner is freed only by its last user; stale epochs ignored | `tests/test_core.py` |
