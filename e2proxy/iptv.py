@@ -44,7 +44,9 @@ def _public(data):
     if expiry:
         days = (datetime.date.fromisoformat(expiry) - datetime.date.today()).days
         warning = "expired" if days < 0 else "soon" if days <= 7 else ""
-    return {"url": data.get("url", ""), "jellyfin_url": data.get("jellyfin_url", ""),
+    return {"url": data.get("url", ""),
+            "urls": data.get("urls", [data["url"]] if data.get("url") else []),
+            "jellyfin_url": data.get("jellyfin_url", ""),
             "jellyfin_mode": data.get("jellyfin_mode", "proxy"),
             "username": data.get("username", ""),
             "expires": expiry, "has_password": bool(data.get("password")), "warning": warning}
@@ -86,15 +88,10 @@ def get_providers():
         return [dict(p) for p in _read()]
 
 
-def _validate(data, old):
-    for key in ("url", "jellyfin_url", "username", "password", "expires"):
-        if key in data and not isinstance(data[key], str):
-            raise ValueError("Invalid field: " + key)
-    url = data.get("url", "").strip().rstrip("/")
-    jellyfin_url = data.get("jellyfin_url", old.get("jellyfin_url", "")).strip().rstrip("/")
-    username = data.get("username", "").strip()
-    password = data.get("password", "") or old.get("password", "")
-    expires = data.get("expires", "").strip()
+def _validate_url(url):
+    if not isinstance(url, str):
+        raise ValueError("Invalid URL")
+    url = url.strip().rstrip("/")
     parsed = urllib.parse.urlsplit(url)
     try:
         port = parsed.port
@@ -105,6 +102,25 @@ def _validate(data, old):
             parsed.username is not None or parsed.password is not None or
             parsed.query or parsed.fragment or port == 0):
         raise ValueError("Enter an HTTP(S) server URL without credentials or query parameters")
+    return url
+
+
+def _validate(data, old):
+    for key in ("url", "jellyfin_url", "username", "password", "expires"):
+        if key in data and not isinstance(data[key], str):
+            raise ValueError("Invalid field: " + key)
+    url = _validate_url(data.get("url", ""))
+    old_urls = old.get("urls", [old["url"]] if old.get("url") else [])
+    raw_urls = data.get("urls", list(dict.fromkeys([*old_urls, url])))
+    if not isinstance(raw_urls, list) or not 1 <= len(raw_urls) <= 16:
+        raise ValueError("Provide between 1 and 16 server URLs")
+    urls = [_validate_url(item) for item in raw_urls]
+    if len(set(urls)) != len(urls) or url not in urls:
+        raise ValueError("Server URLs must be unique and include the active URL")
+    jellyfin_url = data.get("jellyfin_url", old.get("jellyfin_url", "")).strip().rstrip("/")
+    username = data.get("username", "").strip()
+    password = data.get("password", "") or old.get("password", "")
+    expires = data.get("expires", "").strip()
     if jellyfin_url:
         parsed_jellyfin = urllib.parse.urlsplit(jellyfin_url)
         try:
@@ -120,8 +136,8 @@ def _validate(data, old):
     if not username or not password:
         raise ValueError("Username and password are required")
     if old.get("password") and not data.get("password") and (
-            url != old.get("url") or username != old.get("username")):
-        raise ValueError("Enter the password again when changing the server or username")
+            any(item not in old_urls for item in urls) or username != old.get("username")):
+        raise ValueError("Enter the password again when adding a server or changing the username")
     if expires:
         try:
             if datetime.date.fromisoformat(expires).isoformat() != expires:
@@ -133,7 +149,7 @@ def _validate(data, old):
         raise ValueError("Jellyfin mode must be proxy or direct")
     if jellyfin_mode == "direct" and not jellyfin_url:
         raise ValueError("A Jellyfin server URL is required in direct mode")
-    return {"url": url, "jellyfin_url": jellyfin_url, "jellyfin_mode": jellyfin_mode,
+    return {"url": url, "urls": urls, "jellyfin_url": jellyfin_url, "jellyfin_mode": jellyfin_mode,
             "username": username, "password": password, "expires": expires}
 
 

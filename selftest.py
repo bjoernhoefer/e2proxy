@@ -92,6 +92,11 @@ def check_iptv_settings():
         providers = iptv.list_providers(req)["providers"]
         assert len(providers) == 2 and providers[1]["stream"] and "password" not in providers[1]
         assert providers[1]["catalog_limits_mb"] == {"live": 48, "movies": 48, "series": 48}
+        req.data = {**providers[1], "password": "test2",
+                    "urls": ["https://example.invalid", "https://second.invalid"]}
+        assert iptv.save_provider(req)["ok"]
+        req.data.update(password="", url="https://second.invalid")
+        assert iptv.save_provider(req)["provider"]["url"] == "https://second.invalid"
         assert iptv.delete_settings(req)["ok"] and iptv.get_settings(req)["has_password"]
         req.data = {"id": providers[1]["id"]}
         assert iptv.delete_provider(req)["ok"] and not iptv.get_settings(req)["has_password"]
@@ -201,7 +206,6 @@ def check_xtream_gateway():
 
     with tempfile.TemporaryDirectory() as directory, \
          patch.object(iptv, "DATA_DIR", directory), \
-         patch.dict(os.environ, {"E2PROXY_XTREAM_ADMIN_TOKEN": "selftest-admin"}), \
          patch.object(iptv, "get_providers", return_value=[provider]), \
          patch.object(iptv, "get_provider", return_value=provider), \
          patch.object(iptv_vod, "get_vod_snapshot", return_value=snapshot), \
@@ -212,8 +216,7 @@ def check_xtream_gateway():
              {"ref": "iptv:test-provider:42", "name": "News", "folders": ["tv"]}]), \
          patch.object(epg, "get_epg_xml", return_value='<tv><channel id="iptv_test-provider_42"/></tv>'):
         request = Request("POST", "", {}, {"enabled": True, "username": "gateway",
-                          "password": "gateway-test", "provider_id": "test-provider",
-                          "admin_token": "selftest-admin"}, "127.0.0.1")
+                          "password": "gateway-test", "provider_id": "test-provider"}, "127.0.0.1")
         assert xtream_config.save_settings_api(request)["ok"]
         query = "?username=gateway&password=gateway-test&action="
         live = call("/player_api.php" + query + "get_live_streams").data[0]

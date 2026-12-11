@@ -240,6 +240,12 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
 
 /* ── Maintenance actions ──────────────────────────────── */
 .action-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;}
+.provider-list{display:flex;flex-direction:column;}
+.provider-row{border-bottom:1px solid var(--border);padding:12px 0;}
+.provider-row>summary{cursor:pointer;font-weight:600;list-style-position:inside;}
+.provider-row[open]>summary{margin-bottom:12px;}
+.provider-url-row{display:flex;align-items:center;gap:8px;margin-bottom:8px;}
+.provider-url-row .input{flex:1;min-width:0;}
 .action-card{background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:16px;display:flex;flex-direction:column;gap:8px;}
 .action-card-title{font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:600;color:var(--text);}
 .action-card-desc{font-size:11px;color:var(--muted);line-height:1.5;flex:1;}
@@ -280,16 +286,15 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
         <select class="input" id="xtream-provider"></select></div>
       <div class="field"><label class="label" for="xtream-limit" data-i18n="xtream.limit">Advertised tuner limit (not enforced)</label>
         <input class="input" id="xtream-limit" type="number" min="1" max="1000" step="1" value="1"></div>
-      <div class="field"><label class="label" for="xtream-admin-token" data-i18n="xtream.admin_token">Gateway admin token</label>
-        <input class="input" id="xtream-admin-token" type="password" autocomplete="off"></div>
       <button class="btn btn-primary" onclick="saveXtream()" data-i18n="common.save">Save</button>
       <div id="xtream-status" class="card-desc" role="status"></div>
     </div>
     <div class="card">
       <div class="card-title">IPTV / VOD · <span data-i18n="iptv.providers">Providers</span></div>
       <p class="card-desc" data-i18n="iptv.description">Manage IPTV providers and browse their imported catalogues.</p>
-      <div id="iptv-providers" class="action-grid"></div>
+      <div id="iptv-providers" class="provider-list"></div>
       <div class="flex"><button class="btn" onclick="newIptv()" data-i18n="iptv.add">Add provider</button></div>
+      <div id="iptv-editor-home"></div>
     </div>
     <div class="card">
       <div class="card-title" data-i18n="iptv.catalog">Provider catalogue</div>
@@ -308,12 +313,14 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
       <div id="iptv-results"></div>
       <button id="iptv-more" class="btn" style="display:none" onclick="searchIptvCatalog(false)" data-i18n="iptv.more">Load more</button>
     </div>
-    <div class="card">
+    <div id="iptv-editor" hidden>
       <div class="card-title">IPTV / VOD · Xtream Codes</div>
       <div class="field"><label class="label" for="iptv-name" data-i18n="iptv.name">Provider name</label>
         <input class="input" id="iptv-name" type="text" maxlength="100" autocomplete="off"></div>
-      <div class="field"><label class="label" for="iptv-url" data-i18n="iptv.url">Server URL</label>
-        <input class="input" id="iptv-url" type="url" placeholder="https://provider.example" autocomplete="off"></div>
+      <div class="field"><label class="label" data-i18n="iptv.urls">Server URLs</label>
+        <div id="iptv-urls"></div>
+        <button class="btn" type="button" onclick="addIptvUrl()" data-i18n="iptv.add_url">Add URL</button>
+        <p class="card-desc" data-i18n="iptv.urls_hint">Choose one active server. Enter the password again when adding a new URL. Switching to a saved URL is manual and does not change the Jellyfin URL.</p></div>
       <div class="field"><label class="label" for="iptv-user" data-i18n="iptv.user">Username</label>
         <input class="input" id="iptv-user" type="text" autocomplete="off"></div>
       <div class="field"><label class="label" for="iptv-password" data-i18n="iptv.password">Password</label>
@@ -1430,11 +1437,14 @@ async function loadIptv() {{
     const d = await r.json();
     iptvProviders = d.providers;
     const container = document.getElementById('iptv-providers');
+    const editor = document.getElementById('iptv-editor');
+    document.getElementById('iptv-editor-home').appendChild(editor);
+    editor.hidden = true;
     container.replaceChildren();
     iptvProviders.forEach(p => {{
-      const card = document.createElement('div');
-      card.className = 'action-card';
-      const title = document.createElement('strong');
+      const card = document.createElement('details');
+      card.className = 'provider-row';
+      const title = document.createElement('summary');
       title.textContent = p.name;
       const details = document.createElement('div');
       details.className = 'card-desc';
@@ -1443,10 +1453,6 @@ async function loadIptv() {{
       roles.className = 'card-desc';
       roles.textContent = [p.stream ? t('iptv.stream') : '', p.record ? t('iptv.record') : '',
         'Jellyfin: ' + t('iptv.jellyfin_' + p.jellyfin_mode)].filter(Boolean).join(' · ');
-      const edit = document.createElement('button');
-      edit.className = 'btn';
-      edit.textContent = t('iptv.edit');
-      edit.onclick = () => selectIptv(p);
       const panel = document.createElement('details');
       const summary = document.createElement('summary');
       summary.textContent = t('iptv.details');
@@ -1552,13 +1558,20 @@ async function loadIptv() {{
       panel.addEventListener('toggle', () => {{ if (panel.open && !loaded) queryDetails(); }});
       refresh.addEventListener('click', queryDetails);
       panel.append(summary, hint, info, refresh, accessHint, access, schemaLabel, schemaHint, saveSchema);
-      card.append(title, details, roles, edit, panel);
+      card.addEventListener('toggle', () => {{
+        if (card.open) {{
+          container.querySelectorAll('.provider-row').forEach(row => {{ if (row !== card) row.open = false; }});
+          selectIptv(p);
+          card.appendChild(editor);
+          editor.hidden = false;
+        }}
+      }});
+      card.append(title, details, roles, panel);
       container.append(card);
     }});
     const selected = iptvProviders.find(p => p.id === iptvSelected);
-    if (selected) selectIptv(selected);
+    if (selected) container.children[iptvProviders.indexOf(selected)].open = true;
     else if (iptvProviders.length) selectIptv(iptvProviders[0]);
-    else newIptv();
     await loadXtream();
   }} catch (e) {{ showToast(t('iptv.load_error'), 'error'); }}
 }}
@@ -1582,7 +1595,7 @@ async function loadXtream() {{
     }};
     select.replaceChildren();
     addOption(t('xtream.select'), '');
-    iptvProviders.forEach(p => addOption(p.name + ' (' + p.id + ')', p.id));
+    iptvProviders.forEach(p => addOption(p.name, p.id));
     if (data.provider_id && !iptvProviders.some(p => p.id === data.provider_id))
       addOption(t('xtream.missing') + ' (' + data.provider_id + ')', data.provider_id);
     select.value = data.provider_id;
@@ -1601,7 +1614,6 @@ async function saveXtream() {{
         enabled:document.getElementById('xtream-enabled').checked,
         username:document.getElementById('xtream-username').value,
         password:document.getElementById('xtream-password').value,
-        admin_token:document.getElementById('xtream-admin-token').value,
         provider_id:document.getElementById('xtream-provider').value,
         max_connections:Number(limit.value)
       }})
@@ -1609,7 +1621,6 @@ async function saveXtream() {{
     const data = await response.json();
     if (!response.ok || !data.ok) {{ status.textContent = data.error || t('xtream.save_error'); return; }}
     document.getElementById('xtream-password').value = '';
-    document.getElementById('xtream-admin-token').value = '';
     status.textContent = t('xtream.saved');
   }} catch (e) {{ status.textContent = t('xtream.save_error'); }}
 }}
@@ -1639,6 +1650,34 @@ let iptvSearchTimer = null;
 let iptvSearchSerial = 0;
 let iptvOffset = 0;
 let iptvLastCatalogStatus = null;
+function addIptvUrl(value = '', active = false) {{
+  const row = document.createElement('div');
+  row.className = 'provider-url-row';
+  const radio = document.createElement('input');
+  radio.type = 'radio';
+  radio.name = 'iptv-active-url';
+  radio.checked = active;
+  radio.setAttribute('aria-label', t('iptv.active_url'));
+  const input = document.createElement('input');
+  input.className = 'input';
+  input.type = 'url';
+  input.placeholder = 'https://provider.example';
+  input.value = value;
+  input.setAttribute('aria-label', t('iptv.url'));
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'btn';
+  remove.textContent = t('iptv.remove_url');
+  remove.onclick = () => {{
+    const parent = row.parentNode;
+    if (parent.children.length === 1) return;
+    const wasActive = radio.checked;
+    row.remove();
+    if (wasActive) parent.querySelector('input[type=radio]').checked = true;
+  }};
+  row.append(radio, input, remove);
+  document.getElementById('iptv-urls').appendChild(row);
+}}
 function selectIptv(p) {{
   if (iptvSelected !== p.id) {{
     document.getElementById('iptv-catalog-status').textContent = '';
@@ -1646,7 +1685,8 @@ function selectIptv(p) {{
   }}
   iptvSelected = p.id;
   document.getElementById('iptv-name').value = p.name;
-  document.getElementById('iptv-url').value = p.url;
+  document.getElementById('iptv-urls').replaceChildren();
+  (p.urls && p.urls.length ? p.urls : [p.url]).forEach(url => addIptvUrl(url, url === p.url));
   document.getElementById('iptv-user').value = p.username;
   document.getElementById('iptv-expires').value = p.expires;
   document.getElementById('iptv-jellyfin-mode').value = p.jellyfin_mode || 'proxy';
@@ -1661,13 +1701,20 @@ function selectIptv(p) {{
   searchIptvCatalog(true);
 }}
 function newIptv() {{
+  document.querySelectorAll('#iptv-providers .provider-row').forEach(row => row.open = false);
+  const editor = document.getElementById('iptv-editor');
+  document.getElementById('iptv-editor-home').appendChild(editor);
+  editor.hidden = false;
   selectIptv({{id:null, name:'', url:'', username:'', expires:'', catalog_limits_mb:{{live:48, movies:48, series:48}},
     jellyfin_mode:'proxy', jellyfin_url:'', stream:false, record:false}});
 }}
 
 async function saveIptv() {{
+  const rows = Array.from(document.querySelectorAll('#iptv-urls .provider-url-row'));
+  const selected = rows.find(row => row.querySelector('input[type=radio]').checked);
   const data = {{id: iptvSelected, name: document.getElementById('iptv-name').value,
-    url: document.getElementById('iptv-url').value,
+    url: selected ? selected.querySelector('input[type=url]').value : '',
+    urls: rows.map(row => row.querySelector('input[type=url]').value),
     username: document.getElementById('iptv-user').value,
     password: document.getElementById('iptv-password').value,
     expires: document.getElementById('iptv-expires').value,

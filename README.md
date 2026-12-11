@@ -140,6 +140,13 @@ and trial status. The provider may omit these values; they are informational,
 not enforced, and do not overwrite the manually entered expiry. The details
 are requested on demand and are not saved.
 
+Providers appear as expandable rows in Settings. Each provider can retain up to
+16 server URLs, with one active URL selected manually; saving a new URL requires
+re-entering the password, while switching between previously saved URLs does not.
+There is no automatic failover. The separate Jellyfin URL is unchanged by this
+selection and must be maintained independently. Existing single-URL accounts
+retain their active URL and provider ID.
+
 The previously configured single account is retained automatically. Use
 **Settings → Configuration → Channels & Sources** to maintain SAT and IPTV
 channels in named hybrid favorite folders. Enter a folder name on a favorite;
@@ -237,18 +244,13 @@ and VOD respond with HTTP redirects: video travels from the provider to the
 player, not through the Pi or WireGuard. Provider credentials appear in those
 redirects and may be retained by the player or provider.
 
-1. Provide a strong, independently generated `E2PROXY_XTREAM_ADMIN_TOKEN` as a
-   **secret environment variable** to the container through the approved
-   pi-ops deployment configuration; never put its value in Git. Without it,
-   gateway settings cannot be changed. Rotate it by updating that secret and
-   restarting through pi-deploy.
-2. In **Settings → IPTV**, configure a separate provider account with direct
+1. In **Settings → IPTV**, configure a separate provider account with direct
    Jellyfin mode and an **HTTPS** `jellyfin_url`. It must have no Stream or
    Record role and no duplicate username in another provider entry. In the
    Xtream gateway card, set its provider, a separate gateway username/password,
-   the advertised tuner limit and the admin token; enable and save. The gateway
-   password is stored salted and hashed, and the admin token is not stored.
-3. Use **Channels & Sources** folders and per-folder source selectors for live
+   the advertised tuner limit; enable and save. The gateway password is stored
+   salted and hashed. No separate admin token is required.
+2. Use **Channels & Sources** folders and per-folder source selectors for live
    TV. A folder may select SAT or the dedicated IPTV alternative for a
    favorite. Favorites with no usable source from that account are omitted.
    In **IPTV**, select movies or series from the dedicated account's imported
@@ -256,7 +258,7 @@ redirects and may be retained by the player or provider.
    Existing selected VOD is migrated to default folders; Plex's filesystem
    layout is unchanged. Selections tied to another provider are not silently
    reassigned because provider item IDs may differ.
-4. Configure an Xtream-compatible Jellyfin client/plugin with the private
+3. Configure an Xtream-compatible Jellyfin client/plugin with the private
    e2proxy base address and the gateway credentials, select the desired
    categories, and enable its hourly sync and library scan or file monitoring.
    An isolated test with Jellyfin 12.4 and Xtream Library 2.0.39 imported and
@@ -272,8 +274,9 @@ redirects and may be retained by the player or provider.
 Only direct LAN/WireGuard peers are accepted, and requests carrying forwarding
 headers are rejected. **Do not expose these endpoints through a public reverse
 proxy**, including one that strips forwarding headers: the application cannot
-identify the original client in that case. Existing e2proxy management APIs
-are not generally authenticated and must also remain on a trusted network.
+identify the original client in that case. Gateway settings, like other e2proxy
+management APIs, are not authenticated; any private client with access can
+change them. Keep the entire management interface on a trusted network.
 Protect Jellyfin plugin files and any plugin-generated playlists: gateway
 credentials can be present in URLs. Gateway access logs redact credentials,
 but e2proxy cannot control other applications' logs.

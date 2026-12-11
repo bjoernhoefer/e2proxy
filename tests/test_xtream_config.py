@@ -10,7 +10,7 @@ from e2proxy import iptv, xtream_config
 
 @pytest.fixture
 def store(monkeypatch, tmp_path):
-    monkeypatch.setenv("E2PROXY_XTREAM_ADMIN_TOKEN", "test-admin")
+    monkeypatch.delenv("E2PROXY_XTREAM_ADMIN_TOKEN", raising=False)
     monkeypatch.setattr(iptv, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(iptv, "SETTINGS_FILE", str(tmp_path / "iptv.json"))
     (tmp_path / "iptv.json").write_text(json.dumps({"providers": [
@@ -21,7 +21,7 @@ def store(monkeypatch, tmp_path):
 
 
 def post(url, data):
-    return http(url, "POST", {**data, "admin_token": "test-admin"})
+    return http(url, "POST", data)
 
 
 def test_roundtrip_authentication_and_redaction(server, store):
@@ -82,21 +82,19 @@ def test_missing_credentials_disable_gateway(server, store):
     assert not xtream_config.verify_credentials("u", "")
 
 
-def test_admin_token_required_and_private_clients_only(server, store, monkeypatch):
+def test_settings_require_private_clients_but_no_admin_token(server, store):
     from e2proxy.extensions import Request
 
     url = server + "/api/xtream/settings"
-    assert http(url, "POST", {"username": "attacker"})[0] == 401
-    assert not store.exists()
+    assert http(url, "POST", {"username": "someone"})[0] == 200
+    before = store.read_bytes()
     request = Request("POST", "/api/xtream/settings", {},
-                      {"admin_token": "test-admin", "username": "attacker"}, "8.8.8.8")
+                      {"username": "attacker"}, "8.8.8.8")
     assert xtream_config.save_settings_api(request)[1] == 403
     request.client_ip = "127.0.0.1"
     request.headers = {"X-Forwarded-For": "8.8.8.8"}
     assert xtream_config.save_settings_api(request)[1] == 403
-    monkeypatch.delenv("E2PROXY_XTREAM_ADMIN_TOKEN")
-    assert post(url, {"username": "someone"})[0] == 503
-    assert not store.exists()
+    assert store.read_bytes() == before
 
 
 def test_non_object_settings_are_rejected(store):
@@ -154,3 +152,4 @@ def test_settings_page_shows_gateway_controls(server, store):
         assert element in html
     assert "Provider credentials appear in redirects" in html
     assert "Direct provider slots cannot be strictly enforced" in html
+    assert "xtream-admin-token" not in html
