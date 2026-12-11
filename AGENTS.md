@@ -11,6 +11,7 @@ Binding rules for humans and coding agents. Read `.specify/memory/constitution.m
 | `e2proxy/extensions.py` | **open interface**: `@route(method, path, extension)`, `Extension(name, start, enabled)` |
 | `e2proxy/receivers.py`, `switching.py`, `streaming.py` | tuner allocation (refcount/epoch), zap tuning, ffmpeg/passthrough |
 | `e2proxy/epg.py`, `recordings.py`, `openwebif.py`, `hdhr.py`, … | EPG, recordings, OpenWebif / Plex emulation |
+| `e2proxy/backup.py`, `webui/backup_ui.py` | configuration backups (pre-rollout + manual, retention, optional encryption) and Settings → Backup tab |
 | `e2proxy/recorder/` | optional integrated recorder (ex e2recorder): `engine` (logic, injectable I/O), `matching` (pure), `store`, `routes`, `ui` |
 | `e2proxy/webui/` | server-rendered pages + JS self-check |
 | `tests/` | pytest suite (unit, regression, HTTP, WebUI JS parse) |
@@ -96,6 +97,7 @@ Read it via `gh api repos/bjoernhoefer/raspberrypi_management/contents/docs/stan
 | Jellyfin live TV | folders are CRUD-sortable and multi-selectable; playlists keep stable `tvg-id`/`tvg-chno`; XMLTV matches folder/source filters; direct export supports shared providers and never falls back to proxy; credential playlists stay LAN/WireGuard-only; raw SAT/IPTV uses one shared upstream per channel without ffmpeg | `tests/test_jellyfin.py`, `tests/test_webui.py`, selftest `jellyfin` |
 | Xtream gateway | private authenticated client, private unauthenticated settings; shared or exclusive provider; active URL or explicit legacy override; selected folders only; SAT raw passthrough, direct redirects for selected IPTV/VOD; HTTP exposure and advisory connection limits disclosed; filtered XMLTV, bounded snapshots | `tests/test_xtream_gateway.py` (ffprobe), `tests/test_xtream_config.py`, `tests/test_iptv_vod.py`, `tests/test_webui.py`, selftest `xtream` |
 | EPG | provider XMLTV merges by provider channel ID, works without SAT, and a run without data keeps the previous EPG; simple DOCTYPE allowed without fetching external DTDs or permitting internal entities | `tests/test_core.py`, `tests/test_iptv.py`, selftest `iptv-xmltv` |
+| Backups | automatic backup of the previous build's data before config load/migration when the build id changes (newest 10 auto kept); manual backups pruned daily (> 6 months or > 10); config files only, no caches; optional pfSense/OPNsense-compatible `openssl enc` encryption (streamed, no plain-text temp file; damaged password file never downgrades to plain text), password never returned; damaged SQLite skipped; ≥ 64 MB free required; download/delete only for validated, non-symlink names | `tests/test_backup.py`, `tests/test_webui.py` (node), selftest `backup`/`ui` |
 | Package | every module imports standalone (no import-order cycles) | `tests/test_package.py` |
 | Recorder | optional; API 404 when off; dedupe, skip, keep-last, recovery | `tests/test_recorder.py`, `tests/test_http.py` |
 | Rollout targets | `deploy/targets.json` valid, input sanitised | `tests/test_deploy.py` |
@@ -103,6 +105,7 @@ Read it via `gh api repos/bjoernhoefer/raspberrypi_management/contents/docs/stan
 ### Resource profile
 - Idle: ~110 MB RSS · Peak: + ~80–150 MB per transcoding ffmpeg (estimate – ⚠️ OFFEN: measure on the Pi) (passthrough: ~5 MB + ≤ 24 MB jitter buffer per stream)
 - Heavy operations: transcoding (one IPTV WebUI transcode, independent of SAT tuners), EPG refresh, compression of recordings, IPTV catalogue staging (SAT bounded by tuner count; compression by scheduled window; 256 MiB total temporary catalogue data; JSON parsing is incremental)
+- Backups: one small `.tar.gz` (config, custom logos, VOD-selection SQLite snapshot) per new build at start-up and per manual click, ≤ 10 auto + ≤ 10 manual on disk; encryption runs `openssl enc` (PBKDF2 500 000 iterations, ~1 s CPU on a Pi).
 - The first bouquet browse creates a persistent SQLite index; provider bouquet-name refresh is bounded to 4 MiB per provider.
 - IPTV Plex VOD is a virtual HTTP tree (`/iptv/plexfs/`, consumed via rclone), not media downloads; provider connections (playback + background `bytes=0-0` size probes) are capped by the configurable limit (default 1). Tree is cached in memory (≤ 50 000 files). Plex seeks depend on provider Range support and remain unverified against a real Plex server.
 - Jellyfin live TV uses raw transport-stream passthrough and one bounded fan-out connection per SAT/IPTV channel; it adds no ffmpeg process. HD channels require roughly 5–8 Mbit/s uplink to the Jellyfin VM.

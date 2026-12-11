@@ -771,6 +771,34 @@ def test_settings_has_switchtab_and_recorder_tab():
     assert "switchTab('recorder'" in html and 'id="tab-recorder"' in html
 
 
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+def test_backup_tab_lists_backups_with_download_and_delete(tmp_path):
+    from e2proxy.webui import backup_ui
+    html = _pages()["settings"]()
+    assert "switchTab('backup'" in html and 'id="tab-backup"' in html and "bkpLoad();" in html
+    js = re.search(r"<script>(.*?)</script>", backup_ui.SETTINGS_JS, re.S).group(1)
+    harness = js + r"""
+const els = {};
+global.document = {getElementById: id => els[id] || (els[id] = {style: {}, textContent: '', innerHTML: ''})};
+bkpRender({backups: [
+  {name: 'e2proxy-manual-20261211T190000Z-7.4.tar.gz', kind: 'manual', created: 1, version: '7.4', size: 2048, encrypted: false},
+  {name: 'e2proxy-auto-20261211T180000Z-x.tar.gz.enc', kind: 'auto', created: 0, version: '<b>', size: 5, encrypted: true}],
+  encrypted: true, openssl: true, decrypt_hint: 'openssl enc -d'});
+console.log(JSON.stringify({table: els['bkp-table'].innerHTML, clear: els['bkp-clear'].style.display,
+                            hint: els['bkp-hint'].textContent}));
+"""
+    script = tmp_path / "bkp.js"
+    script.write_text(harness)
+    r = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr[-1500:]
+    import json
+    out = json.loads(r.stdout)
+    assert out["table"].count("/api/backups/download?name=e2proxy-") == 2
+    assert out["table"].count("bkpDelete(") == 2 and "🔒" in out["table"]
+    assert "<b>" not in out["table"] and "&lt;b&gt;" in out["table"]
+    assert out["clear"] == "" and out["hint"] == "openssl enc -d"
+
+
 def test_epg_recorder_controls_hidden_when_disabled(recorder_mode):
     html = _pages()["epg"]()
     assert f"const RCD_ENABLED = {'true' if recorder_mode else 'false'};" in html

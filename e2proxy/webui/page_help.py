@@ -84,7 +84,7 @@ def build_help_ui():
         </div>
         <div>
           <b style="color:var(--accent2)">System &amp; Plex</b><br>
-          GET  /api/status<br>GET  /api/config<br>POST /api/config<br>GET  /api/switch/stats<br>POST /api/switch/settings<br>GET  /api/logs?level=INFO<br>POST /api/log/level<br>GET  /api/plex/token<br>GET  /api/plex/sections<br>GET  /epg.xml<br>GET  /playlist.m3u
+          GET  /api/status<br>GET  /api/config<br>POST /api/config<br>GET  /api/switch/stats<br>POST /api/switch/settings<br>GET  /api/logs?level=INFO<br>POST /api/log/level<br>GET  /api/plex/token<br>GET  /api/backups<br>POST /api/backups<br>GET  /api/plex/sections<br>GET  /epg.xml<br>GET  /playlist.m3u
         </div>
       </div>
     </div>
@@ -92,6 +92,12 @@ def build_help_ui():
     <div class="help-card" style="grid-column:1/-1">
       <div class="help-card-title">📋 Changelog</div>
       <div style="display:flex;flex-direction:column;gap:12px">
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v7.5</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-12</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)">Konfigurations-Sicherungen (Einstellungen → Backup): Vor dem Start jeder neuen Version wird die Konfiguration der vorherigen Version automatisch gesichert (die neuesten 10 bleiben), damit ein Rollout keine Einstellungen mehr unwiederbringlich überschreiben kann. Sicherungen lassen sich zusätzlich manuell anlegen, herunterladen und löschen; manuelle Sicherungen werden täglich auf mehr als 10 Stück bzw. ein Alter über 6 Monate geprüft. Optional verschlüsselt ein Backup-Passwort die Dateien im pfSense/OPNsense-Format (AES-256-CBC, PBKDF2), entschlüsselbar mit openssl.</div>
+        </div>
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v7.4</b>

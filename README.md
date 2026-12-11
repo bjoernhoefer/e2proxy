@@ -125,6 +125,46 @@ First-time setup via the web UI at `http://your-server:8888/settings`:
 5. **TVDB API Key** — Optional, for series/episode detection in recordings
 6. **Plex Integration** — URL + token for automatic library refresh after recordings, and optional DVR guide reload after each EPG run
 
+### Backups
+
+**Settings → Backup** lists all configuration backups (automatic and manual) with
+download and delete actions; **Create backup now** writes a manual one.
+
+- **Contents:** everything configuration-relevant in the data directory –
+  `config.json` (+ `config_default.json`), `favorites.json`, `iptv.json`, `xtream.json`,
+  custom logos (`custom_logos/`, `custom_logos.json`, `custom_logo_sources.json`),
+  recorder rules/history (`recorder/*.json`) and the VOD selections (`iptv_plex.sqlite3`,
+  consistent snapshot via the SQLite backup API), plus a manifest `e2proxy-backup.json`.
+  Caches, logs, statistics, the IPTV catalogue and recordings are not included.
+  IPTV/Xtream passwords are stored **in plain text** (accepted risk: they are easy to rotate).
+- **Automatic before every rollout:** when a new build starts, e2proxy first archives the
+  data of the previous build – *before* the configuration is loaded or migrated – labelled
+  with that previous build id. The newest **10** automatic backups are kept. A failed backup
+  is logged and retried on the next start; it never blocks the service. If encryption is
+  configured but fails (e.g. `openssl` missing), the rollout backup is written unencrypted
+  rather than not at all.
+- **Robustness:** a damaged/locked `iptv_plex.sqlite3` is skipped (listed under `skipped` in the
+  manifest) instead of failing the backup; no backup is written with less than 64 MB free;
+  leftovers of an interrupted backup (power loss) are removed at start and by the daily check.
+- **Location:** `/data/backups/` lives on the same storage (SD card) as the configuration –
+  download important backups to survive a storage failure.
+- **Manual retention:** checked once a day (and at start): manual backups older than
+  **6 months** (183 days) or beyond the newest **10** are deleted.
+- **Optional encryption:** set a backup password in the Backup tab (default: none, not
+  encrypted). New backups are then written as `….tar.gz.enc` in the same format pfSense and
+  OPNsense use for their encrypted configuration backups (`openssl enc`, AES-256-CBC, PBKDF2
+  with SHA-256, 500 000 iterations, salted). The archive is streamed straight into `openssl`, so
+  no plain-text copy is written. The password (max. 1000 bytes, entered twice) is kept in
+  `/data/backups/settings.json` (mode 600), never returned by the API and not part of any backup;
+  if that file is damaged, backups fail loudly instead of silently becoming unencrypted.
+  Decrypt anywhere with:
+
+  ```bash
+  openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 500000 -in e2proxy-….tar.gz.enc -out backup.tar.gz
+  ```
+- **Restore** (manual): stop the container, extract the archive into the data directory
+  (`tar -xzf backup.tar.gz -C ~/e2proxy/data --exclude e2proxy-backup.json`), start it again.
+
 ### IPTV / VOD account
 
 In **Settings → IPTV / VOD**, add one or more providers, each with a name and the
@@ -623,6 +663,11 @@ Static analysis has limits — it finds missing functions and broken syntax, not
 | `/api/logs` | GET | Live logs (`?level=INFO&since=<unix>&n=100`) |
 | `/api/logs/history` | GET | Historical logs from disk (`?hours=6`) |
 | `/api/diag` | GET | Stream diagnostics: status + live per-stream counters; `?on=1`/`?on=0` toggles verbose mode |
+| `/api/backups` | GET | List backups (name, type, created, version, size, encrypted) and encryption state |
+| `/api/backups` | POST | Create a manual backup |
+| `/api/backups/download?name=…` | GET | Download a backup file |
+| `/api/backups/delete` | POST | Delete a backup (`{name}`) |
+| `/api/backups/settings` | POST | Set (`{password}`) or remove (`{clear: true}`) the backup encryption password |
 
 ### Plex DVR (HDHomeRun Emulation)
 
@@ -836,6 +881,7 @@ sum by (kind) (count_over_time({container="e2proxy"} |= `DIAG event=ffmpeg_issue
 | `/data/custom_logos/` | Manually set favorite logos (uploaded/URL, PNG-converted) |
 | `/data/custom_logo_sources.json` | Public source URL per custom logo (used in XMLTV for Plex) |
 | `/data/recorder/` | Recorder series rules + recordings (`series.json`, `recordings.json`) |
+| `/data/backups/` | Configuration backups (`e2proxy-{auto,manual}-<UTC>-<build>.tar.gz[.enc]`), `last_build` marker, optional `settings.json` (backup password) |
 
 In **Settings → Maintenance → Live Logs**, select one or more components to
 filter both live and reloaded file logs. New entries include their source module;
@@ -867,6 +913,9 @@ Tests and CI use isolated data, not the Pi's configuration or credentials.
 The container selftest uses a temporary data directory for its synthetic checks;
 it must not modify the running installation's configuration or other persistent data.
 CI exercises the complete selftest against synthetic sentinel files to guard this.
+
+Before a new build touches the data directory, it writes an automatic configuration
+backup of the previous build's data (see [Backups](#backups)); the newest 10 are kept.
 
 Rollouts are fully automated following the pi-ops standard
 ([`bjoernhoefer/raspberrypi_management`](https://github.com/bjoernhoefer/raspberrypi_management)):

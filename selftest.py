@@ -4,7 +4,8 @@ rollout is accepted:  docker exec <container> python3 /app/selftest.py
 
 Exit 0 = healthy. Checks only what must hold on every host, without a receiver:
 API health, WebUI served + its embedded JS self-check, ffmpeg can transcode
-with the codecs the stream profiles use.
+with the codecs the stream profiles use, configuration backups archive and
+encrypt (in a temporary directory).
 """
 import json
 import io
@@ -63,6 +64,7 @@ def check_ui():
             for kind in ("live", "movies", "series"):
                 assert f'id="iptv-catalog-limit-{kind}"' in body, "category limit missing"
             assert 'id="iptv-jellyfin-mode"' in body and 'id="iptv-jellyfin-url"' in body
+            assert 'id="tab-backup"' in body and "bkpLoad" in body, "backup tab missing"
         if path == "/settings/senders":
             assert "Channels &amp; Sources" in body and "/api/favorites" in body
             assert "addSource(" in body and 'title="Frei benennbarer Favoriten-Ordner"' in body
@@ -529,6 +531,39 @@ def check_iptv_vod():
         assert iptv_vod.get_state(None)["series"] == []
 
 
+def check_backup():
+    """Backup archive holds the configuration, encrypts with the image's openssl, retention applies."""
+    import shutil
+    import tarfile
+    from e2proxy import backup
+
+    status, body = get("/api/backups")
+    assert status == 200 and json.loads(body)["openssl"], "backup API or openssl missing"
+    assert shutil.which("openssl"), "openssl missing in image"
+    ram = "/dev/shm" if os.access("/dev/shm", os.W_OK) else None   # spare the SD card
+    with tempfile.TemporaryDirectory(dir=ram) as d, patch.object(backup, "DATA_DIR", d), \
+         patch.object(backup, "KEEP_AUTO", 2), patch.object(backup, "MIN_FREE_BYTES", 0):
+        with open(os.path.join(d, "config.json"), "w") as f:
+            json.dump({"receivers": []}, f)
+        with open(os.path.join(d, "epg_cache.xml"), "w") as f:
+            f.write("<tv/>")
+        plain = backup.create("manual")
+        with tarfile.open(os.path.join(d, "backups", plain["name"])) as tar:
+            names = tar.getnames()
+        assert "config.json" in names and "epg_cache.xml" not in names, names
+        backup.set_password("selftest")
+        enc = backup.create("manual")
+        out = os.path.join(d, "out.tar.gz")
+        subprocess.run(["openssl", "enc", "-d", *backup.OPENSSL_ARGS[:-1], "-pass", "pass:selftest",
+                        "-in", os.path.join(d, "backups", enc["name"]), "-out", out], check=True, capture_output=True)
+        with tarfile.open(out) as tar:
+            assert "config.json" in tar.getnames()
+        backup.set_password("")   # keep the retention loop fast on the Pi (no PBKDF2 per archive)
+        for _ in range(backup.KEEP_AUTO + 1):
+            backup.create("auto", version="selftest")
+        assert sum(b["kind"] == "auto" for b in backup.list_backups()) == backup.KEEP_AUTO
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="e2proxy-selftest-") as data_dir, \
          patch.dict(os.environ, {"E2PROXY_DATA_DIR": data_dir}):
@@ -543,7 +578,8 @@ def run_checks():
               ("plex-lineup", check_plex_lineup), ("plex-logos", check_plex_logos),
               ("log-filter", check_log_filter),
               ("webui-selfcheck", check_webui_selfcheck), ("transcode", check_transcode),
-              ("iptv-playback", check_iptv_playback), ("iptv-vod", check_iptv_vod)]
+              ("iptv-playback", check_iptv_playback), ("iptv-vod", check_iptv_vod),
+              ("backup", check_backup)]
     failed = 0
     for name, fn in checks:
         try:
