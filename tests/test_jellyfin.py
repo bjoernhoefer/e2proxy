@@ -137,8 +137,8 @@ def test_source_filtered_playlists_and_guides(server, monkeypatch):
          "channel_number": 2},
     ]
     provider = {"id": "dedicated", "username": "demo", "password": "test",
-                "jellyfin_mode": "direct", "jellyfin_url": "http://example.invalid",
-                "stream": False, "record": False}
+                "jellyfin_mode": "proxy", "url": "http://example.invalid",
+                "stream": True, "record": True}
     providers = [provider]
     monkeypatch.setattr(playlist, "get_channel_folders", lambda: [
         {"id": "favorites", "name": "Favorites"}])
@@ -157,6 +157,11 @@ def test_source_filtered_playlists_and_guides(server, monkeypatch):
     assert status == 200 and direct.count("#EXTINF") == 1
     assert "/live/" in direct and "/stream?" not in direct
     assert "source=direct&amp;provider=dedicated" in direct
+    assert "http://example.invalid/live/" in direct
+    provider["url"] = "https://new.example.invalid"
+    assert "https://new.example.invalid/live/" in http(server + "/playlist.m3u?" + direct_query)[1]
+    provider["jellyfin_url"] = "https://alternative.invalid"
+    assert "https://alternative.invalid/live/" in http(server + "/playlist.m3u?" + direct_query)[1]
     status, guide = http(server + "/epg.xml?" + direct_query)
     assert status == 200
     assert [item.get("id") for item in ET.fromstring(guide).findall("channel")] == ["1_0_1_SAT_"]
@@ -167,12 +172,9 @@ def test_source_filtered_playlists_and_guides(server, monkeypatch):
     assert http(server + "/playlist.m3u?source=sat")[0] == 400
     assert http(server + "/epg.xml?source=sat")[0] == 400
 
-    provider["stream"] = True
-    assert http(server + "/playlist.m3u?" + direct_query)[0] == 404
-    assert http(server + "/epg.xml?" + direct_query)[0] == 400
-    provider["stream"] = False
     providers.append({"id": "duplicate", "username": "demo"})
-    assert http(server + "/playlist.m3u?" + direct_query)[0] == 404
+    assert http(server + "/playlist.m3u?" + direct_query)[0] == 200
+    assert http(server + "/epg.xml?" + direct_query)[0] == 200
     providers.pop()
     monkeypatch.setattr(iptv_catalog, "get_live_item", lambda *args: None)
     assert http(server + "/playlist.m3u?" + direct_query)[0] == 404
@@ -209,7 +211,7 @@ def test_config_save_failure_restores_previous_in_memory_value(monkeypatch, tmp_
     assert config.get_config() == previous
 
 
-def test_provider_jellyfin_mode_requires_private_direct_url(server, monkeypatch, tmp_path):
+def test_provider_direct_mode_defaults_to_active_url_and_preserves_override(server, monkeypatch, tmp_path):
     from e2proxy import iptv
 
     monkeypatch.setattr(iptv, "DATA_DIR", str(tmp_path))
@@ -221,7 +223,10 @@ def test_provider_jellyfin_mode_requires_private_direct_url(server, monkeypatch,
         "password": "secret",
         "jellyfin_mode": "direct",
     }
-    assert http(server + "/api/iptv/providers", "POST", account)[0] == 400
+    status, body = http(server + "/api/iptv/providers", "POST", account)
+    assert status == 200
+    account["id"] = json.loads(body)["provider"]["id"]
+    assert json.loads(body)["provider"]["jellyfin_url"] == ""
     account["jellyfin_url"] = "http://apps.provider.example"
     status, body = http(server + "/api/iptv/providers", "POST", account)
     assert status == 200

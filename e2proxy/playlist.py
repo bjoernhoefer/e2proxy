@@ -80,12 +80,9 @@ def _folder_rows(channels, folder_id, source=None, provider_id=None):
     if source == "direct":
         providers = iptv.get_providers()
         provider = next((p for p in providers if p.get("id") == provider_id), None)
-        if (not provider or provider.get("jellyfin_mode") != "direct"
-                or not provider.get("jellyfin_url") or provider.get("stream")
-                or provider.get("record") or any(
-                    p.get("id") != provider_id and p.get("username") == provider.get("username")
-                    for p in providers)):
-            raise ValueError("Direct source requires a dedicated Jellyfin provider")
+        if not provider:
+            raise ValueError("IPTV provider not found")
+        iptv.direct_base_url(provider)
     folders = get_channel_folders()
     by_id = {folder["id"]: folder for folder in folders}
     if folder_id != "all" and folder_id not in by_id:
@@ -154,10 +151,10 @@ def build_jellyfin_m3u(channels, folder_id, source=None, provider_id=None):
             provider = iptv.get_provider(provider_id)
             item = iptv_catalog.get_live_item(provider_id, item_id)
             mode = (provider or {}).get("jellyfin_mode", "proxy")
-            if source == "direct" and not (mode == "direct" and provider and item):
+            if source == "direct" and not (provider and item):
                 raise ValueError("Direct source is missing provider catalogue data")
-            if mode == "direct" and provider and item:
-                base_url = provider.get("jellyfin_url") or provider["url"]
+            if (source == "direct" or mode == "direct") and provider and item:
+                base_url = iptv.direct_base_url(provider)
                 extension = item["extension"]
                 if not extension or not extension.isalnum():
                     extension = "ts"

@@ -143,9 +143,10 @@ are requested on demand and are not saved.
 Providers appear as expandable rows in Settings. Each provider can retain up to
 16 server URLs, with one active URL selected manually; saving a new URL requires
 re-entering the password, while switching between previously saved URLs does not.
-There is no automatic failover. The separate Jellyfin URL is unchanged by this
-selection and must be maintained independently. Existing single-URL accounts
-retain their active URL and provider ID.
+There is no automatic failover. Direct playback uses the active server unless
+an optional alternative direct URL was configured; existing alternatives remain
+in effect until cleared. Existing single-URL accounts retain their active URL
+and provider ID.
 
 The previously configured single account is retained automatically. Use
 **Settings → Configuration → Channels & Sources** to maintain SAT and IPTV
@@ -189,9 +190,8 @@ XMLTV: http://<e2proxy>:8888/epg.xml?folder=<id>
 For separate SAT and direct IPTV sources from the same folder, append
 `&source=sat` to both endpoints, or append
 `&source=direct&provider=<provider-id>` to both endpoints. Direct filtering
-selects only alternatives from that provider, which must be configured for
-direct Jellyfin playback with its own URL, no Stream/Record role, and no
-duplicate username in another provider entry. Missing catalogue data fails
+selects only alternatives from that provider, regardless of its Stream/Record
+roles or default playlist mode. Missing catalogue data fails
 the export instead of falling back to e2proxy. Favorites without a matching
 source are omitted; review the resulting channel count and guide. This filter
 does not create a folder, configure Jellyfin, or prove that the account is
@@ -208,15 +208,15 @@ Each IPTV provider has a `jellyfin_mode`:
 
 - `proxy` (default) publishes an e2proxy stream URL. e2proxy opens one provider
   connection per channel and fans it out to concurrent Jellyfin clients.
-- `direct` publishes `<jellyfin_url>/live/<user>/<pass>/<stream_id>.<ext>`.
-  Use this only with an account dedicated to Jellyfin. These credential-bearing
+- `direct` publishes the provider's active URL, or its optional alternative
+  direct URL if configured. These credential-bearing
   playlists are rejected for non-private/non-VPN clients and require the
   optional token when configured.
 
 Providers that report `max_connections=1` cannot serve one direct connection
 for Jellyfin while another device already uses the account; they commonly return
-HTTP 460/403 with zero bytes. Keep the default proxy mode or configure a separate
-provider entry/account for Jellyfin.
+HTTP 460/403 with zero bytes. Coordinate use of the shared account, use proxy
+mode, or optionally use a separate account.
 
 The main page displays provider-reported active/max connection counts and
 refreshes them every two minutes while the page is visible, or on demand.
@@ -242,18 +242,20 @@ SAT is streamed through e2proxy as raw transport stream using the existing
 shared-tuner Jellyfin profile; Jellyfin may transcode for its clients. IPTV
 and VOD respond with HTTP redirects: video travels from the provider to the
 player, not through the Pi or WireGuard. Provider credentials appear in those
-redirects and may be retained by the player or provider.
+redirects and may be retained by the player or provider. **HTTP exposes those
+credentials and traffic between the player and provider; WireGuard does not
+protect that connection. Use an HTTPS provider URL where available.**
 
-1. In **Settings → IPTV**, configure a separate provider account with direct
-   Jellyfin mode and an **HTTPS** `jellyfin_url`. It must have no Stream or
-   Record role and no duplicate username in another provider entry. In the
-   Xtream gateway card, set its provider, a separate gateway username/password,
+1. In **Settings → IPTV**, select an existing provider in the Xtream gateway
+   card. The account may also serve Stream, Record and other consumers; its
+   active server is used unless an optional alternative direct URL is set.
+   The playlist-mode setting does not affect the gateway. Set gateway credentials,
    the advertised tuner limit; enable and save. The gateway password is stored
    salted and hashed. No separate admin token is required.
 2. Use **Channels & Sources** folders and per-folder source selectors for live
-   TV. A folder may select SAT or the dedicated IPTV alternative for a
+   TV. A folder may select SAT or an alternative from the chosen provider for a
    favorite. Favorites with no usable source from that account are omitted.
-   In **IPTV**, select movies or series from the dedicated account's imported
+   In **IPTV**, select movies or series from the chosen account's imported
    catalogue and use **VOD folders** and **Assign folders** to organize them.
    Existing selected VOD is migrated to default folders; Plex's filesystem
    layout is unchanged. Selections tied to another provider are not silently
@@ -284,8 +286,9 @@ but e2proxy cannot control other applications' logs.
 The tuner limit is an advertised hint, **not an enforced provider limit**.
 Once redirected, e2proxy cannot observe completion, prevent clients reusing a
 URL, identify direct consumers, or atomically reserve a provider slot. Provider
-counts may include other devices and change between checks; use a dedicated
-account and configure Jellyfin limits accordingly. A strict limit requires a
+counts may include other devices and change between checks; coordinate all
+consumers and configure Jellyfin limits accordingly. A dedicated account is
+optional. A strict limit requires a
 media proxy or reliable provider session control.
 
 The gateway bounds a VOD snapshot to 50,000 rows, filtered XMLTV to 32 MiB,

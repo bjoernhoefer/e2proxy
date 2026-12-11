@@ -105,6 +105,13 @@ def _validate_url(url):
     return url
 
 
+def direct_base_url(provider):
+    """Use the optional legacy override or the provider's active server."""
+    if not provider or not provider.get("username") or not provider.get("password"):
+        raise ValueError("IPTV provider credentials are required")
+    return _validate_url(provider.get("jellyfin_url") or provider.get("url", ""))
+
+
 def _validate(data, old):
     for key in ("url", "jellyfin_url", "username", "password", "expires"):
         if key in data and not isinstance(data[key], str):
@@ -147,8 +154,6 @@ def _validate(data, old):
     jellyfin_mode = data.get("jellyfin_mode", old.get("jellyfin_mode", "proxy"))
     if jellyfin_mode not in ("proxy", "direct"):
         raise ValueError("Jellyfin mode must be proxy or direct")
-    if jellyfin_mode == "direct" and not jellyfin_url:
-        raise ValueError("A Jellyfin server URL is required in direct mode")
     return {"url": url, "urls": urls, "jellyfin_url": jellyfin_url, "jellyfin_mode": jellyfin_mode,
             "username": username, "password": password, "expires": expires}
 

@@ -56,17 +56,10 @@ def _provider(settings):
     ident = settings.get("provider_id")
     if not ident:
         return None
-    providers = iptv.get_providers()
-    provider = next((item for item in providers if item.get("id") == ident), None)
-    if (not provider or provider.get("jellyfin_mode") != "direct"
-            or not provider.get("jellyfin_url") or provider.get("stream")
-            or provider.get("record") or not provider.get("username")
-            or not provider.get("password")
-            or any(item.get("id") != ident and item.get("username") == provider["username"]
-                   for item in providers)):
-        raise ValueError("A dedicated direct IPTV provider is required")
-    if urllib.parse.urlsplit(provider["jellyfin_url"]).scheme != "https":
-        raise ValueError("Direct provider URL must use HTTPS")
+    provider = next((item for item in iptv.get_providers() if item.get("id") == ident), None)
+    if not provider:
+        raise ValueError("IPTV provider not found")
+    iptv.direct_base_url(provider)
     return provider
 
 
@@ -207,7 +200,7 @@ def _media_url(provider, kind, item_id, extension):
     if not _SAFE_EXTENSION.fullmatch(extension or ""):
         raise ValueError("Invalid media extension")
     return "{}/{}/{}/{}/{}.{}".format(
-        provider["jellyfin_url"].rstrip("/"), kind,
+        iptv.direct_base_url(provider), kind,
         urllib.parse.quote(provider["username"], safe=""),
         urllib.parse.quote(provider["password"], safe=""),
         urllib.parse.quote(item_id, safe=""), extension)

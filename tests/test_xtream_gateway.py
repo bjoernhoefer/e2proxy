@@ -110,9 +110,46 @@ def test_xtream_live_redirects_sat_and_iptv_without_media_proxy(server, gateway)
             assert "profile=jellyfin" in headers["Location"]
         assert _response(server + path, "HEAD")[0] == 302
         assert _response(server + path.replace("gateway-pass", "wrong"))[0] == 401
-    gateway[1]["record"] = True
+    gateway[1].update(stream=True, record=True, jellyfin_mode="proxy")
     assert http(server + "/player_api.php?username=gateway&password=gateway-pass"
-                "&action=get_live_streams")[0] == 503
+                "&action=get_live_streams")[0] == 200
+
+
+def test_xtream_direct_redirect_follows_active_server_and_preserves_override(server, gateway, monkeypatch):
+    from e2proxy import iptv_vod
+
+    provider = gateway[1]
+    provider.update(url="http://first.invalid", jellyfin_url="", jellyfin_mode="proxy",
+                    stream=True, record=True)
+    _, categories = _api(server, "get_live_categories")
+    category = next(c for c in categories if c["category_name"] == "IPTV")
+    stream_id = _api(server, "get_live_streams", category_id=category["category_id"])[1][0]["stream_id"]
+    snapshot = {
+        "folders": [{"id": "movies", "kind": "movie", "name": "Movies"},
+                    {"id": "shows", "kind": "series", "name": "Shows"}],
+        "movies": [{"id": "42", "name": "Movie", "extension": "mp4", "folder_ids": ["movies"]}],
+        "series": [{"id": "7", "name": "Show", "folder_ids": ["shows"]}],
+        "episodes": [{"id": "101", "series_id": "7", "name": "Episode", "season": 1,
+                      "episode": 1, "extension": "mkv", "folder_ids": ["shows"]}],
+    }
+    monkeypatch.setattr(iptv_vod, "get_vod_snapshot", lambda provider_id: snapshot)
+    movie_id = _api(server, "get_vod_streams")[1][0]["stream_id"]
+    show_id = _api(server, "get_series")[1][0]["series_id"]
+    episode_id = _api(server, "get_series_info", series_id=show_id)[1]["episodes"]["1"][0]["id"]
+    paths = [(server + f"/live/gateway/gateway-pass/{stream_id}.ts", "live"),
+             (server + f"/movie/gateway/gateway-pass/{movie_id}.mp4", "movie"),
+             (server + f"/series/gateway/gateway-pass/{episode_id}.mkv", "series")]
+    for path, kind in paths:
+        assert _response(path)[1]["Location"].startswith(f"http://first.invalid/{kind}/")
+    provider["url"] = "https://second.invalid"
+    for path, kind in paths:
+        assert _response(path)[1]["Location"].startswith(f"https://second.invalid/{kind}/")
+    provider["jellyfin_url"] = "https://override.invalid"
+    for path, kind in paths:
+        assert _response(path)[1]["Location"].startswith(f"https://override.invalid/{kind}/")
+    provider["jellyfin_url"] = ""
+    for path, kind in paths:
+        assert _response(path)[1]["Location"].startswith(f"https://second.invalid/{kind}/")
 
 
 def test_xtream_sat_redirect_serves_raw_shared_tuner(server, gateway, monkeypatch):
