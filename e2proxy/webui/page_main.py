@@ -198,6 +198,9 @@ video{width:100%;height:100%;object-fit:contain;}
 
 <div class="rx-bar">
   {rx_html}
+  <div class="rx-item"><span class="rx-dot" id="iptv-slots-dot" style="background:#64748b"></span>
+    <span>IPTV</span><span id="iptv-slots">Loading slots…</span>
+    <button class="btn" onclick="refreshIptvSlots()" data-i18n="common.refresh">Refresh</button></div>
   <span style="margin-left:auto;color:var(--muted);font-size:10px"><span data-i18n="main.status">Status:</span> {now}</span>
 </div>
 
@@ -569,6 +572,49 @@ function renderStreamModal() {{
   footEl.innerHTML = `<button class="btn btn-danger" onclick="killReceiver('${{rx.id}}')">⏹ ${{t('sm.stop')}}</button>`;
 }}
 
+let _iptvSlotsLoading = false;
+async function refreshIptvSlots() {{
+  if (_iptvSlotsLoading) return;
+  _iptvSlotsLoading = true;
+  const target = document.getElementById('iptv-slots');
+  const dot = document.getElementById('iptv-slots-dot');
+  target.textContent = t('main.iptv_loading');
+  dot.style.background = '#64748b';
+  try {{
+    const response = await fetch('/api/iptv/providers');
+    if (!response.ok) throw new Error('providers');
+    const data = await response.json();
+    if (!Array.isArray(data.providers)) throw new Error('providers');
+    if (!data.providers.length) {{
+      target.textContent = t('main.iptv_none');
+      return;
+    }}
+    const results = [];
+    for (const provider of data.providers) {{
+      try {{
+        const reply = await fetch('/api/iptv/test', {{
+          method:'POST', headers:{{'Content-Type':'application/json'}},
+          body:JSON.stringify({{id:provider.id}})
+        }});
+        const details = await reply.json();
+        const active = details.details && details.details.active_connections;
+        const maximum = details.details && details.details.max_connections;
+        if (!reply.ok || !details.ok || !Number.isInteger(active) || !Number.isInteger(maximum))
+          throw new Error('capacity');
+        results.push(provider.name + ': ' + active + '/' + maximum);
+      }} catch (error) {{
+        results.push(provider.name + ': ' + t('main.iptv_unknown'));
+      }}
+    }}
+    target.textContent = results.join(' · ') + ' — ' + t('main.iptv_consumers_unknown');
+    dot.style.background = '#f59e0b';
+  }} catch (error) {{
+    target.textContent = t('main.iptv_unavailable');
+  }} finally {{
+    _iptvSlotsLoading = false;
+  }}
+}}
+
 function refreshStatus() {{
   fetch('/api/status').then(r=>r.json()).then(data => {{
     _lastStatus = data.receivers || [];
@@ -606,6 +652,8 @@ function refreshStatus() {{
 }}
 
 setInterval(refreshStatus, 5000);
+refreshIptvSlots();
+setInterval(() => {{ if (!document.hidden) refreshIptvSlots(); }}, 120000);
 </script>
 
 </script>

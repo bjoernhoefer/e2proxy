@@ -49,6 +49,7 @@ def check_ui():
         if path == "/":
             assert "/api/favorites/add" in body and "btn-favorite" in body, "IPTV favorite action missing"
             assert 'href="/iptv"' in body, "IPTV VOD page link missing"
+            assert 'id="iptv-slots"' in body and "refreshIptvSlots" in body, "IPTV slots missing"
         if path == "/iptv":
             assert "/api/iptv/plex/series" in body and "vod-movies-tab" in body
             assert 'data-i18n="vod.warning"' in body and "remain to be verified" in body, \
@@ -112,7 +113,7 @@ def check_iptv_favorite():
 
 
 def check_jellyfin_contract():
-    from e2proxy import config, epg, playlist
+    from e2proxy import config, epg, iptv, iptv_catalog, playlist
     from unittest.mock import patch
 
     cfg = {"transcode_profiles": {}, "device_profiles": {}}
@@ -133,6 +134,102 @@ def check_jellyfin_contract():
         output, credentials = playlist.build_jellyfin_m3u(
             [{"ref": "1:0:1:A:", "name": "A"}], "favorites")
     assert not credentials and 'tvg-chno="7"' in output and "profile=jellyfin" in output
+    provider = {"id": "test", "username": "test", "password": "test",
+                "jellyfin_mode": "direct", "jellyfin_url": "http://example.invalid"}
+    with patch.object(playlist, "get_channel_folders", return_value=[
+            {"id": "favorites", "name": "Favoriten"}]), \
+         patch.object(playlist, "load_favorites", return_value=[{
+             "ref": "1:0:1:A:", "sources": ["iptv:test:42"], "name": "A",
+             "folders": ["favorites"], "channel_number": 7}]), \
+         patch.object(playlist, "get_channel_logo", return_value=""), \
+         patch.object(iptv, "get_providers", return_value=[provider]), \
+         patch.object(iptv, "get_provider", return_value=provider), \
+         patch.object(iptv_catalog, "get_live_item", return_value={"extension": "ts"}):
+        output, credentials = playlist.build_jellyfin_m3u(
+            [{"ref": "1:0:1:A:", "name": "A"},
+             {"ref": "iptv:test:42", "name": "A"}], "favorites", "direct", "test")
+        assert credentials and "/live/" in output and "/stream?" not in output
+        assert "source=direct&amp;provider=test" in output
+
+
+def check_xtream_gateway():
+    from e2proxy import epg, iptv, iptv_catalog, iptv_vod, xtream_config, xtream_gateway
+    from e2proxy.extensions import Request
+
+    provider = {"id": "test-provider", "name": "Test",
+                "username": "provider", "password": "provider-test",
+                "jellyfin_mode": "direct", "jellyfin_url": "https://example.invalid"}
+    snapshot = {
+        "folders": [{"id": "movies", "kind": "movie", "name": "Movies"},
+                    {"id": "series", "kind": "series", "name": "Series"}],
+        "movies": [{"id": "12", "name": "Movie", "extension": "mp4", "folder_ids": ["movies"]}],
+        "series": [{"id": "13", "name": "Show", "folder_ids": ["series"]}],
+        "episodes": [{"id": "14", "series_id": "13", "name": "Episode",
+                      "season": 1, "episode": 1, "extension": "mkv", "folder_ids": ["series"]}],
+    }
+
+    class Handler:
+        command = "GET"
+        client_address = ("127.0.0.1", 1)
+        headers = {}
+
+        def __init__(self):
+            self.status = None
+            self.headers = {}
+            self.data = None
+            self.wfile = io.BytesIO()
+
+        def send_json(self, data, status=200):
+            self.status, self.data = status, data
+
+        def send_text(self, text, status=200):
+            self.status, self.data = status, text
+
+        def send_response(self, status):
+            self.status = status
+
+        def send_header(self, name, value):
+            self.headers[name] = value
+
+        def end_headers(self):
+            pass
+
+    def call(path):
+        handler = Handler()
+        assert xtream_gateway.handle(handler, urllib.parse.urlsplit(path))
+        return handler
+
+    with tempfile.TemporaryDirectory() as directory, \
+         patch.object(iptv, "DATA_DIR", directory), \
+         patch.dict(os.environ, {"E2PROXY_XTREAM_ADMIN_TOKEN": "selftest-admin"}), \
+         patch.object(iptv, "get_providers", return_value=[provider]), \
+         patch.object(iptv, "get_provider", return_value=provider), \
+         patch.object(iptv_vod, "get_vod_snapshot", return_value=snapshot), \
+         patch.object(iptv_catalog, "get_live_item", return_value={"extension": "ts"}), \
+         patch.object(xtream_gateway, "get_channel_folders", return_value=[
+             {"id": "tv", "name": "TV"}]), \
+         patch.object(xtream_gateway, "get_favorites", return_value=[
+             {"ref": "iptv:test-provider:42", "name": "News", "folders": ["tv"]}]), \
+         patch.object(epg, "get_epg_xml", return_value='<tv><channel id="iptv_test-provider_42"/></tv>'):
+        request = Request("POST", "", {}, {"enabled": True, "username": "gateway",
+                          "password": "gateway-test", "provider_id": "test-provider",
+                          "admin_token": "selftest-admin"}, "127.0.0.1")
+        assert xtream_config.save_settings_api(request)["ok"]
+        query = "?username=gateway&password=gateway-test&action="
+        live = call("/player_api.php" + query + "get_live_streams").data[0]
+        movie = call("/player_api.php" + query + "get_vod_streams").data[0]
+        show = call("/player_api.php" + query + "get_series").data[0]
+        series = call("/player_api.php" + query + "get_series_info&series_id=" +
+                      str(show["series_id"])).data
+        episode = series["episodes"]["1"][0]
+        for kind, ident, extension in (("live", live["stream_id"], "ts"),
+                                       ("movie", movie["stream_id"], "mp4"),
+                                       ("series", episode["id"], "mkv")):
+            response = call(f"/{kind}/gateway/gateway-test/{ident}.{extension}")
+            assert response.status == 302 and response.headers["Location"].startswith(
+                f"https://example.invalid/{kind}/")
+        assert call("/xmltv.php?username=gateway&password=gateway-test").status == 200
+        assert call("/live/gateway/wrong/1.ts").status == 401
 
 
 def check_iptv_catalog():
@@ -396,6 +493,13 @@ def check_iptv_vod():
                        ('test-provider','7','Demo Show','all','[]','[]')""")
             db.execute("""INSERT INTO episodes VALUES
                        ('test-provider','7','101','Pilot',1,1,'MKV')""")
+        for kind, ident, folder in (("movie", "42", "movies"), ("series", "7", "series")):
+            request = types.SimpleNamespace(data={"kind": kind, "provider_id": "test-provider",
+                                                 "id": ident, "folder_ids": [folder]})
+            assert iptv_vod.assign_folders(request)["ok"]
+        snapshot = iptv_vod.get_vod_snapshot("test-provider")
+        assert snapshot["movies"][0]["folder_ids"] == ["movies"]
+        assert snapshot["episodes"][0]["folder_ids"] == ["series"]
         assert iptv_vod._build_tree() == {"Movies": {}, "TV": {}}, "sizeless file listed"
         iptv_vod._record_size("test-provider", "movie", "42", 1000)
         iptv_vod._record_size("test-provider", "episode", "101", 2000)
@@ -418,6 +522,7 @@ def check_iptv_vod():
 def main():
     checks = [("health", check_health), ("ui", check_ui), ("iptv-settings", check_iptv_settings),
               ("iptv-favorite", check_iptv_favorite), ("jellyfin", check_jellyfin_contract),
+              ("xtream", check_xtream_gateway),
               ("iptv-catalog", check_iptv_catalog), ("iptv-xmltv", check_iptv_xmltv),
               ("plex-lineup", check_plex_lineup), ("plex-logos", check_plex_logos),
               ("log-filter", check_log_filter),

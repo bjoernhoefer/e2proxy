@@ -17,6 +17,8 @@ _SENSITIVE_QUERY_KEYS = {"token", "password", "username", "pass", "user"}
 
 def _redact_path(path):
     parsed = urllib.parse.urlsplit(path)
+    if parsed.path.startswith(("/live/", "/movie/", "/series/")):
+        return f"/{parsed.path.split('/', 2)[1]}/[redacted]"
     if not parsed.query:
         return path
     values = [

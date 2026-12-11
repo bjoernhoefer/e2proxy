@@ -1,0 +1,317 @@
+"""Xtream compatibility, selection isolation, credentials and direct redirects."""
+import json
+import http.server as http_server
+import shutil
+import subprocess
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+import pytest
+
+from conftest import http
+
+
+@pytest.fixture
+def gateway(monkeypatch):
+    from e2proxy import epg, iptv_catalog, xtream_config, xtream_gateway
+
+    settings = {"enabled": True, "username": "gateway", "password_hash": "unused",
+                "provider_id": "dedicated", "max_connections": 1}
+    provider = {"id": "dedicated", "username": "provider-user", "password": "provider-pass",
+                "jellyfin_mode": "direct", "jellyfin_url": "https://provider.invalid",
+                "stream": False, "record": False}
+    folders = [{"id": "sat", "name": "Satellite"},
+               {"id": "iptv", "name": "IPTV"}]
+    favorites = [
+        {"ref": "1:0:1:NEWS:", "sources": ["iptv:dedicated:42"],
+         "name": "News", "channel_number": 7, "folders": ["sat", "iptv"],
+         "folder_sources": {"sat": "1:0:1:NEWS:", "iptv": "iptv:dedicated:42"}},
+        {"ref": "iptv:other:99", "name": "Hidden", "folders": ["iptv"]},
+    ]
+    monkeypatch.setattr(xtream_config, "get_settings", lambda: settings)
+    monkeypatch.setattr(xtream_config, "verify_credentials",
+                        lambda user, pwd: settings["enabled"] and
+                        (user, pwd) == ("gateway", "gateway-pass"))
+    monkeypatch.setattr(xtream_gateway.iptv, "get_providers", lambda: [provider])
+    monkeypatch.setattr(xtream_gateway, "get_channel_folders", lambda: folders)
+    monkeypatch.setattr(xtream_gateway, "get_favorites", lambda: favorites)
+    monkeypatch.setattr(iptv_catalog, "get_live_item",
+                        lambda pid, ident: {"id": ident, "extension": "ts"})
+    monkeypatch.setattr(epg, "get_epg_xml", lambda: (
+        '<tv><channel id="1_0_1_NEWS_"/><channel id="hidden"/>'
+        '<programme channel="1_0_1_NEWS_"/><programme channel="hidden"/></tv>'))
+    return settings, provider, folders, favorites
+
+
+def _api(server, action="", **params):
+    query = {"username": "gateway", "password": "gateway-pass", **params}
+    if action:
+        query["action"] = action
+    status, body = http(server + "/player_api.php?" + urllib.parse.urlencode(query))
+    return status, json.loads(body)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, message, headers, new_url):
+        return None
+
+
+def _response(url, method="GET"):
+    opener = urllib.request.build_opener(_NoRedirect)
+    request = urllib.request.Request(url, method=method)
+    try:
+        with opener.open(request, timeout=10) as response:
+            return response.status, response.headers
+    except urllib.error.HTTPError as error:
+        return error.code, error.headers
+
+
+def test_xtream_live_tv_selection_auth_and_xmltv(server, gateway):
+    status, auth = _api(server)
+    assert status == 200 and auth["user_info"]["auth"] == 1
+    status, categories = _api(server, "get_live_categories")
+    assert status == 200 and {item["category_name"] for item in categories} == {"Satellite", "IPTV"}
+    status, streams = _api(server, "get_live_streams")
+    assert status == 200 and len(streams) == 2
+    assert all(stream["name"] == "News" for stream in streams)
+    assert len({stream["epg_channel_id"] for stream in streams}) == 2
+    assert "provider-pass" not in json.dumps(streams)
+    sat = next(category for category in categories if category["category_name"] == "Satellite")
+    status, selected = _api(server, "get_live_streams", category_id=sat["category_id"])
+    assert status == 200 and len(selected) == 1
+    status, guide = http(server + "/xmltv.php?username=gateway&password=gateway-pass")
+    root = ET.fromstring(guide)
+    assert status == 200 and "hidden" not in guide
+    assert {node.get("id") for node in root.findall("channel")} == {
+        stream["epg_channel_id"] for stream in streams}
+    assert {node.get("channel") for node in root.findall("programme")} == {
+        stream["epg_channel_id"] for stream in streams}
+    assert http(server + "/player_api.php?username=gateway&password=bad")[0] == 401
+    assert http(server + "/xmltv.php?username=gateway&password=bad")[0] == 401
+    gateway[0]["enabled"] = False
+    assert http(server + "/player_api.php?username=gateway&password=gateway-pass")[0] == 401
+
+
+def test_xtream_live_redirects_sat_and_iptv_without_media_proxy(server, gateway):
+    _, categories = _api(server, "get_live_categories")
+    for category in categories:
+        _, streams = _api(server, "get_live_streams", category_id=category["category_id"])
+        stream_id = streams[0]["stream_id"]
+        path = f"/live/gateway/gateway-pass/{stream_id}.ts"
+        status, headers = _response(server + path)
+        assert status == 302 and headers["Cache-Control"] == "no-store"
+        if category["category_name"] == "IPTV":
+            assert headers["Location"].startswith("https://provider.invalid/live/")
+        else:
+            assert headers["Location"].startswith("/stream?")
+            assert "profile=jellyfin" in headers["Location"]
+        assert _response(server + path, "HEAD")[0] == 302
+        assert _response(server + path.replace("gateway-pass", "wrong"))[0] == 401
+    gateway[1]["record"] = True
+    assert http(server + "/player_api.php?username=gateway&password=gateway-pass"
+                "&action=get_live_streams")[0] == 503
+
+
+def test_xtream_sat_redirect_serves_raw_shared_tuner(server, gateway, monkeypatch):
+    from e2proxy import http_proxy, receivers
+
+    ref = "1:0:1:NEWS:"
+    monkeypatch.setattr(http_proxy, "get_channels", lambda: [{"ref": ref, "name": "News"}])
+    monkeypatch.setattr(http_proxy, "get_device_profile", lambda name: {
+        "transcode_profile": "pass", "receiver": "auto", "shared_stream": True})
+    monkeypatch.setattr(http_proxy, "get_transcode_profile",
+                        lambda name: {"codec": "pass", "label": "pass"})
+    monkeypatch.setattr(http_proxy, "get_free_receiver", lambda *args, **kwargs: "rx1")
+    monkeypatch.setattr(http_proxy, "zap_with_failover", lambda rid, epoch, *args, **kwargs: (rid, epoch))
+    monkeypatch.setattr(http_proxy, "open_shared_passthrough", lambda rid, service_ref: object())
+    monkeypatch.setattr(http_proxy, "stream_shared_passthrough",
+                        lambda subscription, rid, service_ref, wfile, *args, **kw: wfile.write(b"raw-sat"))
+    with receivers.receiver_lock:
+        receivers._receiver_state["rx1"] = None
+    _, categories = _api(server, "get_live_categories")
+    sat = next(category for category in categories if category["category_name"] == "Satellite")
+    stream_id = _api(server, "get_live_streams", category_id=sat["category_id"])[1][0]["stream_id"]
+    status, body = http(server + f"/live/gateway/gateway-pass/{stream_id}.ts")
+    assert status == 200 and body == "raw-sat"
+    assert receivers._receiver_state["rx1"] is None
+
+
+def test_private_client_restriction():
+    from e2proxy.xtream_gateway import _direct_private_client, _private_client
+
+    assert _private_client("127.0.0.1") and _private_client("10.2.3.4")
+    assert _private_client("::ffff:192.168.1.1")
+    assert not _private_client("8.8.8.8") and not _private_client("invalid")
+    assert not _direct_private_client("127.0.0.1", {"X-Forwarded-For": "8.8.8.8"})
+
+
+def test_xtream_selection_errors_fail_closed(server, gateway, monkeypatch):
+    from e2proxy import iptv_catalog, xtream_gateway
+
+    url = server + "/player_api.php?username=gateway&password=gateway-pass&action=get_live_streams"
+    monkeypatch.setattr(iptv_catalog, "get_live_item", lambda provider_id, item_id: None)
+    assert http(url)[0] == 503
+    monkeypatch.setattr(iptv_catalog, "get_live_item",
+                        lambda provider_id, item_id: {"extension": "ts"})
+    monkeypatch.setattr(xtream_gateway, "_stable_id", lambda *args: 1)
+    assert http(url)[0] == 503
+
+
+def test_xtream_guide_limit_fails_instead_of_truncating(server, gateway, monkeypatch):
+    from e2proxy import xtream_gateway
+
+    monkeypatch.setattr(xtream_gateway, "MAX_GUIDE_BYTES", 20)
+    status, body = http(server + "/xmltv.php?username=gateway&password=gateway-pass")
+    assert status == 503 and "<tv" not in body
+
+
+def test_xtream_vod_folders_selected_media_and_revocation(server, gateway, monkeypatch):
+    from e2proxy import iptv_vod
+
+    snapshot = {
+        "folders": [{"id": "movies", "kind": "movie", "name": "Movies"},
+                    {"id": "family", "kind": "movie", "name": "Family"},
+                    {"id": "shows", "kind": "series", "name": "Shows"}],
+        "movies": [{"id": "42", "name": "Demo Movie", "extension": "mp4",
+                    "folder_ids": ["movies", "family"]}],
+        "series": [{"id": "7", "name": "Demo Show", "folder_ids": ["shows"]}],
+        "episodes": [{"id": "101", "series_id": "7", "name": "Pilot", "season": 1,
+                      "episode": 1, "extension": "mkv", "folder_ids": ["shows"]}],
+    }
+    monkeypatch.setattr(iptv_vod, "get_vod_snapshot", lambda provider_id: snapshot)
+    _, movie_categories = _api(server, "get_vod_categories")
+    _, show_categories = _api(server, "get_series_categories")
+    assert {item["category_name"] for item in movie_categories} == {"Movies", "Family"}
+    assert [item["category_name"] for item in show_categories] == ["Shows"]
+    _, movies = _api(server, "get_vod_streams",
+                     category_id=movie_categories[0]["category_id"])
+    assert len(movies) == 1 and movies[0]["container_extension"] == "mp4"
+    movie_id = movies[0]["stream_id"]
+    _, details = _api(server, "get_vod_info", vod_id=movie_id)
+    assert details["movie_data"]["stream_id"] == movie_id
+    _, shows = _api(server, "get_series", category_id=show_categories[0]["category_id"])
+    assert len(shows) == 1 and shows[0]["name"] == "Demo Show"
+    revision = shows[0]["last_modified"]
+    assert _api(server, "get_series")[1][0]["last_modified"] == revision
+    snapshot["episodes"].append({"id": "102", "series_id": "7", "name": "Second",
+                                 "season": 1, "episode": 2, "extension": "mkv",
+                                 "folder_ids": ["shows"]})
+    assert _api(server, "get_series")[1][0]["last_modified"] != revision
+    snapshot["episodes"].reverse()
+    updated_revision = _api(server, "get_series")[1][0]["last_modified"]
+    snapshot["episodes"].reverse()
+    assert _api(server, "get_series")[1][0]["last_modified"] == updated_revision
+    snapshot["episodes"].pop()
+    assert _api(server, "get_series")[1][0]["last_modified"] == revision
+    _, series = _api(server, "get_series_info", series_id=shows[0]["series_id"])
+    episode = series["episodes"]["1"][0]
+    assert episode["title"] == "Pilot" and episode["episode_num"] == 1
+    movie_url = f"/movie/gateway/gateway-pass/{movie_id}.mp4"
+    episode_url = f"/series/gateway/gateway-pass/{episode['id']}.mkv"
+    for path, kind in ((movie_url, "movie"), (episode_url, "series")):
+        status, headers = _response(server + path)
+        assert status == 302 and headers["Location"].startswith(f"https://provider.invalid/{kind}/")
+        assert _response(server + path, "HEAD")[0] == 302
+        assert _response(server + path.replace("gateway-pass", "wrong"))[0] == 401
+    snapshot["movies"].clear()
+    snapshot["episodes"].clear()
+    assert _response(server + movie_url)[0] == 404
+    assert _response(server + episode_url)[0] == 404
+
+
+def test_xtream_uses_real_provider_scoped_vod_selections(server, gateway, monkeypatch, tmp_path):
+    from e2proxy import iptv, iptv_vod
+    from e2proxy.extensions import Request
+
+    monkeypatch.setattr(iptv, "DATA_DIR", str(tmp_path))
+    with iptv_vod._db() as db, db:
+        db.execute("INSERT INTO movies VALUES ('dedicated','42','Selected movie','mp4')")
+        db.execute("INSERT INTO movies VALUES ('other','43','Other account','mp4')")
+        db.execute("""INSERT INTO series_rules VALUES
+                   ('dedicated','7','Selected show','all','[]','[]')""")
+        db.execute("""INSERT INTO episodes VALUES
+                   ('dedicated','7','101','Selected episode',1,1,'mkv')""")
+    for kind, ident, folder in (("movie", "42", "movies"), ("series", "7", "series")):
+        request = Request("POST", "", {}, {"kind": kind, "id": ident,
+                          "provider_id": "dedicated", "folder_ids": [folder]}, "127.0.0.1")
+        assert iptv_vod.assign_folders(request)["ok"]
+    _, movies = _api(server, "get_vod_streams")
+    _, series = _api(server, "get_series")
+    assert [item["name"] for item in movies] == ["Selected movie"]
+    assert [item["name"] for item in series] == ["Selected show"]
+    assert _api(server, "get_series_info", series_id=series[0]["series_id"])[1][
+        "episodes"]["1"][0]["title"] == "Selected episode"
+
+
+def test_xtream_exception_does_not_log_credentials(server, monkeypatch, caplog):
+    from e2proxy import xtream_gateway
+
+    def broken(handler, parsed):
+        raise ValueError("provider-pass gateway-pass")
+
+    monkeypatch.setattr(xtream_gateway, "handle", broken)
+    status, body = http(server + "/live/gateway/gateway-pass/1.ts")
+    assert status == 500 and "gateway-pass" not in body
+    assert "gateway-pass" not in caplog.text and "provider-pass" not in caplog.text
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
+                    reason="ffmpeg and ffprobe are required for playback verification")
+def test_ffprobe_follows_live_movie_and_series_redirects(server, gateway, monkeypatch):
+    from e2proxy import iptv_vod
+
+    encoded = subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=64x64:r=5",
+         "-t", "1", "-c:v", "mpeg2video", "-f", "mpegts", "pipe:1"],
+        capture_output=True, timeout=30, check=True).stdout
+    accesses = []
+
+    class Provider(http_server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            accesses.append(self.path.split("/")[1])
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp2t")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+        def log_message(self, fmt, *args):
+            pass
+
+    upstream = http_server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+    thread.start()
+    gateway[1]["jellyfin_url"] = f"http://127.0.0.1:{upstream.server_port}"
+    from e2proxy import xtream_gateway
+    monkeypatch.setattr(xtream_gateway, "_provider", lambda settings: gateway[1])
+    monkeypatch.setattr(iptv_vod, "get_vod_snapshot", lambda provider_id: {
+        "folders": [{"id": "m", "kind": "movie", "name": "Movies"},
+                    {"id": "s", "kind": "series", "name": "Shows"}],
+        "movies": [{"id": "42", "name": "Movie", "extension": "ts", "folder_ids": ["m"]}],
+        "series": [{"id": "7", "name": "Show", "folder_ids": ["s"]}],
+        "episodes": [{"id": "101", "series_id": "7", "name": "Episode",
+                      "season": 1, "episode": 1, "extension": "ts", "folder_ids": ["s"]}],
+    })
+    try:
+        _, categories = _api(server, "get_live_categories")
+        iptv_folder = next(c["category_id"] for c in categories if c["category_name"] == "IPTV")
+        live = _api(server, "get_live_streams", category_id=iptv_folder)[1][0]["stream_id"]
+        movie = _api(server, "get_vod_streams")[1][0]["stream_id"]
+        series_id = _api(server, "get_series")[1][0]["series_id"]
+        episode = _api(server, "get_series_info", series_id=series_id)[1]["episodes"]["1"][0]["id"]
+        for kind, ident in (("live", live), ("movie", movie), ("series", episode)):
+            path = f"/{kind}/gateway/gateway-pass/{ident}.ts"
+            result = subprocess.run(
+                ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type",
+                 "-of", "json", server + path], capture_output=True, timeout=30)
+            assert result.returncode == 0
+            assert any(item.get("codec_type") == "video"
+                       for item in json.loads(result.stdout)["streams"])
+        assert accesses == ["live", "movie", "series"]
+    finally:
+        upstream.shutdown()
+        upstream.server_close()
+        thread.join(timeout=5)

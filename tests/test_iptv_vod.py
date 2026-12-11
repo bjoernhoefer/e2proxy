@@ -3,6 +3,7 @@ import html.parser
 import http.server
 import json
 import re
+import sqlite3
 import threading
 import time
 import urllib.parse
@@ -13,6 +14,133 @@ import pytest
 from conftest import http as http_request
 
 MEDIA = b"0123456789"
+
+
+def test_vod_folder_migration_and_bounded_provider_snapshot(monkeypatch, tmp_path):
+    from e2proxy import iptv, iptv_vod
+    monkeypatch.setattr(iptv, "DATA_DIR", str(tmp_path))
+    with sqlite3.connect(tmp_path / "iptv_plex.sqlite3") as db:
+        db.execute("""CREATE TABLE movies
+            (provider TEXT,item_id TEXT,name TEXT,extension TEXT,PRIMARY KEY(provider,item_id))""")
+        db.execute("""CREATE TABLE series_rules
+            (provider TEXT,series_id TEXT,name TEXT,mode TEXT,seasons TEXT,episodes TEXT,
+             PRIMARY KEY(provider,series_id))""")
+        db.execute("""CREATE TABLE episodes
+            (provider TEXT,series_id TEXT,episode_id TEXT,name TEXT,season INTEGER,episode INTEGER,
+             extension TEXT,PRIMARY KEY(provider,series_id,episode_id))""")
+        db.execute("INSERT INTO movies VALUES ('p','1','Film','mp4')")
+        db.execute("INSERT INTO movies VALUES ('other','2','Other','mkv')")
+        db.execute("INSERT INTO series_rules VALUES ('p','3','Show','all','[]','[]')")
+        db.execute("INSERT INTO episodes VALUES ('p','3','4','Pilot',1,2,'mkv')")
+    snapshot = iptv_vod.get_vod_snapshot("p")
+    assert snapshot["folders"] == [
+        {"id": "movies", "kind": "movie", "name": "Movies", "position": 0},
+        {"id": "series", "kind": "series", "name": "Series", "position": 0}]
+    assert snapshot["movies"] == [{"provider_id": "p", "id": "1", "item_id": "1",
+                                   "name": "Film", "extension": "mp4", "folder_ids": ["movies"]}]
+    assert snapshot["series"][0]["folder_ids"] == ["series"]
+    assert snapshot["episodes"] == [{"provider_id": "p", "id": "4", "item_id": "4",
+        "series_id": "3", "name": "Pilot", "extension": "mkv", "season": 1,
+        "episode": 2, "folder_ids": ["series"]}]
+    assert iptv_vod.get_vod_snapshot("other")["series"] == []
+    with pytest.raises(ValueError):
+        iptv_vod.get_vod_snapshot("../invalid")
+    monkeypatch.setattr(iptv_vod, "MAX_EXPORT_FILES", 3)
+    with pytest.raises(ValueError, match="row limit"):
+        iptv_vod.get_vod_snapshot("p")
+
+
+def test_vod_folder_management_and_assignment(server, provider):
+    from e2proxy import iptv_vod
+    pid = provider["id"]
+    def post(path, payload):
+        status, body = http_request(server + "/api/iptv/plex/" + path, "POST", payload)
+        return status, json.loads(body)
+    assert post("movie", {"provider_id": pid, "id": "42", "selected": True})[0] == 200
+    assert post("series", {"provider_id": pid, "id": "7", "mode": "all"})[0] == 200
+    status, result = post("folders", {"action": "create", "kind": "movie", "name": "<Test>"})
+    assert status == 200
+    folder = result["id"]
+    assert post("folders", {"action": "create", "kind": "movie", "name": "<test>"})[0] == 400
+    assert post("folders", {"action": "rename", "kind": "movie", "id": folder, "name": "  "})[0] == 400
+    assert post("folders", {"action": "reorder", "kind": "movie", "ids": [folder, folder]})[0] == 400
+    assert post("folders", {"action": "reorder", "kind": "movie", "ids": [folder, "movies"]})[0] == 200
+    payload = {"kind": "movie", "provider_id": pid, "id": "42", "folder_ids": [folder]}
+    assert post("folder-assignment", {**payload, "folder_ids": []})[0] == 400
+    assert post("folder-assignment", {**payload, "folder_ids": ["series"]})[0] == 400
+    assert post("folder-assignment", {**payload, "id": "43"})[0] == 404
+    assert post("folder-assignment", payload)[0] == 200
+    assert iptv_vod.get_vod_snapshot(pid)["movies"][0]["folder_ids"] == [folder]
+    status, series_folder = post("folders", {"action": "create", "kind": "series", "name": "Drama"})
+    assert status == 200
+    series_folder = series_folder["id"]
+    assert post("folder-assignment", {"kind": "series", "provider_id": pid, "id": "7",
+                                     "folder_ids": ["series", series_folder]})[0] == 200
+    assert post("series", {"provider_id": pid, "id": "7", "mode": "custom",
+                           "seasons": [1], "episodes": []})[0] == 200
+    snapshot = iptv_vod.get_vod_snapshot(pid)
+    assert snapshot["series"][0]["folder_ids"] == ["series", series_folder]
+    assert [episode["id"] for episode in snapshot["episodes"]] == ["101"]
+    assert snapshot["episodes"][0]["folder_ids"] == ["series", series_folder]
+    assert post("folders", {"action": "delete", "kind": "series", "id": series_folder})[0] == 200
+    assert iptv_vod.get_vod_snapshot(pid)["series"][0]["folder_ids"] == ["series"]
+    assert post("movie", {"provider_id": pid, "id": "42", "selected": True})[0] == 200
+    assert iptv_vod.get_vod_snapshot(pid)["movies"][0]["folder_ids"] == [folder]
+    assert post("folders", {"action": "delete", "kind": "movie", "id": "movies"})[0] == 400
+    assert post("folders", {"action": "delete", "kind": "movie", "id": folder})[0] == 200
+    assert iptv_vod.get_vod_snapshot(pid)["movies"][0]["folder_ids"] == ["movies"]
+    assert post("movie", {"provider_id": pid, "id": "42", "selected": False})[0] == 200
+    assert post("movie", {"provider_id": pid, "id": "42", "selected": True})[0] == 200
+    assert iptv_vod.get_vod_snapshot(pid)["movies"][0]["folder_ids"] == ["movies"]
+
+
+def test_hourly_xtream_refresh_only_dedicated_selected_series(monkeypatch, iptv_store):
+    from e2proxy import iptv_vod, xtream_config
+    with iptv_vod._db() as db, db:
+        db.executemany("INSERT INTO series_rules VALUES (?,?,?,'all','[]','[]')",
+                       [("p", "1", "One"), ("other", "2", "Two")])
+    fetched = []
+    monkeypatch.setattr(iptv_vod, "_providers", lambda: {
+        "p": {"id": "p"}, "other": {"id": "other"}})
+    def load(provider, series_id):
+        fetched.append((provider["id"], series_id))
+        return {"name": "Updated", "episodes": [
+            {"id": "101", "name": "New", "season": 1, "episode": 1, "extension": "mp4"}]}
+    monkeypatch.setattr(iptv_vod, "_load_series", load)
+    settings = {"enabled": False, "provider_id": "p"}
+    monkeypatch.setattr(xtream_config, "get_settings", lambda: settings)
+    iptv_vod._refresh_xtream_series()
+    assert fetched == []
+    settings["enabled"] = True
+    iptv_vod._refresh_xtream_series()
+    deadline = time.monotonic() + 5
+    while iptv_vod._refresh_status["running"] and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not iptv_vod._refresh_status["running"]
+    assert fetched == [("p", "1")]
+    assert [ep["id"] for ep in iptv_vod.get_vod_snapshot("p")["episodes"]] == ["101"]
+    assert iptv_vod.get_vod_snapshot("other")["episodes"] == []
+    with iptv_vod._refresh_lock:
+        iptv_vod._refresh_xtream_series()
+    assert fetched == [("p", "1")]
+
+
+def test_hourly_refresh_waits_before_first_run_and_survives_errors(monkeypatch, caplog):
+    from e2proxy import iptv_vod
+    events = []
+    def sleep(seconds):
+        events.append(seconds)
+        if len(events) == 3:
+            raise StopIteration
+    def refresh():
+        events.append("refresh")
+        raise RuntimeError("test")
+    monkeypatch.setattr(iptv_vod.time, "sleep", sleep)
+    monkeypatch.setattr(iptv_vod, "_refresh_xtream_series", refresh)
+    with pytest.raises(StopIteration):
+        iptv_vod._hourly_refresh()
+    assert events == [3600, "refresh", 3600]
+    assert "hourly Xtream refresh failed" in caplog.text
 
 
 @pytest.fixture

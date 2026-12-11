@@ -289,6 +289,57 @@ window.onerror = message => { document.body.dataset.uiError = message; };
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
                     reason="headless Chrome/Chromium not installed")
+def test_main_page_iptv_capacity_and_unavailable_provider(monkeypatch, tmp_path):
+    from e2proxy.webui import page_main
+
+    monkeypatch.setattr(page_main, "get_favorites", lambda: [])
+    html = page_main.build_web_ui([])
+    stub = """
+<script>
+window.fetch = async (url, options) => {
+  if (url === '/api/iptv/providers')
+    return {ok:true, json:async () => ({providers:[{id:'p',name:'Available'},
+                                                   {id:'q',name:'Offline'}]})};
+  if (url === '/api/iptv/test') {
+    const id = JSON.parse(options.body).id;
+    return id === 'p'
+      ? {ok:true, json:async () => ({ok:true, details:{active_connections:1,max_connections:2}})}
+      : {ok:false, json:async () => ({ok:false})};
+  }
+  return {ok:true, json:async () => ({receivers:[],bouquets:[]})};
+};
+</script>
+"""
+    probe = """
+<script>
+(async () => {
+  await new Promise(resolve => setTimeout(resolve, 200));
+  const slots = document.getElementById('iptv-slots').textContent;
+  document.body.dataset.iptvResult = [
+    slots.includes('Available: 1/2'),
+    slots.includes('Offline: unknown'),
+    slots.includes('consumers not reported')
+  ].join(',');
+})();
+</script>
+"""
+    page = tmp_path / "main-slots.html"
+    page.write_text(html.replace("</head>", stub + "</head>").replace("</body>", probe + "</body>"),
+                    encoding="utf-8")
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    result = subprocess.run(
+        [browser, "--headless", "--no-sandbox", "--disable-gpu",
+         "--disable-dev-shm-usage", "--host-resolver-rules=MAP * ~NOTFOUND",
+         f"--user-data-dir={tmp_path / 'chrome'}", "--virtual-time-budget=3000",
+         "--dump-dom", page.as_uri()],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr[-1500:]
+    assert 'data-iptv-result="true,true,true"' in result.stdout, result.stdout[-3000:]
+
+
+@pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
+                    reason="headless Chrome/Chromium not installed")
 def test_main_page_adds_iptv_favorite_without_starting_playback(monkeypatch, tmp_path):
     from e2proxy.webui import page_main
 
@@ -490,6 +541,8 @@ window.failEdit = false;
 window.changes = [];
 window.selection = {
   ok:true, providers:[{id:'p1',name:'First'}, {id:'p2',name:'Second'}],
+  folders:[{id:'movies',kind:'movie',name:'Movies',items:[]},
+    {id:'series',kind:'series',name:'Series',items:[]}],
   movies:[{id:'42',provider_id:'p1',provider_name:'First',name:'Movie'}],
   series:[{id:'7',provider_id:'p2',provider_name:'Second',name:'Show',
     mode:'all',seasons:[],episodes:[]}],
@@ -609,6 +662,80 @@ window.onerror = message => { document.body.dataset.uiError = message; };
     )
     assert result.returncode == 0, result.stderr[-1500:]
     assert 'data-ui-result="true,true,true,true,true,true,true,true,true,true"' in result.stdout, result.stdout[-3000:]
+
+
+@pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
+                    reason="headless Chrome/Chromium not installed")
+def test_vod_folders_assignment_and_safe_rendering_in_browser(tmp_path):
+    from e2proxy.webui.page_iptv import build_iptv_ui
+
+    stub = """
+<script>
+localStorage.setItem('lang', 'en');
+window.selection = {ok:true, providers:[], movies:[{id:'42',provider_id:'p',
+  provider_name:'Provider',name:'<img src=x onerror=alert(1)>'}], series:[],
+  folders:[{id:'movies',kind:'movie',name:'<b>Default</b>',
+    items:[{id:'42',provider_id:'p'}]},
+    {id:'custom',kind:'movie',name:'Other',items:[]},
+    {id:'series',kind:'series',name:'Series',items:[]}],
+  plexfs_path:'/iptv/plexfs/',pending_sizes:0,active_streams:0,max_streams:1,
+  section_id:'',refresh:{running:false}};
+window.calls = [];
+window.fetch = async (url, options) => {
+  if (!options) return {ok:true,json:async () => structuredClone(window.selection)};
+  const body = JSON.parse(options.body);
+  window.calls.push(body);
+  if (url.endsWith('folder-assignment')) {
+    for (const folder of window.selection.folders) {
+      folder.items = body.folder_ids.includes(folder.id) ? [{id:'42',provider_id:'p'}] : [];
+    }
+  }
+  return {ok:true,json:async () => ({ok:true})};
+};
+</script>
+"""
+    probe = """
+<script>
+window.onerror = message => { document.body.dataset.uiError = message; };
+(async () => {
+  const tick = () => new Promise(resolve => setTimeout(resolve, 30));
+  try {
+    await tick();
+    const root = document.getElementById('vod-selected');
+    const results = [!document.querySelector('#vod-folders b') && !root.querySelector('img'),
+      document.getElementById('vod-folders').textContent.includes('<b>Default</b>')];
+    [...root.querySelectorAll('button')].find(b => b.textContent === 'Assign folders').click();
+    let boxes = root.querySelectorAll('.folder-assignment input');
+    boxes[0].click();
+    root.querySelector('.folder-assignment button').click();
+    await tick();
+    results.push(window.calls.length === 0 &&
+      document.getElementById('vod-selection-status').textContent.includes('at least one'));
+    boxes[1].click();
+    await loadState();
+    results.push(root.querySelectorAll('.folder-assignment input')[1].checked);
+    root.querySelector('.folder-assignment button').click();
+    await tick();
+    results.push(window.calls.length === 1 && window.calls[0].provider_id === 'p' &&
+      JSON.stringify(window.calls[0].folder_ids) === '["custom"]');
+    document.body.dataset.uiResult = results.join(',');
+  } catch (error) { document.body.dataset.uiError = error.stack || String(error); }
+})();
+</script>
+"""
+    page = tmp_path / "vod-folders.html"
+    page.write_text(build_iptv_ui().replace("</head>", stub + "</head>")
+                    .replace("</body>", probe + "</body>"), encoding="utf-8")
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    result = subprocess.run(
+        [browser, "--headless", "--no-sandbox", "--disable-gpu",
+         "--disable-dev-shm-usage", "--host-resolver-rules=MAP * ~NOTFOUND",
+         f"--user-data-dir={tmp_path / 'chrome'}", "--virtual-time-budget=3000",
+         "--dump-dom", page.as_uri()],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr[-1500:]
+    assert 'data-ui-result="true,true,true,true,true"' in result.stdout, result.stdout[-3000:]
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
