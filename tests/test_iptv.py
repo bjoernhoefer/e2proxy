@@ -65,6 +65,33 @@ def test_server_change_requires_password(server, iptv_store):
     assert json.loads(iptv_store.read_text())["providers"][0]["url"] == "https://provider.example"
 
 
+def test_provider_urls_switch_and_legacy_migration(server, iptv_store):
+    iptv_store.write_text(json.dumps({"url": "https://one.example", "username": "demo",
+                                     "password": "secret", "expires": ""}))
+    old = json.loads(http(server + "/api/iptv/providers")[1])["providers"][0]
+    assert old["urls"] == ["https://one.example"]
+    old.update(password="", urls=["https://one.example", "https://two.example"])
+    assert http(server + "/api/iptv/providers", "POST", old)[0] == 400
+    old["password"] = "secret"
+    assert http(server + "/api/iptv/providers", "POST", old)[0] == 200
+    old.update(password="", url="https://two.example")
+    status, body = http(server + "/api/iptv/providers", "POST", old)
+    result = json.loads(body)["provider"]
+    assert status == 200 and result["url"] == "https://two.example"
+    assert result["urls"] == ["https://one.example", "https://two.example"]
+    assert json.loads(iptv_store.read_text())["providers"][0]["password"] == "secret"
+    old["urls"] = ["https://one.example"]
+    assert http(server + "/api/iptv/providers", "POST", old)[0] == 400
+    old["urls"] = ["https://two.example", "https://two.example/"]
+    assert http(server + "/api/iptv/providers", "POST", old)[0] == 400
+    old["urls"] = ["https://two.example", "https://user:pass@bad.example"]
+    assert http(server + "/api/iptv/providers", "POST", old)[0] == 400
+    old["urls"] = ["https://two.example"] * 17
+    assert http(server + "/api/iptv/providers", "POST", old)[0] == 400
+    stored = json.loads(iptv_store.read_text())["providers"][0]
+    assert stored["url"] == "https://two.example" and len(stored["urls"]) == 2
+
+
 def test_legacy_migration_multiple_providers_and_roles(server, iptv_store):
     iptv_store.write_text(json.dumps({"url": "https://old.example", "username": "alice",
                                      "password": "old-secret", "expires": ""}))
@@ -373,6 +400,10 @@ def test_connection_uses_saved_credentials_and_rejects_redirects(server, iptv_st
         assert http(server + "/api/iptv/settings", "POST", account)[0] == 200
         assert http(server + "/api/iptv/test", "POST", {})[0] == 502
         assert len(requests) == 2
+        account.update(url=base, password="")
+        assert http(server + "/api/iptv/settings", "POST", account)[0] == 200
+        assert http(server + "/api/iptv/test", "POST", {})[0] == 200
+        assert urllib.parse.urlsplit(requests[-1]).path == "/player_api.php"
     finally:
         provider.shutdown()
         provider.server_close()

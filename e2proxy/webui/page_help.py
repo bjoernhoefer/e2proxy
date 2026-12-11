@@ -94,6 +94,12 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v7.2</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-11</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)">IPTV-Anbieter stehen in aufklappbaren Zeilen. Mehrere Server-URLs je Anbieter lassen sich speichern und der aktive Server manuell wechseln; bestehende IDs und die separate Jellyfin-URL bleiben erhalten. Die Gateway-Einstellungen benötigen im vertrauenswürdigen Netzwerk kein separates Admin-Token mehr; Clients authentifizieren sich weiterhin mit dem Gateway-Passwort.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v7.1</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-11</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)">Jellyfin-Playlist und XMLTV können auf SAT oder einen dedizierten IPTV-Anbieter gefiltert werden. Das optionale Xtream-Gateway bietet ausgewählte TV-, Film- und Serienordner; IPTV/VOD werden direkt zum Anbieter weitergeleitet, SAT bleibt Rohstream über e2proxy. Für die Einstellungen ist ein Admin-Token nötig; direkte Anbieter-Slots sind nicht erzwingbar und Zugangsdaten stehen in Weiterleitungen. Die Hauptseite zeigt die vom Anbieter gemeldeten Verbindungen, aber keine identifizierten Nutzer.</div>

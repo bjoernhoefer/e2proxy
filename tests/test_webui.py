@@ -471,7 +471,10 @@ window.onerror = (message) => { document.body.dataset.uiError = message; };
   try {
   await loadIptv();
   const before = window.detailCalls;
-  const panel = document.querySelector('#iptv-providers details');
+  const provider = document.querySelector('#iptv-providers > details');
+  provider.open = true;
+  await new Promise(resolve => setTimeout(resolve, 30));
+  const panel = provider.querySelector('details');
   panel.open = true;
   await new Promise(resolve => setTimeout(resolve, 30));
   const text = panel.textContent;
@@ -487,6 +490,10 @@ window.onerror = (message) => { document.body.dataset.uiError = message; };
   controls.forEach(el => { el.checked = ['iptv', 'recorder'].includes(el.value); });
   const limits = ['live','movies','series'].map(kind =>
     document.getElementById('iptv-catalog-limit-' + kind).value).join(',');
+  addIptvUrl('https://second.invalid');
+  const urls = Array.from(document.querySelectorAll('#iptv-urls input[type=url]')).map(el => el.value);
+  const radios = document.querySelectorAll('#iptv-urls input[type=radio]');
+  radios[1].click();
   await inspectIptvCatalog();
   await new Promise(resolve => setTimeout(resolve, 600));
   const measured = document.getElementById('iptv-catalog-status').textContent;
@@ -503,7 +510,10 @@ window.onerror = (message) => { document.body.dataset.uiError = message; };
     measured.includes('Channels, Movies, Series'), imported.includes('Catalogue imported.'),
     links.length === 4 && links.every(link => link.href.includes('/api/iptv/catalog/download?')),
     window.copiedUrl.includes('top-secret') && !panel.textContent.includes('top-secret'),
-    window.savedSchema === 'channels: stream_id'
+    window.savedSchema === 'channels: stream_id',
+    urls.join(',') === 'https://example.invalid,https://second.invalid',
+    radios[1].checked && !radios[0].checked,
+    provider.contains(document.getElementById('iptv-editor'))
   ].join(',');
   } catch (e) {
     document.body.dataset.uiError = e.stack || String(e);
@@ -523,7 +533,7 @@ window.onerror = (message) => { document.body.dataset.uiError = message; };
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr[-1500:]
-    assert 'data-ui-result="true,true,true,true,true,true,true,true,true,true,true,true,true,true,true"' in result.stdout, result.stdout[-2000:]
+    assert f'data-ui-result="{",".join(["true"] * 18)}"' in result.stdout, result.stdout[-2000:]
 
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),

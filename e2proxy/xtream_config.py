@@ -130,17 +130,6 @@ def save_settings_api(req):
         return {"ok": False, "error": "Private client required"}, 403
     if not isinstance(req.data, dict):
         return {"ok": False, "error": "Invalid settings fields"}, 400
-    expected = os.environ.get("E2PROXY_XTREAM_ADMIN_TOKEN", "")
-    supplied = req.data.get("admin_token", "")
-    if not expected:
-        return {"ok": False, "error": "Xtream admin token is not configured"}, 503
-    try:
-        valid = isinstance(supplied, str) and hmac.compare_digest(
-            supplied.encode("utf-8"), expected.encode("utf-8"))
-    except UnicodeError:
-        valid = False
-    if not valid:
-        return {"ok": False, "error": "Unauthorized"}, 401
     try:
         with _lock:
             try:
@@ -149,9 +138,8 @@ def save_settings_api(req):
                 log.error("Xtream settings file is invalid")
                 return {"ok": False, "error": "Could not read Xtream settings"}, 500
             payload = req.data
-            if not isinstance(payload, dict) or set(payload) - {
-                    "enabled", "username", "password", "provider_id", "max_connections",
-                    "admin_token"}:
+            if set(payload) - {"enabled", "username", "password", "provider_id",
+                               "max_connections"}:
                 raise ValueError("Invalid settings fields")
             data = dict(old)
             for key in ("username", "provider_id", "password"):
