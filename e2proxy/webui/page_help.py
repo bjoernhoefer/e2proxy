@@ -94,6 +94,12 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v7.3</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-11</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)">Der Container-Selbsttest verwendet ein isoliertes temporäres Datenverzeichnis. So können Favoriten- und Konfigurationsmigrationen beim Rollout keine produktiven Einstellungen überschreiben.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v7.2</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-11</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)">IPTV-Anbieter stehen in aufklappbaren Zeilen. Mehrere Server-URLs je Anbieter lassen sich speichern und der aktive Server manuell wechseln; bestehende IDs und die separate Jellyfin-URL bleiben erhalten. Die Gateway-Einstellungen benötigen im vertrauenswürdigen Netzwerk kein separates Admin-Token mehr; Clients authentifizieren sich weiterhin mit dem Gateway-Passwort.</div>

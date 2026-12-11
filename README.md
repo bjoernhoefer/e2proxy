@@ -861,6 +861,10 @@ Tests and CI use isolated data, not the Pi's configuration or credentials.
 
 ## Deployment
 
+The container selftest uses a temporary data directory for its synthetic checks;
+it must not modify the running installation's configuration or other persistent data.
+CI exercises the complete selftest against synthetic sentinel files to guard this.
+
 Rollouts are fully automated following the pi-ops standard
 ([`bjoernhoefer/raspberrypi_management`](https://github.com/bjoernhoefer/raspberrypi_management)):
 
