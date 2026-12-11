@@ -1,0 +1,428 @@
+"""Private Xtream-compatible metadata and redirect gateway for Jellyfin.
+
+The gateway does not relay IPTV/VOD bytes. Provider credentials appear in
+redirect responses, so access is restricted to private clients and configured
+gateway credentials. SAT uses the existing raw-TS /stream endpoint.
+"""
+import hashlib
+import ipaddress
+import json
+import re
+import threading
+import time
+import urllib.parse
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+
+from e2proxy import epg, iptv, iptv_catalog, iptv_vod
+from e2proxy.config import get_config
+from e2proxy.favorites import get_channel_folders, get_favorites, normalize_ref, source_refs
+from e2proxy.playlist import ref_to_tvg_id
+
+MAX_ITEMS = 50000
+MAX_GUIDE_BYTES = 32 * 1024 * 1024
+_SAFE_EXTENSION = re.compile(r"[A-Za-z0-9]{1,10}\Z")
+_PRIVATE_NETWORKS = tuple(ipaddress.ip_network(value) for value in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+    "127.0.0.0/8", "fc00::/7", "::1/128"))
+_epg_slot = threading.BoundedSemaphore(1)
+_auth_slot = threading.BoundedSemaphore(2)
+_work_slot = threading.BoundedSemaphore(1)
+
+
+def _private_client(address):
+    try:
+        ip = ipaddress.ip_address(address)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        return any(ip.version == network.version and ip in network for network in _PRIVATE_NETWORKS)
+    except ValueError:
+        return False
+
+
+def _direct_private_client(address, headers):
+    if headers and any(headers.get(name) for name in (
+            "Forwarded", "X-Forwarded-For", "X-Real-IP")):
+        return False
+    return _private_client(address)
+
+
+def _stable_id(kind, *parts):
+    key = "\0".join((kind, *parts)).encode("utf-8")
+    return int.from_bytes(hashlib.sha256(key).digest()[:4], "big") % 2147483646 + 1
+
+
+def _provider(settings):
+    ident = settings.get("provider_id")
+    if not ident:
+        return None
+    providers = iptv.get_providers()
+    provider = next((item for item in providers if item.get("id") == ident), None)
+    if (not provider or provider.get("jellyfin_mode") != "direct"
+            or not provider.get("jellyfin_url") or provider.get("stream")
+            or provider.get("record") or not provider.get("username")
+            or not provider.get("password")
+            or any(item.get("id") != ident and item.get("username") == provider["username"]
+                   for item in providers)):
+        raise ValueError("A dedicated direct IPTV provider is required")
+    if urllib.parse.urlsplit(provider["jellyfin_url"]).scheme != "https":
+        raise ValueError("Direct provider URL must use HTTPS")
+    return provider
+
+
+def _live_snapshot(provider):
+    folders = get_channel_folders()
+    favorites = get_favorites()
+    categories, streams, seen, folder_ids = [], [], {}, {}
+    provider_id = provider["id"] if provider else None
+    for folder in folders:
+        category_id = _stable_id("tv-folder", folder["id"])
+        if category_id in folder_ids and folder_ids[category_id] != folder["id"]:
+            raise ValueError("Live folder identifier collision")
+        folder_ids[category_id] = folder["id"]
+        categories.append({"category_id": str(category_id),
+                           "category_name": folder["name"], "parent_id": 0})
+        for favorite in favorites:
+            if folder["id"] not in favorite.get("folders", []):
+                continue
+            refs = source_refs(favorite)
+            override = (favorite.get("folder_sources") or {}).get(folder["id"])
+            primary = normalize_ref(favorite.get("ref", ""))
+            ordered = ([override] if override else
+                       list(dict.fromkeys([ref for ref in [primary, *refs] if ref])))
+            ref = next((value for value in ordered
+                        if not value.startswith("iptv:")
+                        or (provider_id and value.startswith(f"iptv:{provider_id}:"))), None)
+            if not ref:
+                continue
+            extension = "ts"
+            if ref.startswith("iptv:"):
+                _, _, item_id = ref.split(":", 2)
+                item = iptv_catalog.get_live_item(provider_id, item_id)
+                if not item:
+                    raise ValueError("Selected live stream is absent from the provider catalogue")
+                extension = item.get("extension") or "ts"
+                if not _SAFE_EXTENSION.fullmatch(extension):
+                    raise ValueError("Invalid selected live stream extension")
+            ident = _stable_id("live", folder["id"], favorite["ref"], ref)
+            key = (folder["id"], favorite["ref"], ref)
+            if ident in seen and seen[ident] != key:
+                raise ValueError("Live stream identifier collision")
+            seen[ident] = key
+            streams.append({"stream_id": ident, "category_id": str(category_id),
+                            "name": favorite.get("name") or ref,
+                            "num": favorite.get("channel_number", 0), "stream_type": "live",
+                            "stream_icon": "", "epg_channel_id": f"e2x-{ident}",
+                            "tv_archive": 0, "tv_archive_duration": 0,
+                            "_epg_id": ref_to_tvg_id(favorite["ref"]),
+                            "_ref": ref, "_extension": extension})
+            if len(streams) > MAX_ITEMS:
+                raise ValueError("Too many selected live channels")
+    return categories, streams
+
+
+def _public_live(stream):
+    return {key: value for key, value in stream.items() if not key.startswith("_")}
+
+
+def _vod_snapshot(provider):
+    if not provider:
+        return [], [], [], []
+    snapshot = iptv_vod.get_vod_snapshot(provider["id"])
+    categories, movies, series, episodes = [], [], [], []
+    category_ids = {}
+    seen = {}
+
+    def unique(kind, *key):
+        ident = _stable_id(kind, *key)
+        if (kind, ident) in seen and seen[(kind, ident)] != key:
+            raise ValueError("VOD identifier collision")
+        seen[(kind, ident)] = key
+        return ident
+
+    for folder in snapshot["folders"]:
+        kind = folder["kind"]
+        ident = unique("vod-folder", kind, folder["id"])
+        category_ids[(kind, folder["id"])] = str(ident)
+        categories.append({"category_id": str(ident), "category_name": folder["name"],
+                           "parent_id": 0, "_kind": kind})
+    for item in snapshot["movies"]:
+        if not _SAFE_EXTENSION.fullmatch(item["extension"] or ""):
+            raise ValueError("Invalid selected movie extension")
+        ident = unique("movie", provider["id"], item["id"])
+        for folder in item["folder_ids"]:
+            category = category_ids.get(("movie", folder))
+            if category:
+                movies.append({"num": len(movies) + 1, "name": item["name"],
+                               "stream_type": "movie", "stream_id": ident,
+                               "category_id": category, "stream_icon": "",
+                               "container_extension": item["extension"].lower(),
+                               "_item_id": item["id"]})
+    for item in snapshot["series"]:
+        for folder in item["folder_ids"]:
+            category = category_ids.get(("series", folder))
+            if category:
+                ident = unique("series", provider["id"], item["id"], folder)
+                series.append({"num": len(series) + 1, "name": item["name"],
+                               "series_id": ident, "category_id": category,
+                               "cover": "", "last_modified": "0", "_item_id": item["id"]})
+    exported_series = {item["_item_id"] for item in series}
+    for item in snapshot["episodes"]:
+        if item["series_id"] not in exported_series:
+            continue
+        if not _SAFE_EXTENSION.fullmatch(item["extension"] or ""):
+            raise ValueError("Invalid selected episode extension")
+        ident = unique("episode", provider["id"], item["series_id"], item["id"])
+        episodes.append({"id": str(ident), "episode_num": item["episode"],
+                         "season": item["season"], "title": item["name"],
+                         "container_extension": item["extension"].lower(),
+                         "info": {}, "_item_id": item["id"], "_series_id": item["series_id"]})
+    revisions = {}
+    for episode in episodes:
+        revisions.setdefault(episode["_series_id"], []).append(
+            (episode["id"], episode["season"], episode["episode_num"],
+             episode["title"], episode["container_extension"]))
+    for show in series:
+        # Jellyfin's incremental sync compares this timestamp before fetching episodes.
+        content = json.dumps(sorted(revisions.get(show["_item_id"], [])),
+                             ensure_ascii=True, separators=(",", ":")).encode("ascii")
+        revision = int.from_bytes(hashlib.sha256(content).digest()[:8], "big")
+        show["last_modified"] = str(revision % 4000000000 + 1)
+    if len(movies) + len(series) + len(episodes) > MAX_ITEMS:
+        raise ValueError("VOD selection exceeds row limit")
+    return categories, movies, series, episodes
+
+
+def _series_info(show, episodes):
+    groups = {}
+    for episode in episodes:
+        if episode["_series_id"] == show["_item_id"]:
+            groups.setdefault(str(episode["season"]), []).append(_public_live(episode))
+    seasons = [{"season_number": int(season), "name": f"Season {season}",
+                "episode_count": len(entries)} for season, entries in groups.items()]
+    return {"info": {"name": show["name"]}, "seasons": seasons, "episodes": groups}
+
+
+def _media_url(provider, kind, item_id, extension):
+    if not _SAFE_EXTENSION.fullmatch(extension or ""):
+        raise ValueError("Invalid media extension")
+    return "{}/{}/{}/{}/{}.{}".format(
+        provider["jellyfin_url"].rstrip("/"), kind,
+        urllib.parse.quote(provider["username"], safe=""),
+        urllib.parse.quote(provider["password"], safe=""),
+        urllib.parse.quote(item_id, safe=""), extension)
+
+
+def _live_url(stream, provider):
+    ref = stream["_ref"]
+    if ref.startswith("iptv:"):
+        _, _, ident = ref.split(":", 2)
+        return _media_url(provider, "live", ident, stream["_extension"])
+    return "/stream?" + urllib.parse.urlencode({"ref": ref, "profile": "jellyfin",
+                                                "name": stream["name"]})
+
+
+def _send_redirect(handler, location):
+    handler.send_response(302)
+    handler.send_header("Location", location)
+    handler.send_header("Cache-Control", "no-store")
+    handler.send_header("Content-Length", "0")
+    handler.send_header("Connection", "close")
+    handler.end_headers()
+
+
+def _send_xml(handler, text):
+    body = text.encode("utf-8")
+    handler.send_response(200)
+    handler.send_header("Content-Type", "application/xml; charset=utf-8")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.send_header("Cache-Control", "no-store")
+    handler.send_header("Connection", "close")
+    handler.end_headers()
+    if handler.command != "HEAD":
+        handler.wfile.write(body)
+
+
+def _account(settings, username, password):
+    cfg = get_config()
+    now = datetime.now(timezone.utc)
+    return {
+        "user_info": {"username": username, "password": password, "auth": 1,
+                      "status": "Active", "exp_date": None, "is_trial": "0",
+                      "max_connections": str(settings["max_connections"]),
+                      "allowed_output_formats": ["ts", "m3u8"]},
+        "server_info": {"url": cfg.get("proxy_host", "127.0.0.1"),
+                        "port": str(cfg.get("proxy_port", 8888)),
+                        "server_protocol": "http", "timezone": "UTC",
+                        "timestamp_now": int(time.time()),
+                        "time_now": now.strftime("%Y-%m-%d %H:%M:%S")},
+    }
+
+
+def _select_category(items, category):
+    return [item for item in items if not category or str(item["category_id"]) == category]
+
+
+def _query_api(handler, query, settings, username, password):
+    action = query.get("action", "")
+    if not action:
+        handler.send_json(_account(settings, username, password))
+        return
+    provider = _provider(settings)
+    if action in ("get_live_categories", "get_live_streams", "get_simple_data_table"):
+        categories, streams = _live_snapshot(provider)
+        if action == "get_live_categories":
+            handler.send_json(categories)
+        elif action == "get_live_streams":
+            handler.send_json([_public_live(item) for item in
+                               _select_category(streams, query.get("category_id", ""))])
+        else:
+            handler.send_json({"epg_listings": []})
+        return
+    vod_actions = ("get_vod_categories", "get_series_categories", "get_vod_streams",
+                   "get_series", "get_vod_info", "get_series_info")
+    if action in vod_actions:
+        categories, movies, series, episodes = _vod_snapshot(provider)
+        category = query.get("category_id", "")
+        if action in ("get_vod_categories", "get_series_categories"):
+            kind = "movie" if action == "get_vod_categories" else "series"
+            handler.send_json([_public_live(item) for item in categories if item["_kind"] == kind])
+        elif action == "get_vod_streams":
+            handler.send_json([_public_live(item) for item in _select_category(movies, category)])
+        elif action == "get_series":
+            handler.send_json([_public_live(item) for item in _select_category(series, category)])
+        elif action == "get_vod_info":
+            movie = next((item for item in movies
+                          if str(item["stream_id"]) == query.get("vod_id")), None)
+            if movie:
+                handler.send_json({"info": {"name": movie["name"]},
+                                   "movie_data": _public_live(movie)})
+            else:
+                handler.send_text("Not found", 404)
+        else:
+            show = next((item for item in series
+                         if str(item["series_id"]) == query.get("series_id")), None)
+            if show:
+                handler.send_json(_series_info(show, episodes))
+            else:
+                handler.send_text("Not found", 404)
+        return
+    handler.send_json({"error": "Unsupported Xtream action"}, 400)
+
+
+def _query_guide(handler, settings):
+    _, streams = _live_snapshot(_provider(settings))
+    if not _epg_slot.acquire(timeout=3):
+        handler.send_text("EPG filtering is busy", 503)
+        return
+    try:
+        xml = epg.get_epg_xml()
+        if not xml:
+            handler.send_text("EPG unavailable", 503)
+            return
+        filtered = epg.filter_epg_xml(xml, {stream["_epg_id"] for stream in streams})
+        root = ET.fromstring(filtered)
+        aliases = {}
+        for stream in streams:
+            aliases.setdefault(stream["_epg_id"], set()).add(stream["epg_channel_id"])
+        lines = ['<?xml version="1.0" encoding="UTF-8"?><tv generator-info-name="e2proxy">']
+        size = len(lines[0])
+        for node in root:
+            attribute = "id" if node.tag == "channel" else "channel"
+            original = node.get(attribute)
+            for alias in aliases.get(original, ()):
+                node.set(attribute, alias)
+                entry = ET.tostring(node, encoding="unicode")
+                size += len(entry.encode("utf-8"))
+                if size > MAX_GUIDE_BYTES:
+                    raise ValueError("Filtered guide exceeds size limit")
+                lines.append(entry)
+        lines.append("</tv>")
+    finally:
+        _epg_slot.release()
+    _send_xml(handler, "".join(lines))
+
+
+def handle(handler, parsed):
+    """Handle a private Xtream request; return False for unrelated routes."""
+    path = parsed.path
+    is_media = path.startswith(("/live/", "/movie/", "/series/"))
+    if path not in ("/player_api.php", "/xmltv.php") and not is_media:
+        return False
+    from e2proxy import xtream_config
+
+    if not _direct_private_client(handler.client_address[0], handler.headers):
+        handler.send_text("Private client required", 403)
+        return True
+    query = dict(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True))
+    if is_media:
+        parts = path.split("/")
+        if len(parts) != 5:
+            handler.send_text("Invalid request", 400)
+            return True
+        _, kind, user, password, filename = parts
+        username, password = urllib.parse.unquote(user), urllib.parse.unquote(password)
+    else:
+        username, password = query.get("username", ""), query.get("password", "")
+    if not _auth_slot.acquire(timeout=2):
+        handler.send_response(429)
+        handler.send_header("Retry-After", "2")
+        handler.send_header("Content-Length", "0")
+        handler.send_header("Connection", "close")
+        handler.end_headers()
+        return True
+    try:
+        authenticated = xtream_config.verify_credentials(username, password)
+    finally:
+        _auth_slot.release()
+    if not authenticated:
+        handler.send_text("Unauthorized", 401)
+        return True
+    settings = xtream_config.get_settings()
+    requires_snapshot = path != "/player_api.php" or bool(query.get("action"))
+    if requires_snapshot and not _work_slot.acquire(timeout=3):
+        handler.send_response(503)
+        handler.send_header("Retry-After", "3")
+        handler.send_header("Content-Length", "0")
+        handler.send_header("Connection", "close")
+        handler.end_headers()
+        return True
+    try:
+        if path == "/player_api.php":
+            if handler.command == "HEAD":
+                handler.send_text("Method not allowed", 405)
+            else:
+                _query_api(handler, query, settings, username, password)
+        elif path == "/xmltv.php":
+            _query_guide(handler, settings)
+        else:
+            match = re.fullmatch(r"([0-9]{1,10})\.([A-Za-z0-9]{1,10})", filename)
+            if not match:
+                handler.send_text("Invalid media identifier", 400)
+                return True
+            provider = _provider(settings)
+            if kind == "live":
+                _, streams = _live_snapshot(provider)
+                stream = next((item for item in streams if item["stream_id"] == int(match[1])), None)
+                if stream:
+                    _send_redirect(handler, _live_url(stream, provider))
+                else:
+                    handler.send_text("Not found", 404)
+            else:
+                _, movies, _, episodes = _vod_snapshot(provider)
+                items = movies if kind == "movie" else episodes
+                field = "stream_id" if kind == "movie" else "id"
+                item = next((item for item in items if str(item[field]) == match[1]), None)
+                if item:
+                    _send_redirect(handler, _media_url(
+                        provider, kind, item["_item_id"], item["container_extension"]))
+                else:
+                    handler.send_text("Not found", 404)
+    except (ValueError, KeyError) as error:
+        from e2proxy.logs import log
+        log.warning("Xtream gateway request failed: %s", type(error).__name__)
+        handler.send_text("Xtream selection or provider unavailable", 503)
+    finally:
+        if requires_snapshot:
+            _work_slot.release()
+    return True

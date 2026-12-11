@@ -1,4 +1,4 @@
-"""WebUI for selecting Xtream movies and series episodes for Plex."""
+"""WebUI for selecting IPTV movies and series for Plex and Xtream."""
 from e2proxy.webui.base import html_page
 
 
@@ -14,7 +14,7 @@ def build_iptv_ui():
 </div>
 <main>
   <h1 data-i18n="vod.title">IPTV movies and series</h1>
-  <p class="hint" data-i18n="vod.intro">Choose the IPTV movies and series to publish in Plex.</p>
+  <p class="hint" data-i18n="vod.intro">Choose IPTV movies and series to publish in Plex and the Xtream gateway.</p>
   <div class="warning" data-i18n="vod.warning">
     Plex reads these titles through an rclone HTTP mount of /iptv/plexfs/. Real Plex playback and seeking depend on the provider and remain to be verified.
   </div>
@@ -43,6 +43,14 @@ def build_iptv_ui():
     <div id="vod-items"></div>
   </section>
   <section class="card">
+    <h2 data-i18n="vod.folders">VOD folders</h2>
+    <p class="hint" data-i18n="vod.folders_hint">Folders organize selected titles for Xtream; Plex paths stay unchanged.</p>
+    <div id="vod-folders"></div>
+    <button class="btn" id="vod-add-movie-folder" data-i18n="vod.add_movie_folder">Add movie folder</button>
+    <button class="btn" id="vod-add-series-folder" data-i18n="vod.add_series_folder">Add series folder</button>
+    <p class="hint" id="vod-folder-status" role="status"></p>
+  </section>
+  <section class="card">
     <h2 data-i18n="vod.current">Currently selected</h2>
     <div id="vod-selected"></div>
     <p class="hint" id="vod-selection-status" role="status"></p>
@@ -60,6 +68,7 @@ const $ = id => document.getElementById(id);
 let state = null, kind = 'movies', offset = 0, query = '', more = false, timer = null;
 const details = new Map();
 let editing = null;
+let assigning = null;
 async function request(url, options) {
   const response = await fetch(url, options);
   const data = await response.json();
@@ -113,19 +122,123 @@ async function removeSelected(item, mediaKind, button) {
 function selectionActions(row, item, mediaKind) {
   const actions = document.createElement('div');
   actions.className = 'selection-actions';
+  const assign = document.createElement('button');
+  assign.className = 'btn';
+  assign.textContent = t('vod.assign_folders');
+  assign.addEventListener('click', () => {
+    document.querySelectorAll('.folder-assignment').forEach(panel => panel.remove());
+    assigning = {item, mediaKind};
+    renderAssignment(row, item, mediaKind);
+  });
   if (mediaKind === 'series') {
     const edit = document.createElement('button');
     edit.className = 'btn';
     edit.textContent = t('vod.edit');
     edit.addEventListener('click', () => editSelected(item, edit));
     actions.append(edit);
+    actions.append(assign);
   }
   const remove = document.createElement('button');
   remove.className = 'btn';
   remove.textContent = t('vod.remove');
   remove.addEventListener('click', () => removeSelected(item, mediaKind, remove));
   actions.append(remove);
+  if (mediaKind !== 'series') actions.append(assign);
   row.append(actions);
+}
+function renderAssignment(row, item, mediaKind) {
+  const old = row.querySelector('.folder-assignment');
+  if (old) old.remove();
+  const panel = document.createElement('div');
+  panel.className = 'folder-assignment';
+  const boxes = [];
+  for (const folder of state.folders.filter(folder => folder.kind === mediaKind)) {
+    const label = document.createElement('label');
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.value = folder.id;
+    box.checked = folder.items.some(member => member.provider_id === item.provider_id && member.id === item.id);
+    label.append(box, text(' ' + folder.name));
+    panel.append(label);
+    boxes.push(box);
+  }
+  const save = document.createElement('button');
+  save.className = 'btn';
+  save.textContent = t('common.save');
+  const cancel = document.createElement('button');
+  cancel.className = 'btn';
+  cancel.textContent = t('common.close');
+  cancel.addEventListener('click', () => { assigning = null; panel.remove(); });
+  save.addEventListener('click', async () => {
+    const folder_ids = boxes.filter(box => box.checked).map(box => box.value);
+    if (!folder_ids.length) {
+      $('vod-selection-status').textContent = t('vod.folder_required');
+      return;
+    }
+    save.disabled = true;
+    try {
+      await post('/api/iptv/plex/folder-assignment', {
+        kind:mediaKind, provider_id:item.provider_id, id:item.id, folder_ids});
+      assigning = null;
+      await loadState();
+      $('vod-selection-status').textContent = t('vod.saved');
+    } catch (error) { $('vod-selection-status').textContent = error.message; }
+    finally { save.disabled = false; }
+  });
+  panel.append(save, cancel);
+  row.append(panel);
+}
+async function folderAction(payload) {
+  try {
+    await post('/api/iptv/plex/folders', payload);
+    await loadState();
+    $('vod-folder-status').textContent = t('vod.saved');
+  } catch (error) { $('vod-folder-status').textContent = error.message; }
+}
+function renderFolders() {
+  const root = $('vod-folders');
+  root.replaceChildren();
+  for (const mediaKind of ['movie', 'series']) {
+    const folders = state.folders.filter(folder => folder.kind === mediaKind);
+    const title = document.createElement('h3');
+    title.textContent = t(mediaKind === 'movie' ? 'iptv.movies' : 'iptv.series');
+    root.append(title);
+    folders.forEach((folder, index) => {
+      const row = document.createElement('div');
+      row.className = 'folder-row';
+      const name = document.createElement('span');
+      name.textContent = folder.name + ' (' + folder.items.length + ')';
+      row.append(name);
+      function button(label, handler, disabled) {
+        const element = document.createElement('button');
+        element.className = 'btn';
+        element.textContent = label;
+        element.disabled = !!disabled;
+        element.addEventListener('click', handler);
+        row.append(element);
+      }
+      button('↑', () => {
+        const ids = folders.map(f => f.id);
+        [ids[index - 1], ids[index]] = [ids[index], ids[index - 1]];
+        folderAction({action:'reorder', kind:mediaKind, ids});
+      }, index === 0);
+      button('↓', () => {
+        const ids = folders.map(f => f.id);
+        [ids[index + 1], ids[index]] = [ids[index], ids[index + 1]];
+        folderAction({action:'reorder', kind:mediaKind, ids});
+      }, index === folders.length - 1);
+      button(t('vod.edit'), () => {
+        const value = prompt(t('vod.folder_name'), folder.name);
+        if (value !== null) folderAction({action:'rename', kind:mediaKind, id:folder.id, name:value});
+      });
+      if (folder.id !== (mediaKind === 'movie' ? 'movies' : 'series'))
+        button(t('vod.remove'), () => {
+          if (confirm(t('vod.delete_folder_confirm') + ' ' + folder.name))
+            folderAction({action:'delete', kind:mediaKind, id:folder.id});
+        });
+      root.append(row);
+    });
+  }
 }
 function refreshSelected() {
   const root = $('vod-selected');
@@ -366,7 +479,9 @@ async function loadItems(reset) {
   $('vod-status').textContent = data.items.length ? '' : t('vod.no_results');
 }
 async function loadState() {
-  state = await request('/api/iptv/plex');
+  const updated = await request('/api/iptv/plex');
+  if (assigning) return;
+  state = updated;
   const provider = $('vod-provider').value;
   $('vod-provider').replaceChildren();
   for (const item of state.providers) {
@@ -375,6 +490,7 @@ async function loadState() {
     $('vod-provider').append(option);
   }
   if (state.providers.some(item => item.id === provider)) $('vod-provider').value = provider;
+  renderFolders();
   refreshSelected();
 }
 function search() {
@@ -391,6 +507,12 @@ $('vod-save').addEventListener('click', async () => {
 });
 $('vod-provider').addEventListener('change', search);
 $('vod-editor-close').addEventListener('click', closeEditor);
+for (const mediaKind of ['movie', 'series']) {
+  $('vod-add-' + mediaKind + '-folder').addEventListener('click', () => {
+    const name = prompt(t('vod.folder_name'));
+    if (name !== null) folderAction({action:'create', kind:mediaKind, name});
+  });
+}
 $('vod-search').addEventListener('input', () => {
   clearTimeout(timer); timer = setTimeout(search, 250);
 });
@@ -407,7 +529,7 @@ $('vod-refresh').addEventListener('click', async () => {
     await loadState();
   } catch (error) { $('vod-refresh-status').textContent = error.message; }
 });
-setInterval(() => loadState().catch(error => {
+setInterval(() => !assigning && loadState().catch(error => {
   $('vod-refresh-status').textContent = error.message;
 }), 5000);
 loadState().then(search).catch(error => {$('vod-status').textContent = error.message;});
@@ -431,6 +553,10 @@ input,select{background:var(--surface2);border:1px solid var(--border);color:var
 .media-row,.selected-row{border-top:1px solid var(--border);padding:10px 0;font-size:13px;}
 .selected-row{overflow-wrap:anywhere;}
 .selection-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;}
+.folder-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:5px 0;}
+.folder-row span{overflow-wrap:anywhere;flex:1;min-width:120px;}
+.folder-assignment{padding:10px 0;}
+.folder-assignment label{display:block;overflow-wrap:anywhere;padding:4px;}
 .media-row>label{display:inline-flex;align-items:center;gap:7px;max-width:calc(100% - 115px);overflow-wrap:anywhere;}
 .details{float:right;padding:4px 8px;}
 .episodes{clear:both;padding:8px 8px 0 20px;}

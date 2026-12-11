@@ -9,6 +9,7 @@ from e2proxy.recordings import get_recordings_config
 from e2proxy.compression import get_compression_config
 from e2proxy.webui.base import html_page
 from e2proxy.recorder import ui as recorder_ui
+import e2proxy.xtream_config  # noqa: F401  register gateway settings routes
 
 def build_settings_ui():
     cfg = get_config()
@@ -267,6 +268,23 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
   </div>
 
   <div class="tab-panel" id="tab-iptv">
+    <div class="card">
+      <div class="card-title" data-i18n="xtream.title">Xtream gateway</div>
+      <p class="card-desc" data-i18n="xtream.warning">Provider credentials appear in redirects. Direct provider slots cannot be strictly enforced. Use a dedicated account and keep the gateway private.</p>
+      <div class="field"><label><input id="xtream-enabled" type="checkbox"> <span data-i18n="xtream.enabled">Enable gateway</span></label></div>
+      <div class="field"><label class="label" for="xtream-username" data-i18n="xtream.username">Gateway username</label>
+        <input class="input" id="xtream-username" maxlength="256" autocomplete="off"></div>
+      <div class="field"><label class="label" for="xtream-password" data-i18n="xtream.password">New gateway password (leave blank to retain)</label>
+        <input class="input" id="xtream-password" type="password" maxlength="1024" autocomplete="new-password"></div>
+      <div class="field"><label class="label" for="xtream-provider" data-i18n="xtream.provider">Direct IPTV provider</label>
+        <select class="input" id="xtream-provider"></select></div>
+      <div class="field"><label class="label" for="xtream-limit" data-i18n="xtream.limit">Advertised tuner limit (not enforced)</label>
+        <input class="input" id="xtream-limit" type="number" min="1" max="1000" step="1" value="1"></div>
+      <div class="field"><label class="label" for="xtream-admin-token" data-i18n="xtream.admin_token">Gateway admin token</label>
+        <input class="input" id="xtream-admin-token" type="password" autocomplete="off"></div>
+      <button class="btn btn-primary" onclick="saveXtream()" data-i18n="common.save">Save</button>
+      <div id="xtream-status" class="card-desc" role="status"></div>
+    </div>
     <div class="card">
       <div class="card-title">IPTV / VOD · <span data-i18n="iptv.providers">Providers</span></div>
       <p class="card-desc" data-i18n="iptv.description">Manage IPTV providers and browse their imported catalogues.</p>
@@ -1541,7 +1559,59 @@ async function loadIptv() {{
     if (selected) selectIptv(selected);
     else if (iptvProviders.length) selectIptv(iptvProviders[0]);
     else newIptv();
+    await loadXtream();
   }} catch (e) {{ showToast(t('iptv.load_error'), 'error'); }}
+}}
+
+async function loadXtream() {{
+  const status = document.getElementById('xtream-status');
+  try {{
+    const response = await fetch('/api/xtream/settings');
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    document.getElementById('xtream-enabled').checked = data.enabled;
+    document.getElementById('xtream-username').value = data.username;
+    document.getElementById('xtream-password').value = '';
+    document.getElementById('xtream-limit').value = data.max_connections;
+    const select = document.getElementById('xtream-provider');
+    const addOption = (label, value) => {{
+      const option = document.createElement('option');
+      option.textContent = label;
+      option.value = value;
+      select.appendChild(option);
+    }};
+    select.replaceChildren();
+    addOption(t('xtream.select'), '');
+    iptvProviders.forEach(p => addOption(p.name + ' (' + p.id + ')', p.id));
+    if (data.provider_id && !iptvProviders.some(p => p.id === data.provider_id))
+      addOption(t('xtream.missing') + ' (' + data.provider_id + ')', data.provider_id);
+    select.value = data.provider_id;
+    status.textContent = '';
+  }} catch (e) {{ status.textContent = t('xtream.load_error'); }}
+}}
+
+async function saveXtream() {{
+  const status = document.getElementById('xtream-status');
+  const limit = document.getElementById('xtream-limit');
+  if (!limit.checkValidity() || !limit.value) {{ status.textContent = t('xtream.limit_error'); return; }}
+  try {{
+    const response = await fetch('/api/xtream/settings', {{
+      method:'POST', headers:{{'Content-Type':'application/json'}},
+      body:JSON.stringify({{
+        enabled:document.getElementById('xtream-enabled').checked,
+        username:document.getElementById('xtream-username').value,
+        password:document.getElementById('xtream-password').value,
+        admin_token:document.getElementById('xtream-admin-token').value,
+        provider_id:document.getElementById('xtream-provider').value,
+        max_connections:Number(limit.value)
+      }})
+    }});
+    const data = await response.json();
+    if (!response.ok || !data.ok) {{ status.textContent = data.error || t('xtream.save_error'); return; }}
+    document.getElementById('xtream-password').value = '';
+    document.getElementById('xtream-admin-token').value = '';
+    status.textContent = t('xtream.saved');
+  }} catch (e) {{ status.textContent = t('xtream.save_error'); }}
 }}
 
 async function iptvCopyUrl(url) {{

@@ -28,7 +28,10 @@ jobs:
       - name: Lint
         run: ruff check e2proxy tests selftest.py deploy
       - name: Unit + regression tests
-        run: pytest -q
+        run: |
+          command -v ffmpeg
+          command -v ffprobe
+          pytest -q
       - name: WebUI self-check
         run: E2PROXY_DATA_DIR="$(mktemp -d)" python -m e2proxy --selfcheck
       # REQUIRED by the standard: the image builds and its selftest passes (same check pi-deploy runs on the Pi)

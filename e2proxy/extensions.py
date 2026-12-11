@@ -41,6 +41,7 @@ class Request:
     query: dict[str, str]
     data: dict
     client_ip: str
+    headers: Any = None
 
     def arg(self, name: str, default: str = "") -> str:
         return self.query.get(name, default)
@@ -123,7 +124,7 @@ def dispatch(handler, method: str, data: dict | None = None) -> bool:
     if fn is None:
         return False
     req = Request(method, parsed.path, dict(urllib.parse.parse_qsl(parsed.query)),
-                  data or {}, handler.client_address[0])
+                  data or {}, handler.client_address[0], handler.headers)
     try:
         result = fn(req)
     except Exception as e:

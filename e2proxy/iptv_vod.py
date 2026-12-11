@@ -17,6 +17,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import uuid
 from contextlib import closing
 from email.utils import formatdate
 
@@ -67,6 +68,21 @@ def _db():
         provider TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT NOT NULL,
         size INTEGER, mtime INTEGER NOT NULL, checked INTEGER NOT NULL,
         PRIMARY KEY(provider,kind,item_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS vod_folders (
+        id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS vod_memberships (
+        folder_id TEXT NOT NULL, provider TEXT NOT NULL, item_id TEXT NOT NULL,
+        PRIMARY KEY(folder_id,provider,item_id))""")
+    if not db.execute("SELECT 1 FROM settings WHERE key='vod_folders_migrated'").fetchone():
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM settings WHERE key='vod_folders_migrated'").fetchone():
+                db.executemany("INSERT INTO vod_folders VALUES (?,?,?,?)",
+                               [("movies", "movie", "Movies", 0),
+                                ("series", "series", "Series", 0)])
+                db.execute("INSERT INTO vod_memberships SELECT 'movies',provider,item_id FROM movies")
+                db.execute("INSERT INTO vod_memberships SELECT 'series',provider,series_id FROM series_rules")
+                db.execute("INSERT INTO settings VALUES ('vod_folders_migrated','1')")
     return db
 
 
@@ -85,6 +101,189 @@ def _settings():
 
 def _providers():
     return {p["id"]: p for p in iptv.get_providers()}
+
+
+def get_vod_folders():
+    """Return ordered VOD folders and their currently selected movie/series members.
+
+    Each folder has id, kind ('movie' or 'series'), name and items. Items have
+    provider_id, id and name; series also have mode, seasons and episodes.
+    Membership is independent of Plex's virtual directory layout.
+    """
+    with closing(_db()) as db:
+        db.execute("BEGIN")
+        folders = [{"id": ident, "kind": kind, "name": name, "items": []}
+                   for ident, kind, name in db.execute(
+                       "SELECT id,kind,name FROM vod_folders ORDER BY kind,position,id")]
+        by_id = {folder["id"]: folder for folder in folders}
+        for folder_id, provider, ident, name in db.execute("""
+                SELECT a.folder_id,m.provider,m.item_id,m.name FROM vod_memberships a
+                JOIN vod_folders f ON f.id=a.folder_id AND f.kind='movie'
+                JOIN movies m ON m.provider=a.provider AND m.item_id=a.item_id
+                ORDER BY m.name COLLATE NOCASE,m.provider,m.item_id"""):
+            by_id[folder_id]["items"].append({"provider_id": provider, "id": ident, "name": name})
+        for folder_id, provider, ident, name, mode, seasons, episodes in db.execute("""
+                SELECT a.folder_id,s.provider,s.series_id,s.name,s.mode,s.seasons,s.episodes
+                FROM vod_memberships a JOIN vod_folders f ON f.id=a.folder_id AND f.kind='series'
+                JOIN series_rules s ON s.provider=a.provider AND s.series_id=a.item_id
+                ORDER BY s.name COLLATE NOCASE,s.provider,s.series_id"""):
+            by_id[folder_id]["items"].append({"provider_id": provider, "id": ident, "name": name,
+                                               "mode": mode, "seasons": json.loads(seasons),
+                                               "episodes": json.loads(episodes)})
+    return folders
+
+
+def get_vod_snapshot(provider_id):
+    """Return one provider's selected VOD and ordered folders, bounded to 50,000 rows.
+
+    The result has folders, movies, series and episodes lists. Each item has
+    provider_id, id, item_id, name and folder_ids; episodes additionally have
+    series_id, extension, season and episode. Series contain mode, seasons and
+    selected_episode_ids. Raises ValueError for an invalid ID or an oversized
+    snapshot, rather than silently truncating it. No provider credentials are returned.
+    """
+    if not _id(provider_id):
+        raise ValueError("Invalid provider ID")
+    budget = MAX_EXPORT_FILES
+    with closing(_db()) as db:
+        db.execute("BEGIN")
+
+        def rows(sql, params=()):
+            nonlocal budget
+            result = db.execute(sql + " LIMIT ?", (*params, budget + 1)).fetchall()
+            if len(result) > budget:
+                raise ValueError("VOD snapshot exceeds row limit")
+            budget -= len(result)
+            return result
+
+        folders = [{"id": ident, "kind": kind, "name": name, "position": position}
+                   for ident, kind, name, position in rows(
+                       "SELECT id,kind,name,position FROM vod_folders ORDER BY kind,position,id")]
+        movies = [{"provider_id": provider_id, "id": ident, "item_id": ident,
+                   "name": name, "extension": extension, "folder_ids": []}
+                  for ident, name, extension in rows(
+                      "SELECT item_id,name,extension FROM movies WHERE provider=? ORDER BY item_id",
+                      (provider_id,))]
+        series = [{"provider_id": provider_id, "id": ident, "item_id": ident,
+                   "name": name, "mode": mode, "seasons": json.loads(seasons),
+                   "selected_episode_ids": json.loads(episodes), "folder_ids": []}
+                  for ident, name, mode, seasons, episodes in rows(
+                      """SELECT series_id,name,mode,seasons,episodes FROM series_rules
+                         WHERE provider=? ORDER BY series_id""", (provider_id,))]
+        episodes = [{"provider_id": provider_id, "id": ident, "item_id": ident,
+                     "series_id": series_id, "name": name, "extension": extension,
+                     "season": season, "episode": episode}
+                    for series_id, ident, name, extension, season, episode in rows(
+                        """SELECT e.series_id,e.episode_id,e.name,e.extension,e.season,e.episode
+                           FROM episodes e JOIN series_rules s
+                             ON s.provider=e.provider AND s.series_id=e.series_id
+                           WHERE e.provider=? ORDER BY e.series_id,e.season,e.episode,e.episode_id""",
+                        (provider_id,))]
+        lookup = {(kind, item["id"]): item for kind, items in
+                  (("movie", movies), ("series", series)) for item in items}
+        for kind, ident, folder_id in rows(
+                """SELECT f.kind,a.item_id,a.folder_id FROM vod_memberships a
+                   JOIN vod_folders f ON f.id=a.folder_id WHERE a.provider=?
+                   ORDER BY f.kind,f.position,f.id,a.item_id""", (provider_id,)):
+            item = lookup.get((kind, ident))
+            if item is not None:
+                item["folder_ids"].append(folder_id)
+        for episode in episodes:
+            episode["folder_ids"] = list(lookup[("series", episode["series_id"])]["folder_ids"])
+    return {"folders": folders, "movies": movies, "series": series, "episodes": episodes}
+
+
+@extensions.route("POST", "/api/iptv/plex/folders")
+def manage_folder(req):
+    """Create, rename, delete or reorder VOD folders."""
+    data = req.data
+    action, kind = data.get("action"), data.get("kind")
+    if action not in ("create", "rename", "delete", "reorder") or kind not in ("movie", "series"):
+        return {"ok": False, "error": "Invalid folder action or kind"}, 400
+    name = data.get("name")
+    if action in ("create", "rename") and (
+            not isinstance(name, str) or not name.strip() or len(name.strip()) > 100 or
+            any(ord(c) < 32 or ord(c) == 127 for c in name)):
+        return {"ok": False, "error": "Invalid folder name"}, 400
+    ident = data.get("id")
+    if action in ("rename", "delete") and not _id(ident):
+        return {"ok": False, "error": "Invalid folder ID"}, 400
+    try:
+        with closing(_db()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            folders = db.execute("SELECT id,name FROM vod_folders WHERE kind=? ORDER BY position,id",
+                                 (kind,)).fetchall()
+            ids = [row[0] for row in folders]
+            if action in ("rename", "delete") and ident not in ids:
+                return {"ok": False, "error": "Folder not found"}, 404
+            if action == "delete" and ident == ("movies" if kind == "movie" else "series"):
+                return {"ok": False, "error": "Default folder cannot be deleted"}, 400
+            if action in ("create", "rename") and any(
+                    (action == "create" or row_id != ident) and
+                    existing.casefold() == name.strip().casefold()
+                    for row_id, existing in folders):
+                return {"ok": False, "error": "Folder name already exists"}, 400
+            if action == "create":
+                if len(ids) >= 100:
+                    return {"ok": False, "error": "Too many folders"}, 400
+                ident = uuid.uuid4().hex
+                db.execute("""INSERT INTO vod_folders
+                    SELECT ?,?,?,COALESCE(MAX(position),-1)+1 FROM vod_folders WHERE kind=?""",
+                           (ident, kind, name.strip(), kind))
+            elif action == "rename":
+                db.execute("UPDATE vod_folders SET name=? WHERE id=?", (name.strip(), ident))
+            elif action == "delete":
+                default = "movies" if kind == "movie" else "series"
+                db.execute("""INSERT OR IGNORE INTO vod_memberships
+                    SELECT ?,a.provider,a.item_id FROM vod_memberships a
+                    WHERE a.folder_id=? AND NOT EXISTS
+                      (SELECT 1 FROM vod_memberships other WHERE other.folder_id<>a.folder_id
+                       AND other.provider=a.provider AND other.item_id=a.item_id
+                       AND other.folder_id IN (SELECT id FROM vod_folders WHERE kind=?))""",
+                           (default, ident, kind))
+                db.execute("DELETE FROM vod_memberships WHERE folder_id=?", (ident,))
+                db.execute("DELETE FROM vod_folders WHERE id=?", (ident,))
+            else:
+                order = data.get("ids")
+                if (not isinstance(order, list) or any(not _id(value) for value in order) or
+                        len(order) != len(ids) or set(order) != set(ids)):
+                    return {"ok": False, "error": "Invalid folder order"}, 400
+                db.executemany("UPDATE vod_folders SET position=? WHERE id=?",
+                               [(index, folder_id) for index, folder_id in enumerate(order)])
+        return {"ok": True, "id": ident}
+    except (OSError, sqlite3.Error):
+        log.error("IPTV VOD folders could not be saved")
+        return {"ok": False, "error": "Could not save folders"}, 500
+
+
+@extensions.route("POST", "/api/iptv/plex/folder-assignment")
+def assign_folders(req):
+    """Replace a selected movie or series' folder memberships atomically."""
+    kind, provider, ident, folders = (req.data.get(key) for key in
+                                      ("kind", "provider_id", "id", "folder_ids"))
+    if (kind not in ("movie", "series") or not _id(provider) or not _id(ident) or
+            not isinstance(folders, list) or not folders or len(folders) > 100 or
+            any(not _id(folder) for folder in folders) or len(set(folders)) != len(folders)):
+        return {"ok": False, "error": "Invalid folder assignment"}, 400
+    try:
+        with closing(_db()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            table, column = ("movies", "item_id") if kind == "movie" else ("series_rules", "series_id")
+            if not db.execute(f"SELECT 1 FROM {table} WHERE provider=? AND {column}=?",
+                              (provider, ident)).fetchone():
+                return {"ok": False, "error": "Selection not found"}, 404
+            valid = {row[0] for row in db.execute("SELECT id FROM vod_folders WHERE kind=?", (kind,))}
+            if not set(folders) <= valid:
+                return {"ok": False, "error": "Invalid folder assignment"}, 400
+            db.execute("""DELETE FROM vod_memberships WHERE provider=? AND item_id=?
+                          AND folder_id IN (SELECT id FROM vod_folders WHERE kind=?)""",
+                       (provider, ident, kind))
+            db.executemany("INSERT INTO vod_memberships VALUES (?,?,?)",
+                           [(folder, provider, ident) for folder in folders])
+        return {"ok": True}
+    except (OSError, sqlite3.Error):
+        log.error("IPTV VOD assignment could not be saved")
+        return {"ok": False, "error": "Could not save assignment"}, 500
 
 
 def _series_catalog_name(provider_id, series_id):
@@ -220,6 +419,7 @@ def get_state(req):
         "plexfs_path": PLEXFS_PREFIX,
         "movies": movies,
         "series": series,
+        "folders": get_vod_folders(),
         "refresh": status,
         "providers": [{"id": p["id"], "name": p["name"]} for p in providers.values()],
     }
@@ -296,8 +496,16 @@ def select_movie(req):
             if selected:
                 db.execute("INSERT OR REPLACE INTO movies VALUES (?,?,?,?)",
                            (provider_id, item_id, item[0], item[1]))
+                db.execute("""INSERT INTO vod_memberships
+                    SELECT 'movies',?,? WHERE NOT EXISTS (
+                      SELECT 1 FROM vod_memberships a JOIN vod_folders f ON f.id=a.folder_id
+                      WHERE f.kind='movie' AND a.provider=? AND a.item_id=?)""",
+                           (provider_id, item_id, provider_id, item_id))
             else:
                 db.execute("DELETE FROM movies WHERE provider=? AND item_id=?",
+                           (provider_id, item_id))
+                db.execute("""DELETE FROM vod_memberships WHERE provider=? AND item_id=?
+                              AND folder_id IN (SELECT id FROM vod_folders WHERE kind='movie')""",
                            (provider_id, item_id))
         _selection_changed()
         return {"ok": True}
@@ -331,6 +539,9 @@ def select_series(req):
                            (provider_id, series_id))
                 db.execute("DELETE FROM episodes WHERE provider=? AND series_id=?",
                            (provider_id, series_id))
+                db.execute("""DELETE FROM vod_memberships WHERE provider=? AND item_id=?
+                              AND folder_id IN (SELECT id FROM vod_folders WHERE kind='series')""",
+                           (provider_id, series_id))
             _selection_changed()
             return {"ok": True}
         details = _load_series(provider, series_id)
@@ -351,6 +562,11 @@ def select_series(req):
             db.execute("INSERT OR REPLACE INTO series_rules VALUES (?,?,?,?,?,?)",
                        (provider_id, series_id, details["name"], mode,
                         _json_text(seasons), _json_text(episode_ids)))
+            db.execute("""INSERT INTO vod_memberships
+                SELECT 'series',?,? WHERE NOT EXISTS (
+                  SELECT 1 FROM vod_memberships a JOIN vod_folders f ON f.id=a.folder_id
+                  WHERE f.kind='series' AND a.provider=? AND a.item_id=?)""",
+                       (provider_id, series_id, provider_id, series_id))
             db.execute("DELETE FROM episodes WHERE provider=? AND series_id=?",
                        (provider_id, series_id))
             for episode in chosen:
@@ -830,13 +1046,22 @@ def _cleanup_legacy_export():
 
 
 @extensions.route("POST", "/api/iptv/plex/refresh")
-def refresh_selected(req):
+def refresh_selected(req, provider_id=None):
     if not _refresh_lock.acquire(blocking=False):
         return {"ok": False, "error": "Refresh already running"}, 409
-    with closing(_db()) as db:
-        rules = db.execute(
-            "SELECT provider,series_id FROM series_rules ORDER BY provider,series_id"
-        ).fetchall()
+    try:
+        with closing(_db()) as db:
+            if provider_id is None:
+                rules = db.execute(
+                    "SELECT provider,series_id FROM series_rules ORDER BY provider,series_id"
+                ).fetchall()
+            else:
+                rules = db.execute(
+                    """SELECT provider,series_id FROM series_rules WHERE provider=?
+                       ORDER BY provider,series_id""", (provider_id,)).fetchall()
+    except Exception:
+        _refresh_lock.release()
+        raise
     with _refresh_status_lock:
         _refresh_status.update(running=True, done=0, total=len(rules), errors=0)
 
@@ -880,13 +1105,24 @@ def refresh_selected(req):
                     with _refresh_status_lock:
                         _refresh_status["done"] += 1
             _selection_changed()
+        except Exception as error:
+            with _refresh_status_lock:
+                _refresh_status["errors"] += 1
+            log.error("IPTV selected series refresh failed: %s", type(error).__name__,
+                      extra={"component": "iptv"})
         finally:
             with _refresh_status_lock:
                 _refresh_status["running"] = False
                 _refresh_status["last_run"] = int(time.time())
             _refresh_lock.release()
 
-    threading.Thread(target=run, name="iptv-plex-refresh", daemon=True).start()
+    try:
+        threading.Thread(target=run, name="iptv-plex-refresh", daemon=True).start()
+    except Exception:
+        with _refresh_status_lock:
+            _refresh_status["running"] = False
+        _refresh_lock.release()
+        raise
     return {"ok": True, "total": len(rules)}
 
 
@@ -897,6 +1133,32 @@ def _daily_refresh():
         if isinstance(result, tuple) and result[1] == 409:
             log.info("IPTV daily refresh skipped; previous refresh still running",
                      extra={"component": "iptv"})
+
+
+def _refresh_xtream_series():
+    from e2proxy import xtream_config
+
+    settings = xtream_config.get_settings()
+    if not settings.get("enabled"):
+        return
+    provider_id = settings.get("provider_id")
+    if not _id(provider_id):
+        log.warning("IPTV hourly Xtream refresh skipped; invalid provider", extra={"component": "iptv"})
+        return
+    result = refresh_selected(None, provider_id=provider_id)
+    if isinstance(result, tuple) and result[1] == 409:
+        log.info("IPTV hourly Xtream refresh skipped; previous refresh still running",
+                 extra={"component": "iptv"})
+
+
+def _hourly_refresh():
+    while True:
+        time.sleep(60 * 60)
+        try:
+            _refresh_xtream_series()
+        except Exception as error:
+            log.error("IPTV hourly Xtream refresh failed: %s", type(error).__name__,
+                      extra={"component": "iptv"})
 
 
 def _startup():
@@ -911,6 +1173,7 @@ def _startup():
 
 def _start():
     threading.Thread(target=_daily_refresh, name="iptv-plex-daily", daemon=True).start()
+    threading.Thread(target=_hourly_refresh, name="iptv-xtream-hourly", daemon=True).start()
     threading.Thread(target=_startup, name="iptv-plex-sizes", daemon=True).start()
 
 

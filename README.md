@@ -179,6 +179,18 @@ M3U:  http://<e2proxy>:8888/playlist.m3u?folder=<id>&profile=jellyfin
 XMLTV: http://<e2proxy>:8888/epg.xml?folder=<id>
 ```
 
+For separate SAT and direct IPTV sources from the same folder, append
+`&source=sat` to both endpoints, or append
+`&source=direct&provider=<provider-id>` to both endpoints. Direct filtering
+selects only alternatives from that provider, which must be configured for
+direct Jellyfin playback with its own URL, no Stream/Record role, and no
+duplicate username in another provider entry. Missing catalogue data fails
+the export instead of falling back to e2proxy. Favorites without a matching
+source are omitted; review the resulting channel count and guide. This filter
+does not create a folder, configure Jellyfin, or prove that the account is
+unused outside e2proxy. A Jellyfin importer must explicitly pass the same
+filter to both URLs; older importers that accept only a folder do not use it.
+
 Use `folder=all` to put every folder in one M3U; entries are separated by
 `group-title`. The XMLTV response for either form contains only the represented
 channels, avoiding Jellyfin imports of the full receiver catalogue. An optional
@@ -199,6 +211,13 @@ for Jellyfin while another device already uses the account; they commonly return
 HTTP 460/403 with zero bytes. Keep the default proxy mode or configure a separate
 provider entry/account for Jellyfin.
 
+The main page displays provider-reported active/max connection counts and
+refreshes them every two minutes while the page is visible, or on demand.
+These are account-wide snapshots, not a reservation or a guarantee of
+available slots. Providers do not report the identity of each consumer;
+direct clients bypass e2proxy and cannot be identified there. Unavailable or
+incomplete provider responses are shown as unknown.
+
 The migrated `jellyfin` device profile references a raw `pass` transport-stream
 profile. SAT playback starts at a PAT packet where one is immediately available,
 has no ffmpeg process, no audio remux, and no artificial real-time prebuffer.
@@ -207,6 +226,70 @@ connection. A 429 with an explicit message is returned when a different
 transponder needs another tuner and none is free.
 The Vienna-to-Azure path still needs roughly **5–8
 Mbit/s upload for each HD channel**, despite the lower CPU use and latency.
+
+### Xtream gateway for Jellyfin
+
+The optional gateway exposes selected live TV, movies and series using the
+Xtream `player_api.php` and `xmltv.php` conventions. It is disabled by default.
+SAT is streamed through e2proxy as raw transport stream using the existing
+shared-tuner Jellyfin profile; Jellyfin may transcode for its clients. IPTV
+and VOD respond with HTTP redirects: video travels from the provider to the
+player, not through the Pi or WireGuard. Provider credentials appear in those
+redirects and may be retained by the player or provider.
+
+1. Provide a strong, independently generated `E2PROXY_XTREAM_ADMIN_TOKEN` as a
+   **secret environment variable** to the container through the approved
+   pi-ops deployment configuration; never put its value in Git. Without it,
+   gateway settings cannot be changed. Rotate it by updating that secret and
+   restarting through pi-deploy.
+2. In **Settings → IPTV**, configure a separate provider account with direct
+   Jellyfin mode and an **HTTPS** `jellyfin_url`. It must have no Stream or
+   Record role and no duplicate username in another provider entry. In the
+   Xtream gateway card, set its provider, a separate gateway username/password,
+   the advertised tuner limit and the admin token; enable and save. The gateway
+   password is stored salted and hashed, and the admin token is not stored.
+3. Use **Channels & Sources** folders and per-folder source selectors for live
+   TV. A folder may select SAT or the dedicated IPTV alternative for a
+   favorite. Favorites with no usable source from that account are omitted.
+   In **IPTV**, select movies or series from the dedicated account's imported
+   catalogue and use **VOD folders** and **Assign folders** to organize them.
+   Existing selected VOD is migrated to default folders; Plex's filesystem
+   layout is unchanged. Selections tied to another provider are not silently
+   reassigned because provider item IDs may differ.
+4. Configure an Xtream-compatible Jellyfin client/plugin with the private
+   e2proxy base address and the gateway credentials, select the desired
+   categories, and enable its hourly sync and library scan or file monitoring.
+   An isolated test with Jellyfin 12.4 and Xtream Library 2.0.39 imported and
+   streamed synthetic live TV, a movie and an episode; compatibility with the
+   deployed Jellyfin version, real provider playback, seeking and guide refresh
+   still require deployment verification. Select transport-stream live output
+   and limit sync parallelism to 1. Selected series are refreshed hourly
+   while the gateway is enabled; **Refresh selected series now** triggers an
+   immediate e2proxy refresh. Episode changes update the gateway's
+   content-derived `last_modified` revision so the plugin's incremental sync
+   can discover them. Trigger the plugin's own sync separately.
+
+Only direct LAN/WireGuard peers are accepted, and requests carrying forwarding
+headers are rejected. **Do not expose these endpoints through a public reverse
+proxy**, including one that strips forwarding headers: the application cannot
+identify the original client in that case. Existing e2proxy management APIs
+are not generally authenticated and must also remain on a trusted network.
+Protect Jellyfin plugin files and any plugin-generated playlists: gateway
+credentials can be present in URLs. Gateway access logs redact credentials,
+but e2proxy cannot control other applications' logs.
+
+The tuner limit is an advertised hint, **not an enforced provider limit**.
+Once redirected, e2proxy cannot observe completion, prevent clients reusing a
+URL, identify direct consumers, or atomically reserve a provider slot. Provider
+counts may include other devices and change between checks; use a dedicated
+account and configure Jellyfin limits accordingly. A strict limit requires a
+media proxy or reliable provider session control.
+
+The gateway bounds a VOD snapshot to 50,000 rows, filtered XMLTV to 32 MiB,
+parallel authentication to two requests, and selection-building to one request;
+busy or oversized operations fail explicitly instead of returning partial
+catalogues. The gateway does not transcode or buffer IPTV/VOD media. ⚠️ OFFEN:
+measure peak memory and actual sync time with the production catalogue on the Pi.
 
 Missing IPTV bouquet names are fetched from the provider on demand and cached;
 the refresh button reloads them without reimporting the full catalogue. Failed

@@ -167,6 +167,7 @@ from e2proxy import extensions
 import e2proxy.iptv  # noqa: F401  registers IPTV settings routes
 import e2proxy.iptv_catalog  # noqa: F401  registers catalogue routes
 import e2proxy.iptv_vod  # noqa: F401  registers IPTV VOD routes
+import e2proxy.xtream_config  # noqa: F401  registers Xtream settings routes
 
 _iptv_transcode_slot = threading.BoundedSemaphore(1)
 _jellyfin_epg_slot = threading.BoundedSemaphore(1)
@@ -404,6 +405,9 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
     def do_HEAD(self):
         """Kodi schickt HEAD Request zum Testen — wir antworten mit 200 OK."""
         parsed = urllib.parse.urlparse(self.path)
+        from e2proxy.xtream_gateway import handle
+        if handle(self, parsed):
+            return
         if parsed.path == "/iptv/plexfs" or parsed.path.startswith("/iptv/plexfs/"):
             from e2proxy.iptv_vod import serve_plexfs
             serve_plexfs(self, "HEAD", parsed.path)
@@ -957,12 +961,17 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             import traceback
             _dur = int((_t.time() - _t0) * 1000)
             write_access_log("GET", self.path, self.client_address[0], 500, _dur)
-            log.error(f"do_GET Fehler ({self.path}): {e}\n{traceback.format_exc()}")
+            from e2proxy.accesslog import _redact_path
+            safe_path = _redact_path(self.path)
+            if safe_path.startswith(("/live/", "/movie/", "/series/", "/player_api.php", "/xmltv.php")):
+                log.error("Xtream request failed (%s): %s", safe_path, type(e).__name__)
+            else:
+                log.error(f"do_GET Fehler ({safe_path}): {e}\n{traceback.format_exc()}")
             try:
                 self.send_response(500)
                 self.send_header("Content-Type", "text/plain")
                 self.end_headers()
-                self.wfile.write(f"Internal Server Error: {e}".encode())
+                self.wfile.write(b"Internal Server Error")
             except Exception:
                 pass
 
@@ -971,6 +980,10 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         path = parsed.path
         params = urllib.parse.parse_qs(parsed.query)
         client_ip = self.client_address[0]
+
+        from e2proxy.xtream_gateway import handle
+        if handle(self, parsed):
+            return
 
         if path == "/iptv/plexfs" or path.startswith("/iptv/plexfs/"):
             from e2proxy.iptv_vod import serve_plexfs
@@ -1738,13 +1751,20 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             xml = get_epg_xml(force_refresh=force)
             if xml:
                 folder = params.get("folder", [None])[0]
+                if not folder and ("source" in params or "provider" in params):
+                    self.send_text("Source filter requires a folder", 400)
+                    return
                 if folder:
+                    source = params.get("source", [None])[0]
+                    provider_id = params.get("provider", [None])[0]
                     try:
                         if not _jellyfin_epg_slot.acquire(timeout=3):
                             self.send_text("EPG filtering is busy", 503)
                             return
                         try:
-                            xml = filter_epg_xml(xml, refs_for_folder(folder))
+                            refs = (refs_for_folder(folder, source, provider_id)
+                                    if source or provider_id else refs_for_folder(folder))
+                            xml = filter_epg_xml(xml, refs)
                         finally:
                             _jellyfin_epg_slot.release()
                     except ValueError:
@@ -1828,10 +1848,14 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             list_type = params.get("list", ["all"])[0]
             channels = get_channels()
             folder = params.get("folder", [None])[0]
+            source = params.get("source", [None])[0]
+            provider_id = params.get("provider", [None])[0]
             contains_credentials = False
             if folder:
                 try:
-                    m3u, contains_credentials = build_jellyfin_m3u(channels, folder)
+                    m3u, contains_credentials = (
+                        build_jellyfin_m3u(channels, folder, source, provider_id)
+                        if source or provider_id else build_jellyfin_m3u(channels, folder))
                 except ValueError as exc:
                     self.send_text(str(exc), 404)
                     return
@@ -1849,6 +1873,9 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                         return
                 list_type = folder
             else:
+                if source or provider_id:
+                    self.send_text("Source filter requires a folder", 400)
+                    return
                 m3u = build_m3u(channels, profile_name,
                                 favorites_only=(list_type == "favorites"))
             fname = f"{profile_name.replace(' ','_')}-{list_type.replace(' ','_')}.m3u"

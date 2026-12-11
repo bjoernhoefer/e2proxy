@@ -123,6 +123,62 @@ def test_folder_epg_http_endpoint_filters_cached_guide(server, monkeypatch):
     assert [node.get("channel") for node in root.findall("programme")] == ["a"]
 
 
+def test_source_filtered_playlists_and_guides(server, monkeypatch):
+    from e2proxy import channels, http_proxy, iptv, iptv_catalog, playlist
+
+    sat = "1:0:1:SAT:"
+    live = "iptv:dedicated:42"
+    entries = [{"ref": sat, "name": "Both"}, {"ref": live, "name": "Both"},
+               {"ref": "iptv:other:43", "name": "Other"}]
+    favorites = [
+        {"ref": sat, "sources": [live], "name": "Both", "folders": ["favorites"],
+         "channel_number": 1},
+        {"ref": "iptv:other:43", "name": "Other", "folders": ["favorites"],
+         "channel_number": 2},
+    ]
+    provider = {"id": "dedicated", "username": "demo", "password": "test",
+                "jellyfin_mode": "direct", "jellyfin_url": "http://example.invalid",
+                "stream": False, "record": False}
+    providers = [provider]
+    monkeypatch.setattr(playlist, "get_channel_folders", lambda: [
+        {"id": "favorites", "name": "Favorites"}])
+    monkeypatch.setattr(playlist, "load_favorites", lambda: favorites)
+    monkeypatch.setattr(playlist, "get_channel_logo", lambda name: "")
+    monkeypatch.setattr(iptv, "get_providers", lambda: providers)
+    monkeypatch.setattr(iptv, "get_provider", lambda ident: provider if ident == "dedicated" else None)
+    monkeypatch.setattr(iptv_catalog, "get_live_item", lambda provider_id, item_id: {"extension": "ts"})
+    monkeypatch.setattr(http_proxy, "get_channels", lambda: entries)
+    monkeypatch.setattr(channels, "get_channels", lambda: entries)
+    monkeypatch.setattr(http_proxy, "get_epg_xml", lambda force_refresh=False:
+                        '<tv><channel id="1_0_1_SAT_"/><channel id="iptv_other_43"/></tv>')
+
+    direct_query = "folder=favorites&source=direct&provider=dedicated"
+    status, direct = http(server + "/playlist.m3u?profile=jellyfin&" + direct_query)
+    assert status == 200 and direct.count("#EXTINF") == 1
+    assert "/live/" in direct and "/stream?" not in direct
+    assert "source=direct&amp;provider=dedicated" in direct
+    status, guide = http(server + "/epg.xml?" + direct_query)
+    assert status == 200
+    assert [item.get("id") for item in ET.fromstring(guide).findall("channel")] == ["1_0_1_SAT_"]
+    status, sat_playlist = http(server + "/playlist.m3u?folder=favorites&source=sat")
+    assert status == 200 and sat_playlist.count("#EXTINF") == 1
+    assert "/stream?" in sat_playlist and "/live/" not in sat_playlist
+    assert http(server + "/playlist.m3u?folder=favorites&source=direct")[0] == 404
+    assert http(server + "/playlist.m3u?source=sat")[0] == 400
+    assert http(server + "/epg.xml?source=sat")[0] == 400
+
+    provider["stream"] = True
+    assert http(server + "/playlist.m3u?" + direct_query)[0] == 404
+    assert http(server + "/epg.xml?" + direct_query)[0] == 400
+    provider["stream"] = False
+    providers.append({"id": "duplicate", "username": "demo"})
+    assert http(server + "/playlist.m3u?" + direct_query)[0] == 404
+    providers.pop()
+    monkeypatch.setattr(iptv_catalog, "get_live_item", lambda *args: None)
+    assert http(server + "/playlist.m3u?" + direct_query)[0] == 404
+    assert http(server + "/epg.xml?" + direct_query)[0] == 400
+
+
 def test_legacy_favorites_migrate_to_jellyfin_fields(monkeypatch, tmp_path):
     from e2proxy import favorites
 
@@ -183,6 +239,9 @@ def test_access_log_redacts_playlist_token():
     assert _redact_path(
         "/playlist.m3u?folder=news&token=secret&profile=jellyfin"
     ) == "/playlist.m3u?folder=news&token=%2A%2A%2A&profile=jellyfin"
+    assert _redact_path("/live/user/secret/42.ts") == "/live/[redacted]"
+    assert _redact_path("/movie/user/secret/42.mp4?token=other") == "/movie/[redacted]"
+    assert _redact_path("/series/user/secret/42.mkv") == "/series/[redacted]"
 
 
 def test_jellyfin_profile_shares_sat_receiver_connection(server, monkeypatch):

@@ -6,6 +6,7 @@ from e2proxy import extensions as ext
 class FakeHandler:
     def __init__(self, path):
         self.path, self.client_address, self.sent = path, ("1.2.3.4", 0), None
+        self.headers = {"X-Test": "value"}
 
     def send_json(self, data, status=200):
         self.sent = ("json", data, status)
@@ -15,11 +16,11 @@ class FakeHandler:
 
 
 def test_exact_prefix_and_status_tuple():
-    ext.route("GET", "/t/exact")(lambda r: {"q": r.arg("a")})
+    ext.route("GET", "/t/exact")(lambda r: {"q": r.arg("a"), "header": r.headers["X-Test"]})
     ext.route("DELETE", "/t/item/")(lambda r: ({"id": r.path.rsplit("/", 1)[1]}, 202))
     ext.route("GET", "/t/page")(lambda r: "<p>hi</p>")
     h = FakeHandler("/t/exact?a=1")
-    assert ext.dispatch(h, "GET") and h.sent == ("json", {"q": "1"}, 200)
+    assert ext.dispatch(h, "GET") and h.sent == ("json", {"q": "1", "header": "value"}, 200)
     h = FakeHandler("/t/item/42")
     assert ext.dispatch(h, "DELETE") and h.sent == ("json", {"id": "42"}, 202)
     h = FakeHandler("/t/page")

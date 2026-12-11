@@ -94,6 +94,12 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v7.1</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-11</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)">Jellyfin-Playlist und XMLTV können auf SAT oder einen dedizierten IPTV-Anbieter gefiltert werden. Das optionale Xtream-Gateway bietet ausgewählte TV-, Film- und Serienordner; IPTV/VOD werden direkt zum Anbieter weitergeleitet, SAT bleibt Rohstream über e2proxy. Für die Einstellungen ist ein Admin-Token nötig; direkte Anbieter-Slots sind nicht erzwingbar und Zugangsdaten stehen in Weiterleitungen. Die Hauptseite zeigt die vom Anbieter gemeldeten Verbindungen, aber keine identifizierten Nutzer.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v7.0</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-11</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)">Jellyfin kann die verwalteten SAT/IPTV-Sender aus frei sortierbaren Mehrfach-Ordnern als stabile M3U und gefiltertes XMLTV laden. Vorhandene Favoriten werden in „Favoriten“ migriert; Kanalnummern und EPG-IDs bleiben erhalten. IPTV-Anbieter wählen standardmäßig den verbindungsgeteilten e2proxy-Proxy; ein zusätzlicher, optionaler Direkt-Modus nutzt die konfigurierte Jellyfin-Provider-URL und beschränkt die Zugangsdaten-Playlist auf LAN/WireGuard. Das Jellyfin-Profil reicht den originalen Transport-Stream ohne ffmpeg, Audioumbau oder künstlichen Vorpuffer durch und teilt parallele Anfragen desselben Senders. Das spart Pi-CPU und Startlatenz, benötigt vom Pi nach Azure aber weiterhin etwa 5–8 Mbit/s Upload je HD-Sender.</div>
