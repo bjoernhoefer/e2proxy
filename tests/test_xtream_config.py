@@ -105,18 +105,27 @@ def test_non_object_settings_are_rejected(store):
     assert not store.exists()
 
 
-def test_insecure_or_shared_provider_cannot_enable(server, store):
+def test_shared_provider_can_enable_without_separate_direct_settings(server, store):
     provider_file = store.parent / "iptv.json"
     data = json.loads(provider_file.read_text())
     provider = data["providers"][0]
     payload = {"enabled": True, "username": "u", "password": "p", "provider_id": "p1"}
-    provider["jellyfin_url"] = "http://example.test"
+    provider.update(url="http://example.test", jellyfin_url="", jellyfin_mode="proxy",
+                    stream=True, record=True)
+    data["providers"].append({"id": "p2", "username": provider["username"]})
     provider_file.write_text(json.dumps(data))
-    assert post(server + "/api/xtream/settings", payload)[0] == 400
-    provider["jellyfin_url"] = "https://example.test"
-    provider["record"] = True
+    assert post(server + "/api/xtream/settings", payload)[0] == 200
+    assert json.loads(store.read_text())["enabled"] is True
+    assert json.loads(provider_file.read_text())["providers"][0] == provider
+
+
+def test_missing_provider_credentials_cannot_enable(server, store):
+    provider_file = store.parent / "iptv.json"
+    data = json.loads(provider_file.read_text())
+    del data["providers"][0]["password"]
     provider_file.write_text(json.dumps(data))
-    assert post(server + "/api/xtream/settings", payload)[0] == 400
+    assert post(server + "/api/xtream/settings", {
+        "enabled": True, "username": "u", "password": "p", "provider_id": "p1"})[0] == 400
     assert not store.exists()
 
 
@@ -150,6 +159,6 @@ def test_settings_page_shows_gateway_controls(server, store):
     for element in ("xtream-enabled", "xtream-username", "xtream-password",
                     "xtream-provider", "xtream-limit", "saveXtream", "loadXtream"):
         assert element in html
-    assert "Provider credentials appear in redirects" in html
-    assert "Direct provider slots cannot be strictly enforced" in html
+    assert "Direct connections share its slots" in html
+    assert "HTTP exposes them beyond WireGuard" in html
     assert "xtream-admin-token" not in html

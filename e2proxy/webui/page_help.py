@@ -94,6 +94,12 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v7.4</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-11</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)">Das Xtream-Gateway und direkte Jellyfin-Playlists können vorhandene IPTV-Anbieter gemeinsam mit Streams und Aufnahmen nutzen. Standardmäßig gilt der aktive Anbieter-Server; eine bestehende alternative Direkt-URL bleibt optional erhalten. Direkte Verbindungen teilen das Anbieter-Limit; bei HTTP sind Zugangsdaten außerhalb von WireGuard unverschlüsselt.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v7.3</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-11</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)">Der Container-Selbsttest verwendet ein isoliertes temporäres Datenverzeichnis. So können Favoriten- und Konfigurationsmigrationen beim Rollout keine produktiven Einstellungen überschreiben.</div>

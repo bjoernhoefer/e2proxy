@@ -92,6 +92,27 @@ def test_provider_urls_switch_and_legacy_migration(server, iptv_store):
     assert stored["url"] == "https://two.example" and len(stored["urls"]) == 2
 
 
+def test_shared_gateway_follows_saved_active_provider_server(server, iptv_store):
+    from e2proxy import xtream_gateway
+
+    account = {"name": "Shared", "url": "http://one.example",
+               "urls": ["http://one.example", "https://two.example"],
+               "username": "demo", "password": "secret", "stream": True, "record": True}
+    status, body = http(server + "/api/iptv/providers", "POST", account)
+    assert status == 200
+    account = json.loads(body)["provider"]
+    settings = {"enabled": True, "username": "gateway", "password": "gateway-secret",
+                "provider_id": account["id"]}
+    assert http(server + "/api/xtream/settings", "POST", settings)[0] == 200
+    provider = xtream_gateway._provider(settings)
+    assert xtream_gateway._media_url(provider, "live", "42", "ts").startswith("http://one.example/live/")
+    account.update(url="https://two.example", password="")
+    assert http(server + "/api/iptv/providers", "POST", account)[0] == 200
+    provider = xtream_gateway._provider(settings)
+    assert provider["stream"] and provider["record"]
+    assert xtream_gateway._media_url(provider, "live", "42", "ts").startswith("https://two.example/live/")
+
+
 def test_legacy_migration_multiple_providers_and_roles(server, iptv_store):
     iptv_store.write_text(json.dumps({"url": "https://old.example", "username": "alice",
                                      "password": "old-secret", "expires": ""}))

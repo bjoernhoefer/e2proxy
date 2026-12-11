@@ -142,7 +142,8 @@ def check_jellyfin_contract():
             [{"ref": "1:0:1:A:", "name": "A"}], "favorites")
     assert not credentials and 'tvg-chno="7"' in output and "profile=jellyfin" in output
     provider = {"id": "test", "username": "test", "password": "test",
-                "jellyfin_mode": "direct", "jellyfin_url": "http://example.invalid"}
+                "jellyfin_mode": "proxy", "url": "http://example.invalid",
+                "stream": True, "record": True}
     with patch.object(playlist, "get_channel_folders", return_value=[
             {"id": "favorites", "name": "Favoriten"}]), \
          patch.object(playlist, "load_favorites", return_value=[{
@@ -165,7 +166,8 @@ def check_xtream_gateway():
 
     provider = {"id": "test-provider", "name": "Test",
                 "username": "provider", "password": "provider-test",
-                "jellyfin_mode": "direct", "jellyfin_url": "https://example.invalid"}
+                "jellyfin_mode": "proxy", "url": "https://example.invalid",
+                "stream": True, "record": True}
     snapshot = {
         "folders": [{"id": "movies", "kind": "movie", "name": "Movies"},
                     {"id": "series", "kind": "series", "name": "Series"}],
@@ -233,6 +235,9 @@ def check_xtream_gateway():
             response = call(f"/{kind}/gateway/gateway-test/{ident}.{extension}")
             assert response.status == 302 and response.headers["Location"].startswith(
                 f"https://example.invalid/{kind}/")
+        provider["url"] = "https://second.invalid"
+        response = call(f"/live/gateway/gateway-test/{live['stream_id']}.ts")
+        assert response.headers["Location"].startswith("https://second.invalid/live/")
         assert call("/xmltv.php?username=gateway&password=gateway-test").status == 200
         assert call("/live/gateway/wrong/1.ts").status == 401
 

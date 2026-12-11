@@ -276,13 +276,13 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
   <div class="tab-panel" id="tab-iptv">
     <div class="card">
       <div class="card-title" data-i18n="xtream.title">Xtream gateway</div>
-      <p class="card-desc" data-i18n="xtream.warning">Provider credentials appear in redirects. Direct provider slots cannot be strictly enforced. Use a dedicated account and keep the gateway private.</p>
+      <p class="card-desc" data-i18n="xtream.warning">The selected provider can also be used for streaming and recording. Direct connections share its slots and cannot be enforced by e2proxy. Redirects contain provider credentials; HTTP exposes them beyond WireGuard. Use HTTPS if available and keep the gateway private.</p>
       <div class="field"><label><input id="xtream-enabled" type="checkbox"> <span data-i18n="xtream.enabled">Enable gateway</span></label></div>
       <div class="field"><label class="label" for="xtream-username" data-i18n="xtream.username">Gateway username</label>
         <input class="input" id="xtream-username" maxlength="256" autocomplete="off"></div>
       <div class="field"><label class="label" for="xtream-password" data-i18n="xtream.password">New gateway password (leave blank to retain)</label>
         <input class="input" id="xtream-password" type="password" maxlength="1024" autocomplete="new-password"></div>
-      <div class="field"><label class="label" for="xtream-provider" data-i18n="xtream.provider">Direct IPTV provider</label>
+      <div class="field"><label class="label" for="xtream-provider" data-i18n="xtream.provider">IPTV provider</label>
         <select class="input" id="xtream-provider"></select></div>
       <div class="field"><label class="label" for="xtream-limit" data-i18n="xtream.limit">Advertised tuner limit (not enforced)</label>
         <input class="input" id="xtream-limit" type="number" min="1" max="1000" step="1" value="1"></div>
@@ -320,7 +320,7 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
       <div class="field"><label class="label" data-i18n="iptv.urls">Server URLs</label>
         <div id="iptv-urls"></div>
         <button class="btn" type="button" onclick="addIptvUrl()" data-i18n="iptv.add_url">Add URL</button>
-        <p class="card-desc" data-i18n="iptv.urls_hint">Choose one active server. Enter the password again when adding a new URL. Switching to a saved URL is manual and does not change the Jellyfin URL.</p></div>
+        <p class="card-desc" data-i18n="iptv.urls_hint">Choose one active server. Enter the password again when adding a new URL. Switching is manual; an optional alternative direct URL takes precedence.</p></div>
       <div class="field"><label class="label" for="iptv-user" data-i18n="iptv.user">Username</label>
         <input class="input" id="iptv-user" type="text" autocomplete="off"></div>
       <div class="field"><label class="label" for="iptv-password" data-i18n="iptv.password">Password</label>
@@ -328,14 +328,14 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
         <div class="card-desc" id="iptv-password-hint"></div></div>
       <div class="field"><label class="label" for="iptv-expires" data-i18n="iptv.expires">Expiry date (optional)</label>
         <input class="input" id="iptv-expires" type="date"></div>
-      <div class="field"><label class="label" for="iptv-jellyfin-mode" data-i18n="iptv.jellyfin_mode">Jellyfin URL mode</label>
+      <div class="field"><label class="label" for="iptv-jellyfin-mode" data-i18n="iptv.jellyfin_mode">Jellyfin playlist mode (not gateway)</label>
         <select class="input" id="iptv-jellyfin-mode">
           <option value="proxy" data-i18n="iptv.jellyfin_proxy">e2proxy (shared proxy)</option>
           <option value="direct" data-i18n="iptv.jellyfin_direct">Provider direct URL</option>
         </select></div>
-      <div class="field"><label class="label" for="iptv-jellyfin-url" data-i18n="iptv.jellyfin_url">Jellyfin server URL</label>
-        <input class="input" id="iptv-jellyfin-url" type="url" placeholder="http://apps.provider.example" autocomplete="off">
-        <p class="card-desc" data-i18n="iptv.jellyfin_hint">Use direct mode only with a dedicated account. Generated playlists contain credentials and are restricted to private LAN/WireGuard clients.</p></div>
+      <details class="field"><summary data-i18n="iptv.jellyfin_url">Alternative direct provider URL (optional)</summary>
+        <input class="input" id="iptv-jellyfin-url" type="url" aria-label="Alternative direct provider URL" autocomplete="off">
+        <p class="card-desc" data-i18n="iptv.jellyfin_hint">Leave empty to use the active server, including after a server switch. An alternative overrides it for direct playlists and the gateway. Direct URLs contain credentials; HTTP exposes them beyond WireGuard. HTTPS is recommended.</p></details>
       <div class="field"><label class="label" for="iptv-catalog-limit-live" data-i18n="iptv.limit_live">Channels limit (MiB)</label>
         <input class="input" id="iptv-catalog-limit-live" type="number" min="1" max="256" step="1" value="48"></div>
       <div class="field"><label class="label" for="iptv-catalog-limit-movies" data-i18n="iptv.limit_movies">Movies limit (MiB)</label>
@@ -1598,7 +1598,7 @@ async function loadXtream() {{
     iptvProviders.forEach(p => addOption(p.name, p.id));
     if (data.provider_id && !iptvProviders.some(p => p.id === data.provider_id))
       addOption(t('xtream.missing') + ' (' + data.provider_id + ')', data.provider_id);
-    select.value = data.provider_id;
+    select.value = data.provider_id || (iptvProviders.length === 1 ? iptvProviders[0].id : '');
     status.textContent = '';
   }} catch (e) {{ status.textContent = t('xtream.load_error'); }}
 }}

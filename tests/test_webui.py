@@ -437,6 +437,9 @@ window.fetch = async (url, options) => {
     expires:'', stream:false, record:false, has_password:true, warning:'',
     catalog_limits_mb:{live:16,movies:32,series:48}
   }]};
+  else if (url === '/api/xtream/settings') data = {
+    enabled:false, username:'', has_password:false, provider_id:'', max_connections:1
+  };
   else if (url === '/api/iptv/test') {
     window.detailCalls++;
     data = {ok:true, details:{status:'active', max_connections:2, active_connections:1}};
@@ -513,7 +516,10 @@ window.onerror = (message) => { document.body.dataset.uiError = message; };
     window.savedSchema === 'channels: stream_id',
     urls.join(',') === 'https://example.invalid,https://second.invalid',
     radios[1].checked && !radios[0].checked,
-    provider.contains(document.getElementById('iptv-editor'))
+    provider.contains(document.getElementById('iptv-editor')),
+    document.getElementById('xtream-provider').value === 'demo',
+    document.getElementById('iptv-jellyfin-url').closest('details') !== null,
+    document.querySelector('[data-i18n="xtream.warning"]').textContent.includes('HTTP')
   ].join(',');
   } catch (e) {
     document.body.dataset.uiError = e.stack || String(e);
@@ -533,7 +539,7 @@ window.onerror = (message) => { document.body.dataset.uiError = message; };
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr[-1500:]
-    assert f'data-ui-result="{",".join(["true"] * 18)}"' in result.stdout, result.stdout[-2000:]
+    assert f'data-ui-result="{",".join(["true"] * 21)}"' in result.stdout, result.stdout[-2000:]
 
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
