@@ -61,10 +61,12 @@ def check_ui():
             assert "iptv.details" in body and "iptv.details_max" in body, "provider details missing"
             for kind in ("live", "movies", "series"):
                 assert f'id="iptv-catalog-limit-{kind}"' in body, "category limit missing"
+            assert 'id="iptv-jellyfin-mode"' in body and 'id="iptv-jellyfin-url"' in body
         if path == "/settings/senders":
             assert "Channels &amp; Sources" in body and "/api/favorites" in body
             assert "addSource(" in body and 'title="Frei benennbarer Favoriten-Ordner"' in body
             assert 'id="favorites-editor"' in body and "loadSectionPage(" in body, "bouquet browser missing"
+            assert 'id="folder-editor"' in body and "folder-membership" in body
 
 
 def check_iptv_settings():
@@ -104,7 +106,33 @@ def check_iptv_favorite():
         assert status == 200 and result["added"]
         result, status = favorites.add_iptv_favorite(favorite)
         assert status == 200 and not result["added"]
-        assert favorites.get_favorites() == [favorite]
+        saved = favorites.get_favorites()
+        assert saved[0]["ref"] == favorite["ref"] and saved[0]["name"] == favorite["name"]
+        assert saved[0]["folders"] == ["favorites"] and saved[0]["channel_number"] == 1
+
+
+def check_jellyfin_contract():
+    from e2proxy import config, epg, playlist
+    from unittest.mock import patch
+
+    cfg = {"transcode_profiles": {}, "device_profiles": {}}
+    assert config.migrate_jellyfin_profile(cfg)
+    profile = cfg["device_profiles"]["jellyfin"]
+    assert profile["transcode_profile"] == "pass" and profile["shared_stream"]
+    assert cfg["transcode_profiles"]["pass"]["codec"] == "pass"
+    assert epg.filter_epg_xml(
+        '<tv><channel id="a"/><channel id="b"/><programme channel="a"/><programme channel="b"/></tv>',
+        {"a"},
+    ).count("<channel") == 1
+    with patch.object(playlist, "get_channel_folders", return_value=[
+            {"id": "favorites", "name": "Favoriten", "position": 0}]), \
+         patch.object(playlist, "load_favorites", return_value=[{
+             "ref": "1:0:1:A:", "name": "A", "folders": ["favorites"],
+             "folder_sources": {}, "channel_number": 7}]), \
+         patch.object(playlist, "get_channel_logo", return_value=""):
+        output, credentials = playlist.build_jellyfin_m3u(
+            [{"ref": "1:0:1:A:", "name": "A"}], "favorites")
+    assert not credentials and 'tvg-chno="7"' in output and "profile=jellyfin" in output
 
 
 def check_iptv_catalog():
@@ -216,7 +244,8 @@ def check_iptv_xmltv():
 
 def check_webui_selfcheck():
     with tempfile.TemporaryDirectory() as d:
-        r = subprocess.run([sys.executable, "-m", "e2proxy", "--selfcheck"], cwd="/app",
+        r = subprocess.run([sys.executable, "-m", "e2proxy", "--selfcheck"],
+                           cwd=os.path.dirname(os.path.abspath(__file__)),
                            env={**os.environ, "E2PROXY_DATA_DIR": d},
                            capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, (r.stdout + r.stderr)[-1500:]
@@ -388,7 +417,7 @@ def check_iptv_vod():
 
 def main():
     checks = [("health", check_health), ("ui", check_ui), ("iptv-settings", check_iptv_settings),
-              ("iptv-favorite", check_iptv_favorite),
+              ("iptv-favorite", check_iptv_favorite), ("jellyfin", check_jellyfin_contract),
               ("iptv-catalog", check_iptv_catalog), ("iptv-xmltv", check_iptv_xmltv),
               ("plex-lineup", check_plex_lineup), ("plex-logos", check_plex_logos),
               ("log-filter", check_log_filter),

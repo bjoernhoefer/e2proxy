@@ -1201,10 +1201,13 @@ def test_favorite_api_persists_alternate_sources(server):
     status, body = http(server + "/api/favorites", "POST", [favorite])
     assert status == 200 and json.loads(body)["ok"]
     saved = json.loads(http(server + "/api/favorites")[1])
-    assert saved == [favorite]
+    assert [{key: saved[0][key] for key in favorite}] == [favorite]
+    assert "favorites" in saved[0]["folders"] and len(saved[0]["folders"]) == 2
+    assert saved[0]["channel_number"] == 1
     invalid = {**favorite, "sources": [""]}
     assert http(server + "/api/favorites", "POST", [invalid])[0] == 400
-    assert json.loads(http(server + "/api/favorites")[1]) == [favorite]
+    persisted = json.loads(http(server + "/api/favorites")[1])
+    assert [{key: persisted[0][key] for key in favorite}] == [favorite]
 
 
 def test_add_iptv_favorite_preserves_folders_sources_and_concurrent_additions(server, monkeypatch, tmp_path):
@@ -1224,7 +1227,8 @@ def test_add_iptv_favorite_preserves_folders_sources_and_concurrent_additions(se
     assert all(status == 200 for status, _ in results)
     assert sum(json.loads(body)["added"] for _, body in results) == len(entries)
     saved = json.loads(http(server + "/api/favorites")[1])
-    assert saved[0] == existing
+    assert {key: saved[0][key] for key in existing} == existing
+    assert saved[0]["folders"] and saved[0]["channel_number"] == 1
     assert {item["ref"] for item in saved[1:]} == {item["ref"] for item in entries}
     for invalid in ([], {"ref": "sat:1", "name": "Test"}, {"ref": "iptv:p:", "name": "Test"},
                     {"ref": "iptv:p:1", "name": " "}):
@@ -1243,7 +1247,9 @@ def test_add_iptv_favorite_respects_existing_limit(server, monkeypatch, tmp_path
     assert favorites.save_favorites(existing)
     status, body = http(server + "/api/favorites/add", "POST", {"ref": "iptv:p:new", "name": "New"})
     assert status == 400 and not json.loads(body)["ok"]
-    assert favorites.get_favorites() == existing
+    saved = favorites.get_favorites()
+    assert [item["ref"] for item in saved] == [item["ref"] for item in existing]
+    assert all(item["folders"] == ["favorites"] for item in saved)
 
 
 def test_favorite_save_failure_keeps_previous_file(server, monkeypatch, tmp_path):

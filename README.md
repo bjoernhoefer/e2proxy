@@ -162,6 +162,52 @@ Use the star beside an IPTV channel on the main page to save it immediately as
 an ungrouped favorite. A filled/disabled star means it is already a favorite
 or an alternative source. Assign a folder later under **Channels & Sources**
 and save there.
+
+### Jellyfin live TV
+
+The existing SAT/IPTV favorites are also the source for Jellyfin. Existing entries
+are migrated into a default **Favoriten** folder, while their channel number and
+EPG identity remain stable. The **Channels & Sources** editor supports any number
+of folders, multiple folder memberships per channel, folder ordering, and a
+provider/source choice for each folder. A channel therefore appears once per
+selected folder with the same `tvg-id`.
+
+Jellyfin should use `/api/folders` to discover folders, then configure:
+
+```text
+M3U:  http://<e2proxy>:8888/playlist.m3u?folder=<id>&profile=jellyfin
+XMLTV: http://<e2proxy>:8888/epg.xml?folder=<id>
+```
+
+Use `folder=all` to put every folder in one M3U; entries are separated by
+`group-title`. The XMLTV response for either form contains only the represented
+channels, avoiding Jellyfin imports of the full receiver catalogue. An optional
+`token` query parameter is supported. If `jellyfin_token` is set in
+`config.json`, direct-mode playlists require that same token.
+
+Each IPTV provider has a `jellyfin_mode`:
+
+- `proxy` (default) publishes an e2proxy stream URL. e2proxy opens one provider
+  connection per channel and fans it out to concurrent Jellyfin clients.
+- `direct` publishes `<jellyfin_url>/live/<user>/<pass>/<stream_id>.<ext>`.
+  Use this only with an account dedicated to Jellyfin. These credential-bearing
+  playlists are rejected for non-private/non-VPN clients and require the
+  optional token when configured.
+
+Providers that report `max_connections=1` cannot serve one direct connection
+for Jellyfin while another device already uses the account; they commonly return
+HTTP 460/403 with zero bytes. Keep the default proxy mode or configure a separate
+provider entry/account for Jellyfin.
+
+The migrated `jellyfin` device profile references a raw `pass` transport-stream
+profile. SAT playback starts at a PAT packet where one is immediately available,
+has no ffmpeg process, no audio remux, and no artificial real-time prebuffer.
+Concurrent requests for the same channel attach to the same receiver/upstream
+connection. A 429 with an explicit message is returned when a different
+transponder needs another tuner and none is free.
+The Vienna-to-Azure path still needs roughly **5–8
+Mbit/s upload for each HD channel**, despite the lower CPU use and latency.
+
 Missing IPTV bouquet names are fetched from the provider on demand and cached;
 the refresh button reloads them without reimporting the full catalogue. Failed
 name refreshes retain the previous names. A first browse builds a local SQLite
@@ -438,14 +484,15 @@ Static analysis has limits — it finds missing functions and broken syntax, not
 |----------|--------|-------------|
 | `/api/channels` | GET | All channels (247+) |
 | `/api/favorites` | GET/POST | Favorite channels |
+| `/api/folders` | GET/POST | List or replace ordered Jellyfin channel folders (`POST` body is the full folder list) |
 | `/api/favorites/add` | POST | Add one IPTV favorite without replacing the existing list |
 | `/api/favorites/logos` | GET | Favorite logos overview (name, ref, current + auto URL, custom flag, `plex_ok`) |
 | `/api/favorites/logo` | POST | Set a custom favorite logo (`{name, url}` or `{name, data}` base64) — converted to PNG |
 | `/api/favorites/logo/reset` | POST | Remove custom logo, fall back to automatic (`{name}`) |
 | `/api/epg/data` | GET | EPG data (28h window, JSON) |
 | `/api/epg/status` | GET | EPG update status |
-| `/epg.xml` | GET | XMLTV for Plex/Kodi |
-| `/playlist.m3u` | GET | M3U playlist |
+| `/epg.xml` | GET | XMLTV for Plex/Kodi; `?folder=<id\|all>` filters it to that Jellyfin playlist |
+| `/playlist.m3u` | GET | M3U; `?folder=<id\|all>&profile=jellyfin` exports Jellyfin folders |
 
 ### Recordings
 

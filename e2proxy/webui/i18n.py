@@ -160,6 +160,15 @@ const I18N = {
     "log.iptv": "IPTV", "log.sat": "SAT / streaming", "log.recorder": "Recorder / recordings",
     "log.epg": "EPG", "log.system": "System / other", "log.unknown": "Unassigned",
     "iptv.url": "Server URL", "iptv.user": "Username", "iptv.password": "Password",
+    "iptv.jellyfin_mode": "Jellyfin URL mode",
+    "iptv.jellyfin_proxy": "e2proxy (shared proxy)",
+    "iptv.jellyfin_direct": "Provider direct URL",
+    "iptv.jellyfin_url": "Jellyfin server URL",
+    "iptv.jellyfin_hint": "Use direct mode only with a dedicated account. Generated playlists contain credentials and are restricted to private LAN/WireGuard clients.",
+    "jellyfin.folders": "Jellyfin folders", "jellyfin.memberships": "Folder memberships / source",
+    "jellyfin.folder_name": "Folder name", "jellyfin.add_folder": "Add folder",
+    "jellyfin.move_up": "Move folder up", "jellyfin.move_down": "Move folder down",
+    "jellyfin.delete_folder": "Delete folder", "jellyfin.toggle_folder": "Toggle folder membership",
     "iptv.expires": "Expiry date (optional)", "iptv.test": "Test connection",
     "iptv.delete": "Delete account", "iptv.delete_confirm": "Delete the IPTV account?",
     "iptv.keep_password": "Password saved. Leave empty to keep it.",
@@ -476,6 +485,15 @@ const I18N = {
     "log.iptv": "IPTV", "log.sat": "SAT / Streaming", "log.recorder": "Recorder / Aufnahmen",
     "log.epg": "EPG", "log.system": "System / Sonstiges", "log.unknown": "Nicht zugeordnet",
     "iptv.url": "Server-URL", "iptv.user": "Benutzername", "iptv.password": "Passwort",
+    "iptv.jellyfin_mode": "Jellyfin-URL-Modus",
+    "iptv.jellyfin_proxy": "e2proxy (geteilte Proxy-Verbindung)",
+    "iptv.jellyfin_direct": "Direkte Provider-URL",
+    "iptv.jellyfin_url": "Server-URL für Jellyfin",
+    "iptv.jellyfin_hint": "Direkt nur mit einem eigenen Jellyfin-Zugang verwenden. Die erzeugte Playlist enthält Zugangsdaten und ist auf private LAN-/WireGuard-Clients beschränkt.",
+    "jellyfin.folders": "Jellyfin-Ordner", "jellyfin.memberships": "Ordnerzuordnung / Quelle",
+    "jellyfin.folder_name": "Ordnername", "jellyfin.add_folder": "Ordner hinzufügen",
+    "jellyfin.move_up": "Ordner nach oben", "jellyfin.move_down": "Ordner nach unten",
+    "jellyfin.delete_folder": "Ordner löschen", "jellyfin.toggle_folder": "Ordnerzuordnung umschalten",
     "iptv.expires": "Ablaufdatum (optional)", "iptv.test": "Verbindung testen",
     "iptv.delete": "Konto löschen", "iptv.delete_confirm": "IPTV-Konto löschen?",
     "iptv.keep_password": "Passwort gespeichert. Leer lassen, um es beizubehalten.",
@@ -688,6 +706,9 @@ function applyI18n() {
     });
     document.querySelectorAll('[data-i18n-title]').forEach(el => {
       try { el.setAttribute('title', t(el.getAttribute('data-i18n-title'))); } catch(e) {}
+    });
+    document.querySelectorAll('[data-i18n-aria]').forEach(el => {
+      try { el.setAttribute('aria-label', t(el.getAttribute('data-i18n-aria'))); } catch(e) {}
     });
   } catch(e) { console.warn('applyI18n:', e); }
 }

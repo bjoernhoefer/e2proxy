@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import tempfile
 import threading
 
 from e2proxy.paths import CONFIG_DEFAULT, CONFIG_FILE
@@ -29,6 +30,56 @@ def migrate_receiver_roles(cfg):
         del r["default"]
     return True
 
+
+def migrate_jellyfin_profile(cfg):
+    """Ensure the raw-TS Jellyfin profile exists on upgraded installations."""
+    changed = False
+    transcode = cfg.get("transcode_profiles")
+    if not isinstance(transcode, dict):
+        transcode = {}
+        cfg["transcode_profiles"] = transcode
+        changed = True
+    raw_name = "pass"
+    if "pass" not in transcode:
+        transcode["pass"] = {
+            "label": "Passthrough",
+            "codec": "pass",
+            "container": "mpegts",
+        }
+        changed = True
+    elif not isinstance(transcode["pass"], dict) or transcode["pass"].get("codec") != "pass":
+        raw_name = "jellyfin-raw"
+        raw_profile = {
+            "label": "Passthrough",
+            "codec": "pass",
+            "container": "mpegts",
+        }
+        if transcode.get(raw_name) != raw_profile:
+            transcode[raw_name] = raw_profile
+            changed = True
+    profiles = cfg.get("device_profiles")
+    if not isinstance(profiles, dict):
+        profiles = {}
+        cfg["device_profiles"] = profiles
+        changed = True
+    jellyfin = profiles.get("jellyfin")
+    if not isinstance(jellyfin, dict):
+        jellyfin = {
+            "label": "Jellyfin",
+            "receiver": "auto",
+            "description": "Raw transport stream with shared upstream connections",
+        }
+        profiles["jellyfin"] = jellyfin
+    wanted = {
+        "transcode_profile": raw_name,
+        "chunked_http": False,
+        "shared_stream": True,
+    }
+    if any(jellyfin.get(key) != value for key, value in wanted.items()):
+        jellyfin.update(wanted)
+        changed = True
+    return changed
+
 def load_config():
     global _config
     try:
@@ -36,8 +87,13 @@ def load_config():
             with open(CONFIG_FILE, 'r') as f:
                 _config = json.load(f)
                 log.info(f"Config loaded: {CONFIG_FILE}")
-            if migrate_receiver_roles(_config):
+            migrated_roles = migrate_receiver_roles(_config)
+            migrated_jellyfin = migrate_jellyfin_profile(_config)
+            if migrated_roles:
                 log.info("Config: Receiver-Flag 'default' → Rollen Stream/Record migriert")
+            if migrated_jellyfin:
+                log.info("Config: Jellyfin-Passthrough-Profil hinzugefügt")
+            if migrated_roles or migrated_jellyfin:
                 save_config()
             return
     except Exception as e:
@@ -51,16 +107,28 @@ def load_config():
     except Exception as e:
         log.error(f"Default-Config laden fehlgeschlagen: {e}")
         _config = {"receivers": [], "transcode_profiles": {}, "device_profiles": {}}
+    if migrate_jellyfin_profile(_config):
+        save_config()
 
 def save_config():
+    directory = os.path.dirname(CONFIG_FILE)
+    tmp = None
     try:
-        os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
-        with open(CONFIG_FILE, 'w') as f:
+        os.makedirs(directory, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".config-", dir=directory)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(_config, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, CONFIG_FILE)
+        tmp = None
         return True
     except Exception as e:
         log.error(f"Config speichern fehlgeschlagen: {e}")
         return False
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.unlink(tmp)
 
 def get_config():
     with config_lock:
@@ -69,9 +137,14 @@ def get_config():
 def update_config(new_config):
     global _config
     migrate_receiver_roles(new_config)
+    migrate_jellyfin_profile(new_config)
+    previous = _config
     with config_lock:
         _config = new_config
-        return save_config()
+        if save_config():
+            return True
+        _config = previous
+        return False
 
 def get_receivers():
     return get_config().get("receivers", [])

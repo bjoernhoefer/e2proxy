@@ -27,6 +27,7 @@ from e2proxy.diag import (
     diag_stream_start,
     iter_ffmpeg_lines,
 )
+from e2proxy import stream_share
 
 class ScrambledStreamError(Exception):
     pass
@@ -64,6 +65,109 @@ def write_chunked(wfile, data):
     wfile.write(data)
     wfile.write(b"\r\n")
     wfile.flush()
+
+
+class _ReceiverSource:
+    def __init__(self, sock, rid):
+        self.sock = sock
+        self.rid = rid
+        self.headers = {"Content-Type": "video/mp2t"}
+        self._first = True
+
+    def read(self, size):
+        chunk = self.sock.recv(size)
+        if self._first and chunk:
+            self._first = False
+            # Start on PAT/PID 0 only when it is immediately present. Never
+            # wait or discard arbitrary PSI/SDT bytes while looking for it.
+            for offset in range(max(0, len(chunk) - 187)):
+                if (offset + 188 <= len(chunk) and chunk[offset] == 0x47
+                        and (chunk[offset + 1] & 0x1F) == 0
+                        and (chunk[offset + 2] & 0xFF) == 0
+                        and chunk[offset + 1] & 0x40):
+                    return chunk[offset:]
+        return chunk
+
+    def close(self):
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.sock.close()
+        with stream_sockets_lock:
+            sockets = stream_sockets.get(self.rid)
+            if sockets is not None:
+                sockets.discard(self.sock)
+                if not sockets:
+                    stream_sockets.pop(self.rid, None)
+
+
+def _open_receiver_source(rid, service_ref):
+    r = get_receiver_by_id(rid)
+    if not r:
+        raise OSError("Receiver disappeared")
+    encoded_ref = urllib.parse.quote(service_ref, safe=":@")
+    request = (
+        f"GET /{encoded_ref} HTTP/1.0\r\n"
+        f"Host: {r['ip']}:{r['stream_port']}\r\n"
+        f"User-Agent: E2Proxy/2.0\r\n"
+        f"Connection: close\r\n\r\n"
+    )
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024 * 1024)
+        sock.settimeout(10)
+        sock.connect((r["ip"], r["stream_port"]))
+        sock.sendall(request.encode())
+        header_data = b""
+        while b"\r\n\r\n" not in header_data:
+            chunk = sock.recv(1)
+            if not chunk:
+                raise OSError("Receiver closed stream headers")
+            header_data += chunk
+            if len(header_data) > 64 * 1024:
+                raise OSError("Receiver stream headers too large")
+        sock.settimeout(30)
+        with stream_sockets_lock:
+            stream_sockets.setdefault(rid, set()).add(sock)
+        return _ReceiverSource(sock, rid)
+    except Exception:
+        sock.close()
+        raise
+
+
+def open_shared_passthrough(rid, service_ref):
+    """Subscribe to the single receiver connection for this service."""
+    key = f"sat:{rid}:{service_ref.rstrip('/')}"
+
+    def opener():
+        return _open_receiver_source(rid, service_ref)
+
+    return stream_share.subscribe(key, opener)
+
+
+def stream_shared_passthrough(subscription, rid, service_ref, wfile, use_chunked=False):
+    bytes_sent = 0
+    d = diag_stream_start(rid, service_ref, "passthrough-shared")
+    end_reason = "client_closed"
+    try:
+        for chunk in subscription:
+            t0 = time.monotonic()
+            if use_chunked:
+                write_chunked(wfile, chunk)
+            else:
+                wfile.write(chunk)
+                wfile.flush()
+            diag_note_chunk(d, len(chunk), 0.0, time.monotonic() - t0)
+            bytes_sent += len(chunk)
+    except stream_share.SharedStreamError:
+        end_reason = "client_too_slow"
+    finally:
+        subscription.close()
+        diag_stream_end(d, end_reason)
+        note_stream_bytes(rid, bytes_sent)
+    return bytes_sent
 
 
 def stream_passthrough(rid, service_ref, wfile, use_chunked=False):

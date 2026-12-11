@@ -303,6 +303,14 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
         <div class="card-desc" id="iptv-password-hint"></div></div>
       <div class="field"><label class="label" for="iptv-expires" data-i18n="iptv.expires">Expiry date (optional)</label>
         <input class="input" id="iptv-expires" type="date"></div>
+      <div class="field"><label class="label" for="iptv-jellyfin-mode" data-i18n="iptv.jellyfin_mode">Jellyfin URL mode</label>
+        <select class="input" id="iptv-jellyfin-mode">
+          <option value="proxy" data-i18n="iptv.jellyfin_proxy">e2proxy (shared proxy)</option>
+          <option value="direct" data-i18n="iptv.jellyfin_direct">Provider direct URL</option>
+        </select></div>
+      <div class="field"><label class="label" for="iptv-jellyfin-url" data-i18n="iptv.jellyfin_url">Jellyfin server URL</label>
+        <input class="input" id="iptv-jellyfin-url" type="url" placeholder="http://apps.provider.example" autocomplete="off">
+        <p class="card-desc" data-i18n="iptv.jellyfin_hint">Use direct mode only with a dedicated account. Generated playlists contain credentials and are restricted to private LAN/WireGuard clients.</p></div>
       <div class="field"><label class="label" for="iptv-catalog-limit-live" data-i18n="iptv.limit_live">Channels limit (MiB)</label>
         <input class="input" id="iptv-catalog-limit-live" type="number" min="1" max="256" step="1" value="48"></div>
       <div class="field"><label class="label" for="iptv-catalog-limit-movies" data-i18n="iptv.limit_movies">Movies limit (MiB)</label>
@@ -1415,7 +1423,8 @@ async function loadIptv() {{
       details.textContent = p.url + (p.warning ? ' · ' + t('iptv.' + p.warning) : '');
       const roles = document.createElement('div');
       roles.className = 'card-desc';
-      roles.textContent = [p.stream ? t('iptv.stream') : '', p.record ? t('iptv.record') : ''].filter(Boolean).join(' · ');
+      roles.textContent = [p.stream ? t('iptv.stream') : '', p.record ? t('iptv.record') : '',
+        'Jellyfin: ' + t('iptv.jellyfin_' + p.jellyfin_mode)].filter(Boolean).join(' · ');
       const edit = document.createElement('button');
       edit.className = 'btn';
       edit.textContent = t('iptv.edit');
@@ -1570,6 +1579,8 @@ function selectIptv(p) {{
   document.getElementById('iptv-url').value = p.url;
   document.getElementById('iptv-user').value = p.username;
   document.getElementById('iptv-expires').value = p.expires;
+  document.getElementById('iptv-jellyfin-mode').value = p.jellyfin_mode || 'proxy';
+  document.getElementById('iptv-jellyfin-url').value = p.jellyfin_url || '';
   for (const kind of ['live', 'movies', 'series'])
     document.getElementById('iptv-catalog-limit-' + kind).value = p.catalog_limits_mb[kind];
   document.getElementById('iptv-stream').checked = p.stream;
@@ -1581,7 +1592,7 @@ function selectIptv(p) {{
 }}
 function newIptv() {{
   selectIptv({{id:null, name:'', url:'', username:'', expires:'', catalog_limits_mb:{{live:48, movies:48, series:48}},
-    stream:false, record:false}});
+    jellyfin_mode:'proxy', jellyfin_url:'', stream:false, record:false}});
 }}
 
 async function saveIptv() {{
@@ -1590,6 +1601,8 @@ async function saveIptv() {{
     username: document.getElementById('iptv-user').value,
     password: document.getElementById('iptv-password').value,
     expires: document.getElementById('iptv-expires').value,
+    jellyfin_mode: document.getElementById('iptv-jellyfin-mode').value,
+    jellyfin_url: document.getElementById('iptv-jellyfin-url').value,
     catalog_limits_mb: Object.fromEntries(['live', 'movies', 'series'].map(kind =>
       [kind, Number(document.getElementById('iptv-catalog-limit-' + kind).value)])),
     stream: document.getElementById('iptv-stream').checked,

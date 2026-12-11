@@ -35,7 +35,9 @@ from e2proxy.config import (
     update_config,
 )
 from e2proxy.favorites import (
-    add_iptv_favorite, favorites_lock, get_favorites, load_favorites, normalize_ref, save_favorites, source_refs,
+    add_iptv_favorite, favorites_lock, get_channel_folders, get_favorites,
+    load_favorites, migrate_favorite_data, normalize_ref, save_channel_folders,
+    save_favorites, source_refs,
 )
 from e2proxy.channels import channel_cache, channel_cache_lock, get_channels, get_favorite_channels
 from e2proxy.logos import (
@@ -82,7 +84,9 @@ from e2proxy.diag import (
 from e2proxy.streaming import (
     ScrambledStreamError,
     build_ffmpeg_cmd,
+    open_shared_passthrough,
     stream_passthrough,
+    stream_shared_passthrough,
     stream_transcoded,
 )
 from e2proxy.hdhr import (
@@ -99,6 +103,7 @@ from e2proxy.epg import (
     check_favorite_logos,
     epg_run_lock,
     epg_run_state,
+    filter_epg_xml,
     get_epg_schedule_hour,
     get_epg_xml,
     run_epg_update,
@@ -110,7 +115,7 @@ from e2proxy.usage import (
     record_usage_session,
     reset_usage_stats,
 )
-from e2proxy.playlist import build_m3u
+from e2proxy.playlist import build_jellyfin_m3u, build_m3u, refs_for_folder
 from e2proxy.recordings import (
     _active_recordings,
     _active_recordings_lock,
@@ -164,6 +169,7 @@ import e2proxy.iptv_catalog  # noqa: F401  registers catalogue routes
 import e2proxy.iptv_vod  # noqa: F401  registers IPTV VOD routes
 
 _iptv_transcode_slot = threading.BoundedSemaphore(1)
+_jellyfin_epg_slot = threading.BoundedSemaphore(1)
 
 
 def _serve_iptv_stream(handler, service_ref, profile=None):
@@ -191,7 +197,7 @@ def _serve_iptv_stream(handler, service_ref, profile=None):
 
 
 def _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile):
-    from e2proxy import iptv_stream
+    from e2proxy import iptv_stream, stream_share
 
     extension = item["extension"]
     if not extension or not extension.isalnum():
@@ -202,9 +208,51 @@ def _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile):
         urllib.parse.quote(item_id, safe=""),
         extension,
     )
+    stream_url = provider["url"] + path
+    user_agent = handler.headers.get("User-Agent", "e2proxy")
+    if not profile or profile.get("codec") == "pass":
+        try:
+            subscription = stream_share.subscribe(
+                f"iptv:{provider_id}:{item_id}",
+                lambda: iptv_stream.open_stream(stream_url, user_agent),
+            )
+        except stream_share.SharedStreamError as error:
+            log.warning("IPTV shared stream could not be opened for provider %s: %s",
+                        provider_id, error, extra={"component": "iptv"})
+            if error.status in (403, 429, 503):
+                if error.status == 503:
+                    handler.send_response(503)
+                    handler.send_header("Retry-After", "3")
+                    handler.end_headers()
+                    handler.wfile.write(b"IPTV provider connection unavailable")
+                else:
+                    handler.send_text(
+                        "IPTV provider connection rejected", error.status)
+                return True
+            return False
+        try:
+            content_type = subscription.content_type.lower()
+            if (content_type.startswith("text/") or
+                    any(kind in content_type for kind in
+                        ("json", "xml", "html", "mpegurl"))):
+                handler.send_text("Provider returned an invalid stream", 502)
+                return True
+            handler.send_response(200)
+            handler.send_header("Content-Type", subscription.content_type)
+            handler.send_header("Cache-Control", "no-cache")
+            handler.send_header("Connection", "close")
+            handler.end_headers()
+            try:
+                for chunk in subscription:
+                    handler.wfile.write(chunk)
+            except (BrokenPipeError, ConnectionResetError, stream_share.SharedStreamError):
+                pass
+        finally:
+            subscription.close()
+        return True
+
     try:
-        response = iptv_stream.open_stream(
-            provider["url"] + path, handler.headers.get("User-Agent", "e2proxy"))
+        response = iptv_stream.open_stream(stream_url, user_agent)
     except iptv_stream.StreamOpenError as error:
         log.warning("IPTV stream could not be opened for provider %s: %s", provider_id, error,
                     extra={"component": "iptv"})
@@ -217,21 +265,7 @@ def _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile):
                 any(kind in content_type_lower for kind in ("json", "xml", "html", "mpegurl"))):
             handler.send_text("Provider returned an invalid stream", 502)
             return True
-        if profile and profile.get("codec") != "pass":
-            return _transcode_iptv_stream(handler, response, profile, provider_id)
-        handler.send_response(200)
-        handler.send_header("Content-Type", content_type)
-        handler.send_header("Cache-Control", "no-cache")
-        handler.send_header("Connection", "close")
-        length = response.headers.get("Content-Length")
-        if length and length.isdecimal():
-            handler.send_header("Content-Length", length)
-        handler.end_headers()
-        while True:
-            chunk = response.read1(64 * 1024)
-            if not chunk:
-                break
-            handler.wfile.write(chunk)
+        return _transcode_iptv_stream(handler, response, profile, provider_id)
     except (BrokenPipeError, ConnectionResetError):
         pass
     except OSError as error:
@@ -460,10 +494,51 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             self.send_json(result, status)
             return
 
+        if parsed.path == "/api/folders":
+            try:
+                if isinstance(data, list):
+                    folders = save_channel_folders(data)
+                elif isinstance(data, dict):
+                    import uuid
+                    current = get_channel_folders()
+                    folder_id = data.get("id") or uuid.uuid4().hex
+                    item = {
+                        "id": folder_id,
+                        "name": data.get("name", ""),
+                        "position": data.get("position", len(current)),
+                    }
+                    replaced = False
+                    payload = []
+                    for folder in current:
+                        value = {key: folder[key] for key in ("id", "name", "position")}
+                        if folder["id"] == folder_id:
+                            value = item
+                            replaced = True
+                        payload.append(value)
+                    if not replaced:
+                        payload.append(item)
+                    folders = save_channel_folders(payload)
+                else:
+                    raise ValueError("Expected a folder or folder list")
+            except ValueError as exc:
+                self.send_json({"ok": False, "error": str(exc)}, 400)
+                return
+            except OSError:
+                self.send_json({"ok": False, "error": "Could not save channel folders"}, 500)
+                return
+            self.send_json({"ok": True, "folders": folders})
+            return
+
         if parsed.path == "/api/favorites":
             if not isinstance(data, list) or len(data) > 2000:
                 self.send_json({"ok": False, "message": "Expected a list of at most 2000 favorites"}, 400)
                 return
+            used_channel_numbers = {
+                fav.get("channel_number") for fav in data if isinstance(fav, dict)
+                and isinstance(fav.get("channel_number"), int)
+                and not isinstance(fav.get("channel_number"), bool)
+                and 1 <= fav["channel_number"] <= 99999
+            }
             for fav in data:
                 if (not isinstance(fav, dict) or not isinstance(fav.get("ref"), str) or
                         len(fav["ref"]) > 500 or not isinstance(fav.get("name"), str) or
@@ -479,11 +554,47 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                     if key in fav and (not isinstance(fav[key], str) or len(fav[key]) > 100):
                         self.send_json({"ok": False, "message": f"Favorite {key} is invalid"}, 400)
                         return
+                folders = fav.get("folders")
+                folder_sources = fav.get("folder_sources", {})
+                number = fav.get("channel_number")
+                if (folders is not None and
+                        (not isinstance(folders, list) or len(folders) > 100 or
+                         any(not isinstance(folder_id, str) for folder_id in folders))):
+                    self.send_json({"ok": False, "message": "Favorite folders are invalid"}, 400)
+                    return
+                if (not isinstance(folder_sources, dict) or
+                        any(not isinstance(key, str) or not isinstance(value, str)
+                            for key, value in folder_sources.items())):
+                    self.send_json({"ok": False, "message": "Favorite folder sources are invalid"}, 400)
+                    return
+                if number is None:
+                    number = 1
+                    while number in used_channel_numbers:
+                        number += 1
+                    used_channel_numbers.add(number)
+                    fav["channel_number"] = number
+                elif (not isinstance(number, int) or isinstance(number, bool)
+                      or not 1 <= number <= 99999):
+                    self.send_json({"ok": False, "message": "Favorite channel number is invalid"}, 400)
+                    return
+                if number is not None:
+                    previous_numbers = [
+                        entry.get("channel_number") for entry in data[:data.index(fav)]
+                        if isinstance(entry, dict)
+                    ]
+                    if number in previous_numbers:
+                        self.send_json(
+                            {"ok": False, "message": "Favorite channel numbers must be unique"},
+                            400)
+                        return
+                if folders is not None:
+                    fav["folders"] = list(dict.fromkeys(folders))
                 fav_ref = normalize_ref(fav["ref"])
                 fav["ref"] = fav_ref
                 fav["sources"] = list(dict.fromkeys(
                     normalized for ref in sources
                     if (normalized := normalize_ref(ref)) != fav_ref))
+            migrate_favorite_data(data)
             with favorites_lock:
                 ok = save_favorites(data)
             if ok:
@@ -774,6 +885,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             if not filepath:
                 self.send_json({"ok": False, "error": "path fehlt"})
                 return
+
             # Sicherheits-Check: nur Dateien unter recordings_path löschen
             if not os.path.abspath(filepath).startswith(os.path.abspath(base)):
                 self.send_json({"ok": False, "error": "Ungültiger Pfad"})
@@ -801,6 +913,28 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                     self.send_json({"ok": False, "error": "Datei nicht gefunden"})
             except Exception as e:
                 self.send_json({"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/folders":
+            folder_id = data.get("id") if isinstance(data, dict) else None
+            if folder_id == "favorites":
+                self.send_json(
+                    {"ok": False, "error": "The default folder cannot be deleted"}, 400)
+                return
+            current = get_channel_folders()
+            payload = [
+                {key: folder[key] for key in ("id", "name", "position")}
+                for folder in current if folder["id"] != folder_id
+            ]
+            if len(payload) == len(current):
+                self.send_json({"ok": False, "error": "Channel folder not found"}, 404)
+                return
+            try:
+                folders = save_channel_folders(payload)
+            except (OSError, ValueError) as exc:
+                self.send_json({"ok": False, "error": str(exc)}, 500)
+                return
+            self.send_json({"ok": True, "folders": folders})
             return
 
         self.send_response(404)
@@ -1104,6 +1238,9 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
 
         if path == "/api/favorites":
             self.send_json(get_favorites())
+            return
+        if path == "/api/folders":
+            self.send_json(get_channel_folders())
             return
         if path == "/api/channels/reload":
             channels = get_channels(force_refresh=True)
@@ -1600,6 +1737,19 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             force = "refresh" in params
             xml = get_epg_xml(force_refresh=force)
             if xml:
+                folder = params.get("folder", [None])[0]
+                if folder:
+                    try:
+                        if not _jellyfin_epg_slot.acquire(timeout=3):
+                            self.send_text("EPG filtering is busy", 503)
+                            return
+                        try:
+                            xml = filter_epg_xml(xml, refs_for_folder(folder))
+                        finally:
+                            _jellyfin_epg_slot.release()
+                    except ValueError:
+                        self.send_text("EPG folder or cache is invalid", 400)
+                        return
                 body = xml.encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/xml; charset=utf-8")
@@ -1677,13 +1827,38 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             profile_name = params.get("profile", [get_default_profile()])[0]
             list_type = params.get("list", ["all"])[0]
             channels = get_channels()
-            m3u = build_m3u(channels, profile_name, favorites_only=(list_type == "favorites"))
-            fname = f"{profile_name.replace(' ','_')}-{'favorites' if list_type == 'favorites' else 'all'}.m3u"
+            folder = params.get("folder", [None])[0]
+            contains_credentials = False
+            if folder:
+                try:
+                    m3u, contains_credentials = build_jellyfin_m3u(channels, folder)
+                except ValueError as exc:
+                    self.send_text(str(exc), 404)
+                    return
+                if contains_credentials:
+                    import ipaddress
+                    try:
+                        private_client = ipaddress.ip_address(client_ip).is_private
+                    except ValueError:
+                        private_client = False
+                    token = get_config().get("jellyfin_token", "")
+                    supplied_token = params.get("token", [""])[0]
+                    if not private_client or (token and supplied_token != token):
+                        self.send_text(
+                            "Direct IPTV playlists are restricted to LAN/WireGuard clients", 403)
+                        return
+                list_type = folder
+            else:
+                m3u = build_m3u(channels, profile_name,
+                                favorites_only=(list_type == "favorites"))
+            fname = f"{profile_name.replace(' ','_')}-{list_type.replace(' ','_')}.m3u"
             body = m3u.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/x-mpegurl")
             self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
             self.send_header("Content-Length", str(len(body)))
+            if contains_credentials:
+                self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
             return
@@ -1756,6 +1931,9 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             ua = self.headers.get("User-Agent", "?")
             log.info(f"STREAM [{profile_name}] from {client_ip}: {channel_name} [{ua[:40]}]",
                      extra={"component": "sat"})
+            shared_raw = bool(dp and (dp.get("shared_stream") or
+                                      profile_name.casefold() == "jellyfin")
+                              and tp.get("codec") == "pass")
 
             # Receiver wählen — preacquired hat Vorrang (Aufnahme hat ihn bereits belegt)
             #
@@ -1766,6 +1944,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             # laufende oder hängende VOX-Aufnahme das Live-Schauen von VOX (429).
             preacquired = params.get("preacquired", [None])[0]
             ref_lock = None
+            attached_receiver = False
             if preacquired:
                 rid = preacquired
                 # Nicht neu acquiren, aber mitzählen: sonst gibt das finally
@@ -1774,40 +1953,86 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 log.debug(f"Stream: Receiver '{rid}' bereits durch Aufnahme belegt — angehängt",
                           extra={"component": "sat"})
             else:
-                ref_lock = get_ref_lock(service_ref)
-                if not ref_lock.acquire(blocking=False):
-                    log.warning(f"Duplicate request for {service_ref} — rejected (429)",
-                                extra={"component": "sat"})
-                    self.send_text("Stream für diesen Sender läuft bereits", 429)
-                    return
-                # Suchen und Belegen MÜSSEN atomar sein — sonst schnappt sich ein
-                # paralleler Request denselben "freien" Receiver und zappt den
-                # gerade startenden Stream weg.
-                acquire_kwargs = {
-                    "client_ip": client_ip,
-                    "service_ref": service_ref,
-                    "channel_name": channel_name,
-                    "user_agent": ua,
-                    "profile": profile_name,
-                    "transcode": {
-                        "active": tp.get("codec") != "pass",
-                        "codec": tp.get("codec", ""),
-                        "label": tp.get("label", profile_name),
-                    },
-                }
-                with receiver_lock:
-                    rid = get_free_receiver(receiver_pref if receiver_pref != "auto" else None,
-                                            purpose="stream")
-                    if rid:
-                        rcv_epoch = acquire_receiver(rid, **acquire_kwargs)
-                if not rid:
-                    ref_lock.release()
-                    self.send_text("All receivers busy", 503)
-                    return
+                if shared_raw:
+                    with receiver_lock:
+                        existing = next((
+                            receiver_id
+                            for receiver_id, state in receivers._receiver_state.items()
+                            if isinstance(state, dict) and
+                            state.get("service_ref", "").rstrip("/") ==
+                            service_ref.rstrip("/")
+                        ), None)
+                        if existing:
+                            rid = existing
+                            rcv_epoch = attach_receiver(rid, service_ref)
+                            attached_receiver = rcv_epoch is not None
+                if not shared_raw or not attached_receiver:
+                    ref_lock = get_ref_lock(service_ref)
+                    if shared_raw:
+                        if not ref_lock.acquire(timeout=15):
+                            self.send_text("Shared stream startup timed out", 503)
+                            return
+                    else:
+                        if not ref_lock.acquire(blocking=False):
+                            log.warning(f"Duplicate request for {service_ref} — rejected (429)",
+                                        extra={"component": "sat"})
+                            self.send_text("Stream für diesen Sender läuft bereits", 429)
+                            return
+                if shared_raw and attached_receiver:
+                    pass
+                else:
+                    # Suchen und Belegen MÜSSEN atomar sein — sonst schnappt sich ein
+                    # paralleler Request denselben "freien" Receiver.
+                    acquire_kwargs = {
+                        "client_ip": client_ip,
+                        "service_ref": service_ref,
+                        "channel_name": channel_name,
+                        "user_agent": ua,
+                        "profile": profile_name,
+                        "transcode": {
+                            "active": tp.get("codec") != "pass",
+                            "codec": tp.get("codec", ""),
+                            "label": tp.get("label", profile_name),
+                        },
+                    }
+                    with receiver_lock:
+                        if shared_raw:
+                            existing = next((
+                                receiver_id
+                                for receiver_id, state in receivers._receiver_state.items()
+                                if isinstance(state, dict) and
+                                state.get("service_ref", "").rstrip("/") ==
+                                service_ref.rstrip("/")
+                            ), None)
+                            if existing:
+                                rid = existing
+                                rcv_epoch = attach_receiver(rid, service_ref)
+                                attached_receiver = rcv_epoch is not None
+                        if not attached_receiver:
+                            rid = get_free_receiver(
+                                receiver_pref if receiver_pref != "auto" else None,
+                                purpose="stream")
+                            if rid:
+                                rcv_epoch = acquire_receiver(rid, **acquire_kwargs)
+                    if not rid:
+                        if ref_lock is not None:
+                            ref_lock.release()
+                        if shared_raw:
+                            self.send_response(429)
+                            self.send_header("Retry-After", "3")
+                            self.end_headers()
+                            self.wfile.write(
+                                b"No receiver available for this channel or transponder")
+                        else:
+                            self.send_text("All receivers busy", 503)
+                        return
 
+            shared_subscription = None
             try:
                 if preacquired:
                     zap_ok = do_zap(rid, service_ref, channel_name)
+                elif attached_receiver:
+                    zap_ok = True
                 else:
                     # Defekter Tuner darf den Stream nicht scheitern lassen,
                     # solange ein anderer Receiver frei ist.
@@ -1822,7 +2047,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
 
                 # Warten bis Receiver umgeschaltet hat — pro Sender konfigurierbar
                 # (globaler Default zap_wait_sec, Override im Switch-Store).
-                zap_wait = get_switch_settings(service_ref)["zap_wait"]
+                zap_wait = (0 if attached_receiver else
+                            get_switch_settings(service_ref)["zap_wait"])
                 if zap_wait > 0:
                     time.sleep(zap_wait)
 
@@ -1841,6 +2067,18 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 use_chunked = (
                     dp.get("chunked_http", False) if dp else False
                 ) or profile_name.lower() in ("threadfin", "plex")
+
+                if shared_raw:
+                    try:
+                        shared_subscription = open_shared_passthrough(rid, service_ref)
+                    except Exception as error:
+                        log.warning("Jellyfin shared stream could not start: %s",
+                                    error, extra={"component": "sat"})
+                        self.send_text("Receiver stream could not be opened", 502)
+                        return
+                    if ref_lock is not None:
+                        ref_lock.release()
+                        ref_lock = None
 
                 if use_chunked:
                     self.protocol_version = "HTTP/1.1"
@@ -1862,7 +2100,11 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                     self.end_headers()
 
                 if tp.get("codec") == "pass":
-                    stream_passthrough(rid, service_ref, self.wfile, use_chunked)
+                    if shared_subscription is not None:
+                        stream_shared_passthrough(
+                            shared_subscription, rid, service_ref, self.wfile, use_chunked)
+                    else:
+                        stream_passthrough(rid, service_ref, self.wfile, use_chunked)
                 else:
                     stream_transcoded(rid, service_ref, tp, self.wfile, use_chunked, channel_name)
 
@@ -1876,6 +2118,9 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             except Exception as e:
                 log.error(f"STREAM ERROR: {e}", extra={"component": "sat"})
             finally:
+                close_subscription = getattr(shared_subscription, "close", None)
+                if close_subscription is not None:
+                    close_subscription()
                 # Nutzung erfassen, BEVOR der Receiver-State verworfen wird
                 # (dort stehen Startzeit und übertragene Bytes). Reine Aufnahmen
                 # (preacquired = ffmpeg des Recorders) zählen nicht — nur echte
