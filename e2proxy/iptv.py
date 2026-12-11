@@ -44,7 +44,9 @@ def _public(data):
     if expiry:
         days = (datetime.date.fromisoformat(expiry) - datetime.date.today()).days
         warning = "expired" if days < 0 else "soon" if days <= 7 else ""
-    return {"url": data.get("url", ""), "username": data.get("username", ""),
+    return {"url": data.get("url", ""), "jellyfin_url": data.get("jellyfin_url", ""),
+            "jellyfin_mode": data.get("jellyfin_mode", "proxy"),
+            "username": data.get("username", ""),
             "expires": expiry, "has_password": bool(data.get("password")), "warning": warning}
 
 
@@ -85,10 +87,11 @@ def get_providers():
 
 
 def _validate(data, old):
-    for key in ("url", "username", "password", "expires"):
+    for key in ("url", "jellyfin_url", "username", "password", "expires"):
         if key in data and not isinstance(data[key], str):
             raise ValueError("Invalid field: " + key)
     url = data.get("url", "").strip().rstrip("/")
+    jellyfin_url = data.get("jellyfin_url", old.get("jellyfin_url", "")).strip().rstrip("/")
     username = data.get("username", "").strip()
     password = data.get("password", "") or old.get("password", "")
     expires = data.get("expires", "").strip()
@@ -102,6 +105,18 @@ def _validate(data, old):
             parsed.username is not None or parsed.password is not None or
             parsed.query or parsed.fragment or port == 0):
         raise ValueError("Enter an HTTP(S) server URL without credentials or query parameters")
+    if jellyfin_url:
+        parsed_jellyfin = urllib.parse.urlsplit(jellyfin_url)
+        try:
+            jellyfin_port = parsed_jellyfin.port
+        except ValueError as exc:
+            raise ValueError("Invalid Jellyfin URL") from exc
+        if (any(c.isspace() or ord(c) < 32 for c in jellyfin_url) or
+                parsed_jellyfin.scheme not in ("http", "https") or not parsed_jellyfin.hostname
+                or parsed_jellyfin.username is not None or parsed_jellyfin.password is not None
+                or parsed_jellyfin.query or parsed_jellyfin.fragment or jellyfin_port == 0):
+            raise ValueError(
+                "Enter a Jellyfin HTTP(S) URL without credentials or query parameters")
     if not username or not password:
         raise ValueError("Username and password are required")
     if old.get("password") and not data.get("password") and (
@@ -113,7 +128,13 @@ def _validate(data, old):
                 raise ValueError
         except ValueError as exc:
             raise ValueError("Expiry must be a date in YYYY-MM-DD format") from exc
-    return {"url": url, "username": username, "password": password, "expires": expires}
+    jellyfin_mode = data.get("jellyfin_mode", old.get("jellyfin_mode", "proxy"))
+    if jellyfin_mode not in ("proxy", "direct"):
+        raise ValueError("Jellyfin mode must be proxy or direct")
+    if jellyfin_mode == "direct" and not jellyfin_url:
+        raise ValueError("A Jellyfin server URL is required in direct mode")
+    return {"url": url, "jellyfin_url": jellyfin_url, "jellyfin_mode": jellyfin_mode,
+            "username": username, "password": password, "expires": expires}
 
 
 def _write(providers):

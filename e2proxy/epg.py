@@ -1,6 +1,7 @@
 """EPG: multi-source fetch, merged XMLTV, disk cache and daily scheduler."""
 import gzip
 import html
+import io
 import json
 import os
 import re
@@ -820,3 +821,24 @@ def get_epg_xml(force_refresh=False):
             log.error(f"EPG Auto-Run Fehler: {e}")
     with epg_cache_lock:
         return epg_cache["xml"]
+
+
+def filter_epg_xml(xml, channel_ids):
+    """Return XMLTV containing only selected stable channel IDs."""
+    wanted = set(channel_ids)
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>',
+             '<tv generator-info-name="e2proxy" generator-info-url="http://github.com">']
+    try:
+        for _, element in ET.iterparse(io.StringIO(xml), events=("end",)):
+            if element.tag == "channel":
+                if element.get("id") in wanted:
+                    lines.append("  " + ET.tostring(element, encoding="unicode"))
+                element.clear()
+            elif element.tag == "programme":
+                if element.get("channel") in wanted:
+                    lines.append("  " + ET.tostring(element, encoding="unicode"))
+                element.clear()
+    except ET.ParseError as exc:
+        raise ValueError("Invalid cached XMLTV") from exc
+    lines.append("</tv>")
+    return "\n".join(lines)

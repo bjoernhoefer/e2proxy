@@ -1,6 +1,7 @@
 """API access log (append-only, daily rotation)."""
 import json
 import os
+import urllib.parse
 from datetime import datetime
 
 from e2proxy.paths import DATA_DIR
@@ -10,6 +11,20 @@ from e2proxy.config import get_config
 # ── API Access Log ─────────────────────────────────────────────────────────────
 API_ACCESS_LOG_FILE = f"{DATA_DIR}/api_access.log"
 API_ACCESS_LOG_MAX  = 1000  # max Einträge
+
+_SENSITIVE_QUERY_KEYS = {"token", "password", "username", "pass", "user"}
+
+
+def _redact_path(path):
+    parsed = urllib.parse.urlsplit(path)
+    if not parsed.query:
+        return path
+    values = [
+        (key, "***" if key.casefold() in _SENSITIVE_QUERY_KEYS else value)
+        for key, value in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+    ]
+    return urllib.parse.urlunsplit(
+        ("", "", parsed.path, urllib.parse.urlencode(values), ""))
 
 def is_api_logging_enabled():
     return get_config().get("api_logging", False)
@@ -23,7 +38,7 @@ def write_access_log(method, path, client_ip, status, duration_ms, params=""):
         entry = json.dumps({
             "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "method": method,
-            "path": path,
+            "path": _redact_path(path),
             "params": params[:200] if params else "",
             "ip": client_ip,
             "status": status,

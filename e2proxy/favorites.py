@@ -1,15 +1,21 @@
 """Favorite channels (favorites.json)."""
 import json
 import os
+import hashlib
+import re
 import tempfile
 import threading
 
 from e2proxy.paths import FAVORITES_FILE
 from e2proxy.logs import log
+from e2proxy.config import get_config, update_config
 
 # ── Favorites Management ──────────────────────────────────
 
 favorites_lock = threading.Lock()
+DEFAULT_FOLDER_ID = "favorites"
+DEFAULT_FOLDER_NAME = "Favoriten"
+_FOLDER_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 def normalize_ref(ref):
@@ -20,11 +26,124 @@ def normalize_ref(ref):
     return ref
 
 
+def _folder_id_for_name(name):
+    if name.casefold() == DEFAULT_FOLDER_NAME.casefold():
+        return DEFAULT_FOLDER_ID
+    digest = hashlib.sha1(name.casefold().encode("utf-8")).hexdigest()[:12]
+    return f"folder-{digest}"
+
+
+def _configured_folders():
+    raw = get_config().get("channel_folders", [])
+    folders = []
+    seen = set()
+    if isinstance(raw, list):
+        for index, item in enumerate(raw):
+            if not isinstance(item, dict):
+                continue
+            ident = item.get("id")
+            name = item.get("name")
+            if (not isinstance(ident, str) or not _FOLDER_ID_RE.fullmatch(ident)
+                    or not isinstance(name, str) or not name.strip()
+                    or len(name.strip()) > 100 or ident in seen):
+                continue
+            position = item.get("position", index)
+            folders.append({
+                "id": ident,
+                "name": name.strip(),
+                "position": position if isinstance(position, int) and not isinstance(position, bool)
+                else index,
+            })
+            seen.add(ident)
+    if DEFAULT_FOLDER_ID not in seen:
+        folders.append({"id": DEFAULT_FOLDER_ID, "name": DEFAULT_FOLDER_NAME,
+                        "position": 0 if not folders else len(folders)})
+    folders.sort(key=lambda item: (item["position"], item["name"].casefold()))
+    for position, folder in enumerate(folders):
+        folder["position"] = position
+    return folders
+
+
+def _migrate_favorites(raw):
+    if not isinstance(raw, list):
+        raise ValueError("Invalid favorites data")
+    folders = _configured_folders()
+    by_name = {folder["name"].casefold(): folder for folder in folders}
+    changed = False
+    used_numbers = {
+        favorite.get("channel_number") for favorite in raw
+        if isinstance(favorite, dict) and isinstance(favorite.get("channel_number"), int)
+        and not isinstance(favorite.get("channel_number"), bool)
+        and 1 <= favorite["channel_number"] <= 99999
+    }
+    assigned_numbers = set()
+    next_number = max(used_numbers, default=0) + 1
+    for favorite in raw:
+        if not isinstance(favorite, dict):
+            raise ValueError("Invalid favorite entry")
+        memberships = favorite.get("folders")
+        if not isinstance(memberships, list):
+            memberships = [DEFAULT_FOLDER_ID]
+            group = favorite.get("group")
+            if isinstance(group, str) and group.strip():
+                name = group.strip()[:100]
+                folder = by_name.get(name.casefold())
+                if folder is None:
+                    folder = {"id": _folder_id_for_name(name), "name": name,
+                              "position": len(folders)}
+                    folders.append(folder)
+                    by_name[name.casefold()] = folder
+                    changed = True
+                memberships.append(folder["id"])
+            favorite["folders"] = list(dict.fromkeys(memberships))
+            changed = True
+        else:
+            valid = list(dict.fromkeys(
+                ident for ident in memberships
+                if isinstance(ident, str) and any(f["id"] == ident for f in folders)))
+            if not valid:
+                valid = [DEFAULT_FOLDER_ID]
+            if valid != memberships:
+                favorite["folders"] = valid
+                changed = True
+        sources = favorite.get("sources", [])
+        if not isinstance(sources, list):
+            favorite["sources"] = []
+            changed = True
+        folder_sources = favorite.get("folder_sources", {})
+        if not isinstance(folder_sources, dict):
+            favorite["folder_sources"] = {}
+            changed = True
+        number = favorite.get("channel_number")
+        if (not isinstance(number, int) or isinstance(number, bool)
+                or not 1 <= number <= 99999 or number in assigned_numbers):
+            if next_number > 99999:
+                next_number = 1
+            while next_number in used_numbers:
+                next_number += 1
+                if next_number > 99999:
+                    raise ValueError("No channel numbers available")
+            favorite["channel_number"] = next_number
+            used_numbers.add(next_number)
+            next_number += 1
+            changed = True
+        assigned_numbers.add(favorite["channel_number"])
+    configured = get_config().get("channel_folders")
+    if configured != folders:
+        cfg = get_config()
+        cfg["channel_folders"] = folders
+        changed = bool(update_config(cfg)) or changed
+    return changed
+
+
 def load_favorites(*, strict=False):
     try:
         if os.path.exists(FAVORITES_FILE):
             with open(FAVORITES_FILE, 'r') as f:
-                return json.load(f)
+                favorites = json.load(f)
+            if _migrate_favorites(favorites):
+                save_favorites(favorites)
+            return favorites
     except Exception as e:
         log.warning(f"Favoriten laden fehlgeschlagen: {e}")
         if strict:
@@ -53,6 +172,65 @@ def get_favorites():
         return load_favorites()
 
 
+def migrate_favorite_data(favorites):
+    return _migrate_favorites(favorites)
+
+
+def get_channel_folders():
+    """Return ordered folder metadata with current favorite counts."""
+    with favorites_lock:
+        favorites = load_favorites()
+        folders = _configured_folders()
+        counts = {folder["id"]: 0 for folder in folders}
+        for favorite in favorites:
+            for ident in favorite.get("folders", [DEFAULT_FOLDER_ID]):
+                if ident in counts:
+                    counts[ident] += 1
+        return [{**folder, "channel_count": counts[folder["id"]]} for folder in folders]
+
+
+def save_channel_folders(data):
+    """Validate and atomically replace the ordered folder definitions."""
+    if not isinstance(data, list) or len(data) > 100:
+        raise ValueError("Expected at most 100 channel folders")
+    folders = []
+    ids, names = set(), set()
+    for position, item in enumerate(data):
+        if not isinstance(item, dict):
+            raise ValueError("Invalid channel folder")
+        ident = item.get("id")
+        name = item.get("name", "")
+        if not isinstance(ident, str) or not _FOLDER_ID_RE.fullmatch(ident):
+            raise ValueError("Invalid channel folder id")
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
+            raise ValueError("Invalid channel folder name")
+        if ident in ids or name.strip().casefold() in names:
+            raise ValueError("Channel folder ids and names must be unique")
+        requested_position = item.get("position", position)
+        if (not isinstance(requested_position, int)
+                or isinstance(requested_position, bool)
+                or not 0 <= requested_position <= 9999):
+            raise ValueError("Invalid channel folder position")
+        ids.add(ident)
+        names.add(name.strip().casefold())
+        folders.append({"id": ident, "name": name.strip(),
+                        "position": requested_position})
+    if DEFAULT_FOLDER_ID not in ids:
+        if DEFAULT_FOLDER_NAME.casefold() in names:
+            raise ValueError("The default folder name is reserved for id 'favorites'")
+        folders.insert(0, {"id": DEFAULT_FOLDER_ID, "name": DEFAULT_FOLDER_NAME, "position": 0})
+        for position, folder in enumerate(folders):
+            folder["position"] = position
+    folders.sort(key=lambda item: item["position"])
+    for position, folder in enumerate(folders):
+        folder["position"] = position
+    cfg = get_config()
+    cfg["channel_folders"] = folders
+    if not update_config(cfg):
+        raise OSError("Could not save channel folders")
+    return get_channel_folders()
+
+
 def add_iptv_favorite(data):
     if not isinstance(data, dict):
         return {"ok": False, "message": "Favorite needs a valid IPTV ref and name"}, 400
@@ -74,7 +252,19 @@ def add_iptv_favorite(data):
             return {"ok": True, "added": False}, 200
         if len(favs) >= 2000:
             return {"ok": False, "message": "Maximum of 2000 favorites reached"}, 400
-        favs.append({"ref": ref, "name": name.strip()})
+        used_numbers = {
+            fav.get("channel_number") for fav in favs
+            if isinstance(fav.get("channel_number"), int)
+        }
+        next_number = max(used_numbers or {0}) + 1
+        if next_number > 99999:
+            next_number = 1
+        while next_number in used_numbers:
+            next_number += 1
+            if next_number > 99999:
+                return {"ok": False, "message": "No channel numbers available"}, 400
+        favs.append({"ref": ref, "name": name.strip(), "folders": [DEFAULT_FOLDER_ID],
+                     "folder_sources": {}, "channel_number": next_number})
         if not save_favorites(favs):
             return {"ok": False, "message": "Could not save favorite"}, 500
     log.info("IPTV-Favorit hinzugefügt: %s", ref)
