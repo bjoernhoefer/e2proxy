@@ -131,7 +131,7 @@ First-time setup via the web UI at `http://your-server:8888/settings`:
 download and delete actions; **Create backup now** writes a manual one.
 
 - **Contents:** everything configuration-relevant in the data directory –
-  `config.json` (+ `config_default.json`), `favorites.json`, `iptv.json`, `xtream.json`,
+  `config.json` (+ `config_default.json`), `favorites.json`, `iptv.json`, `xtream.json`, `jellyfin_sync.json`,
   custom logos (`custom_logos/`, `custom_logos.json`, `custom_logo_sources.json`),
   recorder rules/history (`recorder/*.json`) and the VOD selections (`iptv_plex.sqlite3`,
   consistent snapshot via the SQLite backup API), plus a manifest `e2proxy-backup.json`.
@@ -311,7 +311,20 @@ protect that connection. Use an HTTPS provider URL where available.**
    while the gateway is enabled; **Refresh selected series now** triggers an
    immediate e2proxy refresh. Episode changes update the gateway's
    content-derived `last_modified` revision so the plugin's incremental sync
-   can discover them. Trigger the plugin's own sync separately.
+   can discover them.
+4. Optional **Jellyfin auto-sync** (Settings → IPTV, below the gateway card):
+   enter the Jellyfin base URL reachable from the Pi (e.g. the WireGuard
+   address `http://10.203.20.1:8096`) and a Jellyfin API key (Dashboard → API
+   keys). About 30 s after selected movies, series or VOD folders change,
+   e2proxy starts Jellyfin's **Sync Xtream Library** task (task key
+   `XtreamLibrarySync`), which also triggers the plugin's library scan.
+   Repeated changes are coalesced, and only a real change of the gateway's VOD
+   selection triggers a sync, so hourly refreshes without new episodes do not.
+   **Sync now** starts the task immediately. The key is stored write-only in
+   `jellyfin_sync.json` (0600, included in backups), never returned or logged;
+   redirects are not followed so the key cannot leak to another host. Failures
+   are only logged (component `jellyfin`) and never block e2proxy. The
+   plugin's own hourly sync remains as a fallback.
 
 Only direct LAN/WireGuard peers are accepted, and requests carrying forwarding
 headers are rejected. **Do not expose these endpoints through a public reverse
@@ -646,6 +659,8 @@ Static analysis has limits — it finds missing functions and broken syntax, not
 | `/api/iptv/plex/series?provider=…&id=…` | GET | Load bounded provider season/episode details |
 | `/api/iptv/plex/series` | POST | Select all series, seasons or individual episodes |
 | `/api/iptv/plex/refresh` | POST | Start a bounded refresh of selected series |
+| `/api/jellyfin/sync/settings` | GET/POST | Jellyfin auto-sync: `{"enabled", "url", "api_key"}`; GET returns `has_api_key` and the last trigger result, never the key |
+| `/api/jellyfin/sync/run` | POST | Start Jellyfin's "Sync Xtream Library" task now |
 | `/iptv/plexfs/…` | GET/HEAD | Read-only virtual directory tree of selected VOD (autoindex HTML; files proxied with single byte-range support; HEAD from size cache) |
 
 ### System
