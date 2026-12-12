@@ -1,10 +1,11 @@
 # e2proxy – arm64 image for the Raspberry Pi (built by .github/workflows/build-deploy.yml).
 # Debian bookworm ffmpeg (libx264/libx265/aac) is installed at BUILD time: the old
 # compose file ran apt-get on every container start (slow, network-dependent, flaky).
+# openssl encrypts configuration backups when a backup password is set (pfSense/OPNsense format).
 FROM python:3.11-slim-bookworm
 
 RUN apt-get update -qq \
- && apt-get install -y -q --no-install-recommends ffmpeg \
+ && apt-get install -y -q --no-install-recommends ffmpeg openssl \
  && rm -rf /var/lib/apt/lists/*
 
 ARG GIT_SHA=dev

@@ -162,6 +162,7 @@ from e2proxy.webui.page_epg import build_epg_browser
 from e2proxy.webui.page_settings import build_settings_ui
 from e2proxy.webui.page_iptv import build_iptv_ui
 from e2proxy import receivers
+import e2proxy.backup  # noqa: F401  (registers the /api/backups routes)
 from e2proxy import interfaces
 from e2proxy import extensions
 import e2proxy.iptv  # noqa: F401  registers IPTV settings routes

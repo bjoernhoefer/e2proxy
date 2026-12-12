@@ -9,6 +9,7 @@ from e2proxy.recordings import get_recordings_config
 from e2proxy.compression import get_compression_config
 from e2proxy.webui.base import html_page
 from e2proxy.recorder import ui as recorder_ui
+from e2proxy.webui import backup_ui
 import e2proxy.xtream_config  # noqa: F401  register gateway settings routes
 
 def build_settings_ui():
@@ -269,6 +270,7 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
     <button class="tab-btn" onclick="switchTab('recording', this)">📹 <span data-i18n="set.tab_rec">Recordings</span></button>
     <button class="tab-btn" onclick="switchTab('iptv', this)">IPTV / VOD</button>
     {recorder_ui.SETTINGS_TAB_BUTTON}
+    {backup_ui.SETTINGS_TAB_BUTTON}
     <button class="tab-btn" onclick="switchTab('usage', this)">📊 <span data-i18n="set.tab_usage">Auswertung</span></button>
     <button class="tab-btn" onclick="switchTab('help', this)">📖 <span data-i18n="set.tab_api">API</span> / <span data-i18n="nav.help">Help</span></button>
   </div>
@@ -756,6 +758,7 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
 
   <!-- ── TAB: AUSWERTUNG / USAGE ──────────────────── -->
 {recorder_ui.SETTINGS_PANEL}
+{backup_ui.SETTINGS_PANEL}
   <div class="tab-panel" id="tab-usage">
 
     <div class="card">
@@ -1427,6 +1430,7 @@ function switchTab(name, btn) {{
   if (name === 'recording') {{ loadTunerStatus(); loadRecordingStatus(); loadRecChannels(); loadCompressionStatus(); }}
   if (name === 'usage') {{ loadUsage(); loadSwitchStats(); }}
   if (name === 'recorder') rcdLoad();
+  if (name === 'backup') bkpLoad();
   if (name === 'iptv') loadIptv();
 }}
 
@@ -3517,6 +3521,7 @@ function resetFavLogo(btn) {{
 }}
 </script>
 {recorder_ui.SETTINGS_JS}
+{backup_ui.SETTINGS_JS}
 """ 
     return html_page("Settings", body, css)
 

@@ -32,7 +32,7 @@ from e2proxy.openwebif import start_openwebif_server
 from e2proxy.interfaces import start_interface_monitor
 from e2proxy.webui.selfcheck import webui_selfcheck
 from e2proxy.http_proxy import ProxyHandler
-from e2proxy import extensions
+from e2proxy import backup, extensions
 import e2proxy.recorder  # noqa: F401  (registers the optional recorder extension)
 
 # ── Main ──────────────────────────────────────────────────
@@ -54,6 +54,7 @@ def _raise_open_files_limit(target=8192):
 def run():
     os.makedirs(DATA_DIR, exist_ok=True)
     _raise_open_files_limit()
+    backup.backup_before_rollout()   # snapshot the previous build's data before any migration
     load_config()
     _setup_file_logging(get_config().get("log_retention_days", 5))
     _init_receiver_state()
