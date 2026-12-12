@@ -473,7 +473,10 @@ opens a provider connection for it. Sizes are learned in the background with a
 busy the probe waits) and from every proxied response (`Content-Range` total or
 `Content-Length`). **A selected file whose size is still unknown is not listed**
 (the WebUI shows how many are pending); it appears after its probe succeeds and
-the Plex library is scanned again. Failed probes are retried every 10 minutes.
+the Plex library is scanned again. Failed probes back off: a file is retried
+after as long as it has been failing (at least 10 minutes, at most once a day),
+because on a one-connection account every probe blocks live TV for minutes
+(the provider keeps counting the connection; clients then get `460`).
 Xtream providers answer `400` while all account connections are in use (for
 example another app is watching); the first refusal ends the probe round for
 that provider, so a full account costs one request per round, not one per file.

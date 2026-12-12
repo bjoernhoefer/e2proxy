@@ -282,7 +282,14 @@ def test_plexfs_tree_sizes_head_and_range(server, provider):
     # A full account (Xtream answers 400) costs one request per round, not one per file.
     provider["full"] = True
     assert iptv_vod._probe_pending() == 0 and len(provider["requests"]) == 1
+    for _ in range(2):  # let every selected file fail once
+        assert iptv_vod._probe_pending() == 0
     provider["full"], provider["requests"][:] = False, []
+    # Backoff: failing for 2 h, last tried 30 min ago -> waits ~90 min, not 10 min.
+    now = int(time.time())
+    with iptv_vod._db() as db, db:
+        db.execute("UPDATE sizes SET mtime=?, checked=?", (now - 7200, now - 1800))
+    assert iptv_vod._probe_pending() == 0 and provider["requests"] == []
     with iptv_vod._db() as db, db:
         db.execute("UPDATE sizes SET checked=0")  # retry interval elapsed
     assert iptv_vod._probe_pending() == 3

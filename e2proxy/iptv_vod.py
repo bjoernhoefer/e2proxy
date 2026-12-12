@@ -30,6 +30,9 @@ MAX_EXPORT_FILES = 50000
 MAX_STREAMS_LIMIT = 8
 SLOT_GRACE_SECONDS = 3.0
 PROBE_RETRY_SECONDS = 600  # failed probes (often: account connection busy) retry after this
+# A failed probe waits as long as it has been failing (≈ doubling), capped at one day:
+# on a one-connection account every probe blocks the provider slot for minutes.
+PROBE_MAX_RETRY_SECONDS = 86400
 PLEXFS_PREFIX = "/iptv/plexfs/"
 _refresh_lock = threading.Lock()
 _refresh_status_lock = threading.Lock()
@@ -951,9 +954,11 @@ def _probe_pending():
         with closing(_db()) as db:
             rows = [row for row in db.execute(
                 f"""SELECT kind,provider,item_id,extension FROM ({_SELECTED_SQL}) AS s
-                    WHERE s.size IS NULL AND (s.checked IS NULL OR s.checked < ?)
+                    WHERE s.size IS NULL AND (s.checked IS NULL OR s.checked <
+                          ? - MAX(?, MIN(?, s.checked - s.mtime)))
                     ORDER BY s.checked IS NOT NULL, s.checked""",
-                (int(time.time()) - PROBE_RETRY_SECONDS,)) if row[1] not in refused][:50]
+                (int(time.time()), PROBE_RETRY_SECONDS, PROBE_MAX_RETRY_SECONDS))
+                if row[1] not in refused][:50]
         if not rows:
             return found
         for kind, provider_id, item_id, extension in rows:
