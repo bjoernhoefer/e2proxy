@@ -94,6 +94,12 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v7.6</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-12</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)">IPTV-VOD für Plex: Fehlgeschlagene Größenprüfungen werden nicht mehr starr alle 10 Minuten wiederholt, sondern mit wachsendem Abstand (so lange, wie die Datei schon fehlschlägt; mindestens 10 Minuten, höchstens einmal täglich). Grund: Der Anbieter zählt jede Prüfung einige Minuten als belegte Verbindung – bei einem Konto mit nur einer Verbindung scheiterten Live-Sender (z. B. in Jellyfin) dadurch regelmäßig mit HTTP 460.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v7.5</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-12</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)">Konfigurations-Sicherungen (Einstellungen → Backup): Vor dem Start jeder neuen Version wird die Konfiguration der vorherigen Version automatisch gesichert (die neuesten 10 bleiben), damit ein Rollout keine Einstellungen mehr unwiederbringlich überschreiben kann. Sicherungen lassen sich zusätzlich manuell anlegen, herunterladen und löschen; manuelle Sicherungen werden täglich auf mehr als 10 Stück bzw. ein Alter über 6 Monate geprüft. Optional verschlüsselt ein Backup-Passwort die Dateien im pfSense/OPNsense-Format (AES-256-CBC, PBKDF2), entschlüsselbar mit openssl.</div>
