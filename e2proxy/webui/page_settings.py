@@ -292,6 +292,18 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
       <div id="xtream-status" class="card-desc" role="status"></div>
     </div>
     <div class="card">
+      <div class="card-title" data-i18n="jfsync.title">Jellyfin auto-sync</div>
+      <p class="card-desc" data-i18n="jfsync.desc">Starts Jellyfin's 'Sync Xtream Library' task about 30 s after selected movies, series or folders change. Only real changes trigger a sync.</p>
+      <div class="field"><label><input id="jfsync-enabled" type="checkbox"> <span data-i18n="jfsync.enabled">Enable auto-sync</span></label></div>
+      <div class="field"><label class="label" for="jfsync-url" data-i18n="jfsync.url">Jellyfin URL (e.g. http://10.203.20.1:8096)</label>
+        <input class="input" id="jfsync-url" maxlength="256" autocomplete="off" placeholder="http://10.203.20.1:8096"></div>
+      <div class="field"><label class="label" for="jfsync-key" data-i18n="jfsync.key">New Jellyfin API key (leave blank to retain)</label>
+        <input class="input" id="jfsync-key" type="password" maxlength="128" autocomplete="new-password"></div>
+      <button class="btn btn-primary" onclick="saveJfSync()" data-i18n="common.save">Save</button>
+      <button class="btn" onclick="runJfSync()" data-i18n="jfsync.run">Sync now</button>
+      <div id="jfsync-status" class="card-desc" role="status"></div>
+    </div>
+    <div class="card">
       <div class="card-title">IPTV / VOD · <span data-i18n="iptv.providers">Providers</span></div>
       <p class="card-desc" data-i18n="iptv.description">Manage IPTV providers and browse their imported catalogues.</p>
       <div id="iptv-providers" class="provider-list"></div>
@@ -1577,6 +1589,7 @@ async function loadIptv() {{
     if (selected) container.children[iptvProviders.indexOf(selected)].open = true;
     else if (iptvProviders.length) selectIptv(iptvProviders[0]);
     await loadXtream();
+    await loadJfSync();
   }} catch (e) {{ showToast(t('iptv.load_error'), 'error'); }}
 }}
 
@@ -1627,6 +1640,54 @@ async function saveXtream() {{
     document.getElementById('xtream-password').value = '';
     status.textContent = t('xtream.saved');
   }} catch (e) {{ status.textContent = t('xtream.save_error'); }}
+}}
+
+function jfSyncStatus(data) {{
+  const parts = [t(data.has_api_key ? 'jfsync.key_set' : 'jfsync.key_unset')];
+  if (data.last && data.last.time)
+    parts.push(t('jfsync.last') + ': ' + new Date(data.last.time * 1000).toLocaleString() + ' – ' +
+               t(data.last.ok ? 'jfsync.ok' : 'jfsync.fail') + ' (' + data.last.message + ')');
+  document.getElementById('jfsync-status').textContent = parts.join(' ');
+}}
+
+async function loadJfSync() {{
+  try {{
+    const response = await fetch('/api/jellyfin/sync/settings');
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    document.getElementById('jfsync-enabled').checked = data.enabled;
+    document.getElementById('jfsync-url').value = data.url;
+    document.getElementById('jfsync-key').value = '';
+    jfSyncStatus(data);
+  }} catch (e) {{ document.getElementById('jfsync-status').textContent = t('jfsync.load_error'); }}
+}}
+
+async function saveJfSync() {{
+  const status = document.getElementById('jfsync-status');
+  try {{
+    const response = await fetch('/api/jellyfin/sync/settings', {{
+      method:'POST', headers:{{'Content-Type':'application/json'}},
+      body:JSON.stringify({{
+        enabled:document.getElementById('jfsync-enabled').checked,
+        url:document.getElementById('jfsync-url').value,
+        api_key:document.getElementById('jfsync-key').value
+      }})
+    }});
+    const data = await response.json();
+    if (!response.ok || !data.ok) {{ status.textContent = data.error || t('jfsync.save_error'); return; }}
+    document.getElementById('jfsync-key').value = '';
+    jfSyncStatus(data.settings);
+    showToast(t('jfsync.saved'), 'success');
+  }} catch (e) {{ status.textContent = t('jfsync.save_error'); }}
+}}
+
+async function runJfSync() {{
+  const status = document.getElementById('jfsync-status');
+  try {{
+    const response = await fetch('/api/jellyfin/sync/run', {{method:'POST'}});
+    const data = await response.json();
+    status.textContent = t(data.ok ? 'jfsync.ok' : 'jfsync.fail') + ' (' + (data.message || data.error || '') + ')';
+  }} catch (e) {{ status.textContent = t('jfsync.fail'); }}
 }}
 
 async function iptvCopyUrl(url) {{

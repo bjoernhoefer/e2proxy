@@ -564,6 +564,44 @@ def check_backup():
         assert sum(b["kind"] == "auto" for b in backup.list_backups()) == backup.KEEP_AUTO
 
 
+def check_jellyfin_sync():
+    from e2proxy import jellyfin_sync
+    from e2proxy.extensions import Request
+
+    key, calls = "selftest0123456789", []
+
+    class Jellyfin(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            calls.append((self.command, self.path, self.headers.get("Authorization")))
+            body = json.dumps([{"Key": "XtreamLibrarySync", "Id": "abc123"}]).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            calls.append((self.command, self.path, self.headers.get("Authorization")))
+            self.send_response(204)
+            self.end_headers()
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Jellyfin)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        result = jellyfin_sync.save_settings_api(Request(
+            "POST", "", {}, {"enabled": True, "url": url, "api_key": key}, "127.0.0.1"))
+        assert result["ok"] and key not in json.dumps(result), "API key returned"
+        assert key not in json.dumps(jellyfin_sync.settings_api(Request("GET", "", {}, {}, "127.0.0.1")))
+        result, status = jellyfin_sync.run_api(Request("POST", "", {}, {}, "127.0.0.1"))
+        assert status == 200 and result["ok"], result
+        assert calls[-1] == ("POST", "/ScheduledTasks/Running/abc123", f'MediaBrowser Token="{key}"'), calls
+    finally:
+        server.shutdown()
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="e2proxy-selftest-") as data_dir, \
          patch.dict(os.environ, {"E2PROXY_DATA_DIR": data_dir}):
@@ -573,7 +611,7 @@ def main():
 def run_checks():
     checks = [("health", check_health), ("ui", check_ui), ("iptv-settings", check_iptv_settings),
               ("iptv-favorite", check_iptv_favorite), ("jellyfin", check_jellyfin_contract),
-              ("xtream", check_xtream_gateway),
+              ("xtream", check_xtream_gateway), ("jellyfin-sync", check_jellyfin_sync),
               ("iptv-catalog", check_iptv_catalog), ("iptv-xmltv", check_iptv_xmltv),
               ("plex-lineup", check_plex_lineup), ("plex-logos", check_plex_logos),
               ("log-filter", check_log_filter),

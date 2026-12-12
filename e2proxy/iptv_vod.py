@@ -21,7 +21,7 @@ import uuid
 from contextlib import closing
 from email.utils import formatdate
 
-from e2proxy import extensions, iptv, iptv_catalog
+from e2proxy import extensions, iptv, iptv_catalog, jellyfin_sync
 from e2proxy.logs import log
 
 MAX_SERIES_INFO = 4 * 1024 * 1024
@@ -253,6 +253,7 @@ def manage_folder(req):
                     return {"ok": False, "error": "Invalid folder order"}, 400
                 db.executemany("UPDATE vod_folders SET position=? WHERE id=?",
                                [(index, folder_id) for index, folder_id in enumerate(order)])
+        jellyfin_sync.notify()
         return {"ok": True, "id": ident}
     except (OSError, sqlite3.Error):
         log.error("IPTV VOD folders could not be saved")
@@ -283,6 +284,7 @@ def assign_folders(req):
                        (provider, ident, kind))
             db.executemany("INSERT INTO vod_memberships VALUES (?,?,?)",
                            [(folder, provider, ident) for folder in folders])
+        jellyfin_sync.notify()
         return {"ok": True}
     except (OSError, sqlite3.Error):
         log.error("IPTV VOD assignment could not be saved")
@@ -996,6 +998,7 @@ def _selection_changed():
     _probe_wake.set()
     threading.Thread(target=lambda: _notify_plex(_settings()), name="iptv-plex-notify",
                      daemon=True).start()
+    jellyfin_sync.notify()
 
 
 def _notify_plex(settings):

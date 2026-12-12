@@ -94,6 +94,12 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v7.7</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-12</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)">Jellyfin-Auto-Sync (Einstellungen → IPTV): Nach dem Hinzufügen oder Entfernen von Filmen, Serien oder VOD-Ordnern startet e2proxy nach ca. 30 Sekunden die Jellyfin-Aufgabe „Sync Xtream Library“ über die Jellyfin-API. Mehrere Änderungen werden zusammengefasst, und nur echte Änderungen der Gateway-Auswahl lösen einen Sync aus. Grund: Neue Serien erschienen bisher erst nach dem stündlichen Plugin-Sync in Jellyfin. Der API-Schlüssel wird nur gespeichert, nie angezeigt oder protokolliert; „Jetzt synchronisieren“ startet den Sync sofort.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v7.6</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-12</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)">IPTV-VOD für Plex: Fehlgeschlagene Größenprüfungen werden nicht mehr starr alle 10 Minuten wiederholt, sondern mit wachsendem Abstand (so lange, wie die Datei schon fehlschlägt; mindestens 10 Minuten, höchstens einmal täglich). Grund: Der Anbieter zählt jede Prüfung einige Minuten als belegte Verbindung – bei einem Konto mit nur einer Verbindung scheiterten Live-Sender (z. B. in Jellyfin) dadurch regelmäßig mit HTTP 460.</div>
