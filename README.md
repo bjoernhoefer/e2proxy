@@ -191,8 +191,9 @@ when the item is removed. Names are whitespace-normalised, ≤ 200 characters, w
 `/`, `\` or control characters. A rename changes the gateway snapshot (series also get a
 new `last_modified`), so Jellyfin auto-sync runs after ~30 s; the Jellyfin Xtream
 Library plugin writes the title under its new folder name, Jellyfin looks up metadata
-and cover art again, and orphan cleanup removes the old entry (its watched state is
-lost). Plex sees the renamed path as a new file as well.
+and cover art again. The plugin keeps the old folder (its `.strm` still points at a
+current stream), so after the sync completes e2proxy removes it (see Jellyfin auto-sync
+below; its watched state is lost). Plex sees the renamed path as a new file as well.
 
 ### IPTV / VOD account
 
@@ -340,7 +341,21 @@ protect that connection. Use an HTTPS provider URL where available.**
    `XtreamLibrarySync`), which also triggers the plugin's library scan.
    Repeated changes are coalesced, and only a real change of the gateway's VOD
    selection triggers a sync, so hourly refreshes without new episodes do not.
-   **Sync now** starts the task immediately. The key is stored write-only in
+   **Sync now** starts the task immediately. After each triggered run e2proxy
+   waits until the task reports *Completed* (polled every 5 s, ≤ 10 min), then
+   checks the library 10, 30, 60 and 120 s later and deletes (`DELETE /Items/{id}`)
+   what the plugin leaves behind. Only items whose `.strm` URL carries this
+   gateway's account (`/movie|series/<gateway user>/…/<id>`) are considered:
+   - *superseded duplicates* of a renamed title: a movie/series folder all of whose
+     gateway streams also exist in a strictly newer folder with the same parent;
+   - *orphans*: folders none of whose streams the gateway still exports, and single
+     episodes no longer exported in a series that still is (the plugin's own orphan
+     cleanup refuses these when they exceed its 20 % safety threshold, which a small
+     curated library hits quickly). Skipped entirely while the export is empty.
+
+   More than 20 folders or 200 episodes in one pass are treated as a fault and
+   nothing is deleted. The result (e.g. "sync completed, 3 old entries removed") is
+   shown as the last sync status. The key is stored write-only in
    `jellyfin_sync.json` (0600, included in backups), never returned or logged;
    redirects are not followed so the key cannot leak to another host. Failures
    are only logged (component `jellyfin`) and never block e2proxy. The

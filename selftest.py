@@ -612,6 +612,15 @@ def check_jellyfin_sync():
     finally:
         server.shutdown()
 
+    def movie(ident, folder, created):
+        return {"Id": ident, "Name": folder, "Path": f"/lib/Movies/{folder}/{folder}.strm", "DateCreated": created,
+                "MediaSources": [{"Path": "http://gw:8888/movie/u/p/42.mkv"}]}
+    stale = jellyfin_sync.find_stale([movie("old", "A (2025)", "2026-01-01T00:00:00Z"),
+                                      movie("new", "A", "2026-01-02T00:00:00Z")], [], [], "u")
+    assert stale == [("old", "A (2025)")], stale
+    orphans = jellyfin_sync.find_orphans([movie("x", "B", "2026-01-01T00:00:00Z")], [], [], "u", {("movie", "1")})
+    assert orphans == ([("x", "B")], []), orphans
+
 
 def main():
     with tempfile.TemporaryDirectory(prefix="e2proxy-selftest-") as data_dir, \

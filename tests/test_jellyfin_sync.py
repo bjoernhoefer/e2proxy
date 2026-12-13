@@ -117,3 +117,117 @@ def test_notify_is_silent_when_disabled(monkeypatch, jellyfin):
     jellyfin_sync.notify()
     time.sleep(0.4)
     assert _Jellyfin.calls == []
+
+
+GATEWAY = "http://192.168.88.67:8888"
+
+
+def _movie(ident, folder, created, stream, user="jf"):
+    return {"Id": ident, "Name": folder, "Path": f"/lib/Movies/{folder}/{folder}.strm", "DateCreated": created,
+            "MediaSources": [{"Path": f"{GATEWAY}/movie/{user}/pw/{stream}.mkv"}]}
+
+
+def _episode(series_id, stream):
+    return {"SeriesId": series_id, "MediaSources": [{"Path": f"{GATEWAY}/series/jf/pw/{stream}.mkv"}]}
+
+
+def test_find_stale_only_removes_fully_superseded_older_folders():
+    movies = [_movie("old1", "Bugonia (2025)", "2026-12-12T10:00:00Z", 7),
+              _movie("new1", "Bugonia", "2026-12-13T10:00:00Z", 7),
+              _movie("solo", "Other", "2026-12-01T10:00:00Z", 8),
+              _movie("foreign", "Foreign", "2026-12-01T10:00:00Z", 9, user="else"),
+              _movie("foreign2", "Foreign2", "2026-12-02T10:00:00Z", 9, user="else")]
+    series = [{"Id": "s1", "Name": "Euphoria (2019)", "Path": "/lib/Series/Euphoria (2019)",
+               "DateCreated": "2026-12-13T14:28:01Z"},
+              {"Id": "s2", "Name": "Euphoria", "Path": "/lib/Series/Euphoria", "DateCreated": "2026-12-13T14:28:42Z"},
+              {"Id": "s3", "Name": "MobLand DE", "Path": "/lib/Series/MobLand DE", "DateCreated": "2026-12-01T00:00:00Z"},
+              {"Id": "s4", "Name": "MobLand", "Path": "/lib/Series/MobLand", "DateCreated": "2026-12-13T00:00:00Z"}]
+    episodes = [_episode("s1", 1), _episode("s1", 2), _episode("s2", 1), _episode("s2", 2),
+                _episode("s3", 3), _episode("s3", 4), _episode("s4", 4), _episode("s4", 5)]
+    stale = jellyfin_sync.find_stale(movies, series, episodes, "jf")
+    # MobLand DE only partially overlaps, the foreign account and different parents are never touched
+    assert sorted(stale) == [("old1", "Bugonia (2025)"), ("s1", "Euphoria (2019)")]
+    moved = [_movie("a", "X", "2026-12-12T10:00:00Z", 7), dict(_movie("b", "X", "2026-12-13T10:00:00Z", 7),
+                                                              Path="/lib/Movies/Category/X/X.strm")]
+    assert jellyfin_sync.find_stale(moved, [], [], "jf") == []
+    same_time = [_movie("a", "X", "2026-12-12T10:00:00Z", 7), _movie("b", "Y", "2026-12-12T10:00:00Z", 7)]
+    assert jellyfin_sync.find_stale(same_time, [], [], "jf") == []
+
+
+class _Library(BaseHTTPRequestHandler):
+    calls, deleted, task_runs = [], [], []
+
+    def log_message(self, *args):
+        pass
+
+    def _json(self, value):
+        body = json.dumps(value).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        type(self).calls.append(self.path)
+        if self.path.startswith("/ScheduledTasks/abc"):
+            done = time.strftime("%Y-%m-%dT%H:%M:%S.1234567Z", time.gmtime())
+            self._json({"State": "Idle" if type(self).task_runs else "Running",
+                        "LastExecutionResult": {"EndTimeUtc": done, "Status": "Completed"}})
+            type(self).task_runs.append(1)
+        elif "IncludeItemTypes=Movie" in self.path:
+            items = [_movie("old1", "Old", "2026-12-12T10:00:00Z", 7), _movie("new1", "New", "2026-12-13T10:00:00Z", 7)]
+            self._json({"Items": [item for item in items if item["Id"] not in type(self).deleted]})
+        else:
+            self._json({"Items": []})
+
+    def do_DELETE(self):
+        type(self).deleted.append(self.path.rsplit("/", 1)[-1])
+        self.send_response(204)
+        self.end_headers()
+
+
+def test_sync_then_cleanup_removes_superseded_entry(monkeypatch, tmp_path):
+    from e2proxy import xtream_config
+
+    _Library.calls, _Library.deleted, _Library.task_runs = [], [], []
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Library)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setattr(jellyfin_sync, "POLL_SECONDS", 0.01)
+    monkeypatch.setattr(jellyfin_sync, "CLEANUP_DELAYS", (0, 0))
+    monkeypatch.setattr(xtream_config, "get_settings", lambda: {"username": "jf"})
+    monkeypatch.setattr(jellyfin_sync, "_exported", lambda: {("movie", "7")})
+    try:
+        settings = {"url": f"http://127.0.0.1:{srv.server_address[1]}", "api_key": KEY}
+        jellyfin_sync.sync_and_cleanup(settings, "abc", time.time())
+    finally:
+        srv.shutdown()
+    assert _Library.deleted == ["old1"]
+    assert len(_Library.task_runs) == 2  # waited for the running task before cleaning up
+    assert jellyfin_sync._state["last"]["ok"] and "1 old" in jellyfin_sync._state["last"]["message"]
+
+
+def test_cleanup_refuses_mass_deletion(monkeypatch):
+    many = [item for n in range(jellyfin_sync.MAX_CLEANUP_DELETES + 1)
+            for item in (_movie(f"o{n}", f"O{n}", "2026-12-12T10:00:00Z", n),
+                         _movie(f"n{n}", f"N{n}", "2026-12-13T10:00:00Z", n))]
+    calls = []
+    monkeypatch.setattr(jellyfin_sync, "_library", lambda _s, types, _f: many if types == "Movie" else [])
+    monkeypatch.setattr(jellyfin_sync, "_call", lambda *args, **kwargs: calls.append(args))
+    from e2proxy import xtream_config
+    monkeypatch.setattr(xtream_config, "get_settings", lambda: {"username": "jf"})
+    monkeypatch.setattr(jellyfin_sync, "_exported", lambda: {("movie", "0")})
+    assert jellyfin_sync.cleanup({}) == 0 and calls == []
+
+
+def test_find_orphans_removes_unexported_folders_and_episodes_only():
+    movies = [_movie("keep", "Bugonia", "2026-12-13T10:00:00Z", 7),
+              _movie("gone", "Old film", "2026-12-01T10:00:00Z", 8),
+              _movie("foreign", "Foreign", "2026-12-01T10:00:00Z", 9, user="else")]
+    series = [{"Id": "s1", "Name": "MobLand"}, {"Id": "s2", "Name": "Euphoria"}, {"Id": "s3", "Name": "Empty"}]
+    episodes = [dict(_episode("s1", 1), Id="e1"), dict(_episode("s1", 2), Id="e2"),
+                dict(_episode("s2", 3), Id="e3", Name="S03E01"), dict(_episode("s2", 4), Id="e4", Name="S02E01")]
+    exported = {("movie", "7"), ("series", "3")}
+    folders, loose = jellyfin_sync.find_orphans(movies, series, episodes, "jf", exported)
+    assert folders == [("gone", "Old film"), ("s1", "MobLand")]
+    assert loose == [("e4", "Euphoria – S02E01")]
+    assert jellyfin_sync.find_orphans(movies, series, episodes, "jf", set()) == ([], [])
