@@ -94,6 +94,12 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v7.8</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-13</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)">IPTV-Zentrale: Filme/Serien, TV-Sender/Favoriten und Anbieter/Einstellungen haben gemeinsame Reiter unter /iptv. Grund: Die Verwaltung war bisher auf Hauptseite, Favoriten und Einstellungen verteilt. Aktivierte Filme und neu ausgewählte Folgen werden im Hintergrund mit einem echten Byte und positiver Dateigröße geprüft. Die Auswahl zeigt Lieferzahlen, Prüfzeit und konkrete Fehler (HTTP 406/429, 0 Bytes, Verbindung); belegte Plätze und die bestehende Wiederholungsbremse bleiben berücksichtigt. Ein Byte bestätigt Datenlieferung, nicht vollständige Wiedergabe oder Plex-Kompatibilität.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v7.7</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-12</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)">Jellyfin-Auto-Sync (Einstellungen → IPTV): Nach dem Hinzufügen oder Entfernen von Filmen, Serien oder VOD-Ordnern startet e2proxy nach ca. 30 Sekunden die Jellyfin-Aufgabe „Sync Xtream Library“ über die Jellyfin-API. Mehrere Änderungen werden zusammengefasst, und nur echte Änderungen der Gateway-Auswahl lösen einen Sync aus. Grund: Neue Serien erschienen bisher erst nach dem stündlichen Plugin-Sync in Jellyfin. Der API-Schlüssel wird nur gespeichert, nie angezeigt oder protokolliert; „Jetzt synchronisieren“ startet den Sync sofort.</div>

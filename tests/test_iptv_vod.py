@@ -179,7 +179,7 @@ def head(url):
 @pytest.fixture
 def provider(server, iptv_store):
     """Synthetic Xtream provider; slow=True streams forever in small chunks."""
-    state = {"requests": [], "slow": set(), "full": False, "series": {
+    state = {"requests": [], "slow": set(), "full": False, "failure": None, "series": {
         "info": {"name": "Demo Show"},
         "episodes": {
             "1": [{"id": 101, "season": 1, "episode_num": 1,
@@ -203,6 +203,15 @@ def provider(server, iptv_store):
                 return
             range_header = self.headers.get("Range")
             state["requests"].append((parsed.path, range_header))
+            if state["failure"]:
+                failure = state["failure"]
+                self.send_response(failure if isinstance(failure, int) else 206)
+                self.send_header("Content-Range", "bytes 0-0/" + ("0" if failure == "zero" else "10"))
+                self.send_header("Content-Length", "1" if failure == "zero" else "0")
+                self.end_headers()
+                if failure == "zero":
+                    self.wfile.write(b"x")
+                return
             if state["full"]:  # Xtream answers 400 while the account's connections are in use
                 self.send_response(400)
                 self.send_header("Content-Length", "0")
@@ -262,6 +271,84 @@ def _movie_url(server, name):
     folder = next(link for link in links if urllib.parse.unquote(link).startswith(name))
     files, _ = listing(server, "/iptv/plexfs/Movies/" + folder)
     return server + "/iptv/plexfs/Movies/" + folder + files[0]
+
+
+@pytest.mark.parametrize("failure", [406, 429, "empty", "zero"])
+def test_delivery_checks_real_bytes_reports_failure_and_recovers(server, provider, failure):
+    from e2proxy import iptv_vod
+    pid = provider["id"]
+    assert http_request(server + "/api/iptv/plex/series", "POST", {
+        "provider_id": pid, "id": "7", "mode": "all"})[0] == 200
+    state = iptv_vod.get_state(None)
+    assert state["series"][0]["delivery"]["pending"] == 3
+    provider["failure"] = failure
+    assert iptv_vod._probe_pending() == 0
+    assert len(provider["requests"]) == 1
+    delivery = iptv_vod.get_state(None)["series"][0]["delivery"]
+    assert delivery["ready"] == 0 and delivery["pending"] == 2
+    assert delivery["failures"] == [
+        {"error": f"HTTP {failure}" if isinstance(failure, int) else
+         "size" if failure == "zero" else failure, "count": 1}]
+    assert delivery["checked"]
+    assert listing(server, "/iptv/plexfs/TV/")[0] == []
+    # No additional request to the failed episode during its cooldown.
+    failed_request = provider["requests"][0]
+    iptv_vod._probe_pending()
+    assert provider["requests"].count(failed_request) == 1
+    provider["failure"] = None
+    with iptv_vod._db() as db, db:
+        db.execute("UPDATE sizes SET checked=0")
+    assert iptv_vod._probe_pending() == 3
+    delivery = iptv_vod.get_state(None)["series"][0]["delivery"]
+    assert delivery["ready"] == delivery["total"] == 3
+    assert delivery["pending"] == 0 and delivery["failures"] == []
+    assert "do-not-export" not in json.dumps(delivery)
+
+
+def test_activation_rechecks_cached_movie_and_newly_selected_episodes(server, provider):
+    from e2proxy import iptv_vod
+    pid = provider["id"]
+    iptv_vod._record_size(pid, "movie", "42", 10)
+    assert http_request(server + "/api/iptv/plex/movie", "POST", {
+        "provider_id": pid, "id": "42", "selected": True})[0] == 200
+    assert iptv_vod.get_state(None)["movies"][0]["delivery"]["pending"] == 1
+    assert iptv_vod._probe_pending() == 1
+    assert http_request(server + "/api/iptv/plex/series", "POST", {
+        "provider_id": pid, "id": "7", "mode": "custom", "seasons": [1]})[0] == 200
+    assert iptv_vod._probe_pending() == 1
+    assert http_request(server + "/api/iptv/plex/series", "POST", {
+        "provider_id": pid, "id": "7", "mode": "all"})[0] == 200
+    assert iptv_vod.get_state(None)["series"][0]["delivery"]["pending"] == 2
+    assert iptv_vod._probe_pending() == 2
+    assert len(provider["requests"]) == 4
+
+
+def test_busy_slot_leaves_delivery_pending_without_provider_call(server, provider):
+    from e2proxy import iptv_vod
+    assert http_request(server + "/api/iptv/plex/movie", "POST", {
+        "provider_id": provider["id"], "id": "42", "selected": True})[0] == 200
+    token = iptv_vod._acquire(("playback",), None, 0)
+    assert token is not None
+    try:
+        assert iptv_vod._probe_pending() == 0
+        assert provider["requests"] == []
+        assert iptv_vod.get_state(None)["movies"][0]["delivery"]["pending"] == 1
+    finally:
+        iptv_vod._release(token)
+
+
+def test_legacy_zero_size_is_hidden_and_checked_again(server, provider):
+    from e2proxy import iptv_vod
+    pid = provider["id"]
+    assert http_request(server + "/api/iptv/plex/movie", "POST", {
+        "provider_id": pid, "id": "42", "selected": True})[0] == 200
+    iptv_vod._record_size(pid, "movie", "42", 0)
+    assert iptv_vod._build_tree()["Movies"] == {}
+    assert iptv_vod.get_state(None)["pending_sizes"] == 1
+    with iptv_vod._db() as db, db:
+        db.execute("UPDATE sizes SET checked=0")
+    assert iptv_vod._probe_pending() == 1
+    assert iptv_vod.get_state(None)["movies"][0]["delivery"]["ready"] == 1
 
 
 def test_plexfs_tree_sizes_head_and_range(server, provider):

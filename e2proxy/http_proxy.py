@@ -1016,7 +1016,13 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if path == "/iptv":
-            self.send_html(build_iptv_ui())
+            tab = params.get("tab", ["vod"])[0]
+            if tab == "channels":
+                self.send_html(build_favorites_ui([], iptv_mode=True))
+            elif tab == "settings":
+                self.send_html(build_settings_ui(iptv_mode=True))
+            else:
+                self.send_html(build_iptv_ui())
             return
 
         if path == "/settings":

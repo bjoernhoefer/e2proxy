@@ -8,6 +8,7 @@ cache so directory scans never open provider connections.
 """
 import hashlib
 import html
+import http.client
 import json
 import os
 import re
@@ -70,6 +71,10 @@ def _db():
     db.execute("""CREATE TABLE IF NOT EXISTS sizes (
         provider TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT NOT NULL,
         size INTEGER, mtime INTEGER NOT NULL, checked INTEGER NOT NULL,
+        PRIMARY KEY(provider,kind,item_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS probes (
+        provider TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT NOT NULL,
+        error TEXT NOT NULL, checked INTEGER NOT NULL,
         PRIMARY KEY(provider,kind,item_id))""")
     db.execute("""CREATE TABLE IF NOT EXISTS vod_folders (
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL)""")
@@ -405,12 +410,40 @@ def get_state(req):
                    "seasons": json.loads(seasons), "episodes": json.loads(episodes)}
                   for p, ident, name, mode, seasons, episodes in db.execute(
                       "SELECT provider,series_id,name,mode,seasons,episodes FROM series_rules ORDER BY name")]
-        pending = db.execute(f"SELECT COUNT(*) FROM ({_SELECTED_SQL}) AS s WHERE s.size IS NULL"
+        pending = db.execute(f"""SELECT COUNT(*) FROM ({_SELECTED_SQL}) AS s
+                                WHERE s.size IS NULL OR s.size <= 0"""
                              ).fetchone()[0]
+        deliveries = {}
+        for provider, kind, ident, error, count, checked in db.execute(f"""
+                SELECT s.provider,s.kind,
+                       CASE WHEN s.kind='movie' THEN s.item_id ELSE s.series_id END,
+                       COALESCE(p.error,CASE WHEN s.size > 0 THEN 'unverified'
+                                            ELSE 'pending' END),COUNT(*),MAX(p.checked)
+                FROM ({_SELECTED_SQL}) s LEFT JOIN probes p
+                  ON p.provider=s.provider AND p.kind=s.kind AND p.item_id=s.item_id
+                GROUP BY 1,2,3,4"""):
+            delivery = deliveries.setdefault((provider, kind, ident), {
+                "total": 0, "ready": 0, "pending": 0, "unverified": 0,
+                "failures": [], "checked": None})
+            delivery["total"] += count
+            if error == "pending":
+                delivery["pending"] += count
+            elif error == "unverified":
+                delivery["unverified"] += count
+            elif not error:
+                delivery["ready"] += count
+            else:
+                delivery["failures"].append({"error": error, "count": count})
+            if checked:
+                delivery["checked"] = max(delivery["checked"] or 0, checked)
     for movie in movies:
         movie["provider_name"] = providers.get(movie["provider_id"], {}).get("name", "")
+        movie["delivery"] = deliveries.get((movie["provider_id"], "movie", movie["id"]))
     for show in series:
         show["provider_name"] = providers.get(show["provider_id"], {}).get("name", "")
+        show["delivery"] = deliveries.get((show["provider_id"], "episode", show["id"]), {
+            "total": 0, "ready": 0, "pending": 0, "unverified": 0,
+            "failures": [], "checked": None})
     with _refresh_status_lock:
         status = dict(_refresh_status)
     with _slot_cond:
@@ -499,6 +532,11 @@ def select_movie(req):
             return {"ok": False, "error": "Movie has no supported stream format"}, 409
         with closing(_db()) as db, db:
             if selected:
+                if not db.execute("SELECT 1 FROM movies WHERE provider=? AND item_id=?",
+                                  (provider_id, item_id)).fetchone():
+                    for table in ("sizes", "probes"):
+                        db.execute(f"DELETE FROM {table} WHERE provider=? AND kind='movie' AND item_id=?",
+                                   (provider_id, item_id))
                 db.execute("INSERT OR REPLACE INTO movies VALUES (?,?,?,?)",
                            (provider_id, item_id, item[0], item[1]))
                 db.execute("""INSERT INTO vod_memberships
@@ -564,6 +602,9 @@ def select_series(req):
         chosen = [episode for episode in details["episodes"]
                   if mode == "all" or episode["season"] in seasons or episode["id"] in episode_ids]
         with closing(_db()) as db, db:
+            previous = {row[0] for row in db.execute(
+                "SELECT episode_id FROM episodes WHERE provider=? AND series_id=?",
+                (provider_id, series_id))}
             db.execute("INSERT OR REPLACE INTO series_rules VALUES (?,?,?,?,?,?)",
                        (provider_id, series_id, details["name"], mode,
                         _json_text(seasons), _json_text(episode_ids)))
@@ -576,6 +617,11 @@ def select_series(req):
                        (provider_id, series_id))
             for episode in chosen:
                 if episode["extension"]:
+                    if episode["id"] not in previous:
+                        for table in ("sizes", "probes"):
+                            db.execute(f"""DELETE FROM {table}
+                                WHERE provider=? AND kind='episode' AND item_id=?""",
+                                       (provider_id, episode["id"]))
                     db.execute("INSERT OR REPLACE INTO episodes VALUES (?,?,?,?,?,?,?)",
                                (provider_id, series_id, episode["id"], episode["name"],
                                 episode["season"], episode["episode"], episode["extension"]))
@@ -639,7 +685,7 @@ def _build_tree():
     root = {"Movies": {}, "TV": {}}
     count = 0
     for kind, provider_id, series_id, item_id, name, season, number, extension, size, mtime, _ in rows:
-        if (provider_id not in providers or size is None or
+        if (provider_id not in providers or size is None or size <= 0 or
                 not re.fullmatch(r"[A-Za-z0-9]{1,10}", extension or "")):
             continue
         count += 1
@@ -920,6 +966,12 @@ def serve_plexfs(handler, method, path):
         _proxy_file(handler, node)
 
 
+def _record_probe(provider_id, kind, item_id, error):
+    with closing(_db()) as db, db:
+        db.execute("INSERT OR REPLACE INTO probes VALUES (?,?,?,?,?)",
+                   (provider_id, kind, item_id, error, int(time.time())))
+
+
 def _probe_one(provider, kind, item_id, extension):
     """Learn one file size with a ``bytes=0-0`` request.
 
@@ -930,20 +982,31 @@ def _probe_one(provider, kind, item_id, extension):
         return None
     from e2proxy import iptv_stream
     size = None
+    failure = ""
     try:
         entry = _File(provider["id"], kind, "", item_id, extension.lower(), 0, 0)
         response = iptv_stream.open_stream(_upstream_url(provider, entry), "e2proxy",
                                            method="GET", range_header="bytes=0-0")
         try:
-            size = _size_from_response(response)
+            if not response.read(1):
+                failure = "empty"
+            else:
+                size = _size_from_response(response)
+                if size is None or size <= 0:
+                    size = None
+                    failure = "size"
         finally:
             response.close()
-    except (iptv_stream.StreamOpenError, OSError) as error:
-        log.info("IPTV VOD size probe failed provider=%s kind=%s error=%s",
-                 provider["id"], kind, type(error).__name__, extra={"component": "iptv"})
+    except (iptv_stream.StreamOpenError, OSError, http.client.HTTPException) as error:
+        failure = (f"HTTP {error.status}" if isinstance(error, iptv_stream.StreamOpenError)
+                   and error.status else "connection")
     finally:
         _release(token)
     _record_size(provider["id"], kind, item_id, size)
+    _record_probe(provider["id"], kind, item_id, failure)
+    if failure:
+        log.info("IPTV VOD delivery probe failed provider=%s kind=%s item=%s error=%s",
+                 provider["id"], kind, item_id, failure, extra={"component": "iptv"})
     return size is not None
 
 
@@ -956,7 +1019,7 @@ def _probe_pending():
         with closing(_db()) as db:
             rows = [row for row in db.execute(
                 f"""SELECT kind,provider,item_id,extension FROM ({_SELECTED_SQL}) AS s
-                    WHERE s.size IS NULL AND (s.checked IS NULL OR s.checked <
+                    WHERE (s.size IS NULL OR s.size <= 0) AND (s.checked IS NULL OR s.checked <
                           ? - MAX(?, MIN(?, s.checked - s.mtime)))
                     ORDER BY s.checked IS NOT NULL, s.checked""",
                 (int(time.time()), PROBE_RETRY_SECONDS, PROBE_MAX_RETRY_SECONDS))
@@ -969,9 +1032,11 @@ def _probe_pending():
             provider = providers.get(provider_id)
             if not provider or not re.fullmatch(r"[A-Za-z0-9]{1,10}", extension or ""):
                 _record_size(provider_id, kind, item_id, None)
+                _record_probe(provider_id, kind, item_id, "provider" if not provider else "format")
                 continue
-            while (answered := _probe_one(provider, kind, item_id, extension)) is None:
-                time.sleep(10)  # every slot busy (e.g. playback); try again later
+            answered = _probe_one(provider, kind, item_id, extension)
+            if answered is None:
+                return found  # playback takes priority; the next wake retries
             if answered:
                 found += 1
             else:

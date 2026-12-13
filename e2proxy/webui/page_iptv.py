@@ -1,5 +1,6 @@
 """WebUI for selecting IPTV movies and series for Plex and Xtream."""
 from e2proxy.webui.base import html_page
+from e2proxy.webui.iptv_nav import iptv_nav
 
 
 def build_iptv_ui():
@@ -240,6 +241,28 @@ function renderFolders() {
     });
   }
 }
+function deliveryStatus(row, item) {
+  const delivery = item.delivery;
+  if (!delivery) return;
+  const status = document.createElement('p');
+  status.className = 'hint';
+  if (delivery.failures.length) status.style.color = 'var(--amber)';
+  else if (delivery.total && delivery.ready === delivery.total) status.style.color = 'var(--green)';
+  status.textContent = t('hub.delivery') + ': ' + delivery.ready + '/' + delivery.total +
+    ' ' + t('hub.delivering') + ' · ' + delivery.pending + ' ' + t('hub.pending');
+  if (!delivery.total) status.append(text(' · ' + t('vod.no_streamable')));
+  if (delivery.unverified)
+    status.append(text(' · ' + delivery.unverified + ' ' + t('hub.unverified')));
+  for (const failure of delivery.failures) {
+    const reason = failure.error.startsWith('HTTP ') ? failure.error :
+      t('hub.error_' + failure.error);
+    status.append(text(' · ' + failure.count + ' × ' + reason));
+  }
+  if (delivery.checked)
+    status.append(text(' · ' + t('hub.checked') + ' ' +
+      new Date(delivery.checked * 1000).toLocaleString()));
+  row.append(status);
+}
 function refreshSelected() {
   const root = $('vod-selected');
   root.replaceChildren();
@@ -247,6 +270,7 @@ function refreshSelected() {
     const row = document.createElement('div');
     row.className = 'selected-row';
     row.textContent = '🎬 ' + item.name + ' · ' + item.provider_name;
+    deliveryStatus(row, item);
     selectionActions(row, item, 'movie');
     root.append(row);
   }
@@ -257,6 +281,7 @@ function refreshSelected() {
       item.seasons.length + ' ' + t('vod.seasons') + ' · ' +
       item.episodes.length + ' ' + t('vod.episodes');
     row.textContent = '📺 ' + item.name + ' · ' + item.provider_name + ' · ' + rule;
+    deliveryStatus(row, item);
     selectionActions(row, item, 'series');
     root.append(row);
   }
@@ -564,4 +589,5 @@ input,select{background:var(--surface2);border:1px solid var(--border);color:var
 .episode{display:block;font-size:12px;padding:5px 4px;color:var(--muted);}
 code{overflow-wrap:anywhere;}
 """
+    body = body.replace("<main>", iptv_nav("vod") + "<main>", 1)
     return html_page("IPTV", body, style)
