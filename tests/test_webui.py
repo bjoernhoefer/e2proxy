@@ -180,6 +180,81 @@ document.body.dataset.layoutResult = results.join(',');
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
                     reason="headless Chrome/Chromium not installed")
+def test_favorite_jellyfin_toggle_saves_opt_in(monkeypatch, tmp_path):
+    from e2proxy.webui import page_favorites
+
+    monkeypatch.setattr(page_favorites, "get_favorites", lambda: [
+        {"ref": "sat:1", "name": "On", "jellyfin": True},
+        {"ref": "sat:2", "name": "Off", "jellyfin": False}])
+    monkeypatch.setattr(page_favorites, "get_channel_folders", lambda: [
+        {"id": "favorites", "name": "Favoriten", "position": 0, "jellyfin": True,
+         "jellyfin_scope": "selected"}])
+    html = page_favorites.build_favorites_ui([{"ref": "sat:1", "name": "On"},
+                                              {"ref": "sat:3", "name": "New"}])
+    stub = """
+<script>
+window.saved = null; window.folders = null;
+window.confirm = () => true;
+window.fetch = async (url, options) => {
+  if (url === '/api/favorites' && options) window.saved = JSON.parse(options.body);
+  if (url === '/api/folders' && options) window.folders = JSON.parse(options.body);
+  return {ok:true, json:async () => ({ok:true, missing_names:[], bouquets:[]})};
+};
+</script>
+"""
+    probe = """
+<script>
+window.onerror = message => { document.body.dataset.uiError = message; };
+(async () => {
+  const toggles = [...document.querySelectorAll('.fav-jellyfin')];
+  const initial = toggles.map(el => el.getAttribute('aria-pressed')).join('/');
+  const clean = document.getElementById('unsaved').hidden;
+  toggles[0].click(); toggles[1].click();
+  addFav('sat:3', 'New');
+  document.getElementById('new-folder').value = 'Sport';
+  addFolder();
+  const folderSelect = document.querySelectorAll('.fav-folder')[2];
+  folderSelect.value = folderSelect.options[1].value;
+  folderSelect.dispatchEvent(new Event('change'));
+  const name = document.querySelectorAll('.fav-name')[0];
+  name.value = 'Mein Sender'; name.dispatchEvent(new Event('change'));
+  const scope = document.querySelector('#folder-editor select');
+  scope.value = 'all'; scope.dispatchEvent(new Event('change'));
+  const disabled = document.querySelector('.fav-jellyfin').disabled;
+  const dirty = !document.getElementById('unsaved').hidden;
+  saveFavorites();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const fresh = window.saved[2];
+  const reset = document.querySelectorAll('.fav-name')[0];
+  reset.value = ''; reset.dispatchEvent(new Event('change'));
+  document.body.dataset.uiResult = [initial, clean, dirty, disabled,
+    window.saved.map(fav => fav.jellyfin).join('/'),
+    window.saved[0].name + '/' + window.saved[0].custom_name,
+    fresh.folders.length === 2 && fresh.folders[0] === 'favorites',
+    window.folders.map(f => f.name + ':' + f.jellyfin + ':' + (f.jellyfin_scope || '')).join('/'),
+    reset.value + '/' + favs[0].custom_name,
+    document.getElementById('unsaved').hidden].join(',');
+})();
+</script>
+"""
+    page = tmp_path / "favorites.html"
+    page.write_text(html.replace("</head>", stub + "</head>").replace("</body>", probe + "</body>"),
+                    encoding="utf-8")
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    result = subprocess.run(
+        [browser, "--headless", "--no-sandbox", "--disable-gpu",
+         "--disable-dev-shm-usage", "--host-resolver-rules=MAP * ~NOTFOUND",
+         f"--user-data-dir={tmp_path / 'chrome'}", "--virtual-time-budget=3000",
+         "--dump-dom", page.as_uri()],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr[-1500:]
+    assert ('data-ui-result="true/false,true,true,true,false/true/false,Mein Sender/true,true,'
+            'Favoriten:true:all/Sport:false:,On/false,false"') in result.stdout, result.stdout[-3000:]
+
+
+@pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
+                    reason="headless Chrome/Chromium not installed")
 @pytest.mark.parametrize("page_name", ["main", "favorites"])
 def test_bouquet_channels_load_only_when_opened(page_name, monkeypatch, tmp_path):
     from e2proxy.webui import page_favorites, page_main
@@ -221,14 +296,11 @@ window.onerror = message => { document.body.dataset.uiError = message; };
   await new Promise(resolve => setTimeout(resolve, 100));
   const loaded = document.body.textContent.includes('Sky News');
   let preserved = true;
-  if (document.getElementById('group-manager')) {
-    document.getElementById('favorites-editor').open = true;
+  if (document.getElementById('favorites-editor')) {
     renderFavs();
-    document.getElementById('group-manager').value = 'Old';
-    renameGroup();
     saveFavorites();
     await new Promise(resolve => setTimeout(resolve, 100));
-    preserved = window.saved[0].group === 'New' && window.saved[0].category === 'news'
+    preserved = window.saved[0].group === 'Old' && window.saved[0].category === 'news'
       && !document.querySelector('.fav-category-sel');
   }
   document.body.dataset.uiResult = [before, loaded, preserved].join(',');
@@ -301,7 +373,7 @@ window.onerror = message => { document.body.dataset.uiError = message; };
   await wait();
   const sections = [...document.querySelectorAll('#bouquets details')];
   const initial = sections.length === 3 && sections.every(s => !s.open && !s.querySelector('.ch-item'))
-    && !document.querySelector('.fav-item') && !window.calls.some(u => u.startsWith('/api/channel-bouquet?'));
+    && document.querySelectorAll('.fav-item').length === 1 && !window.calls.some(u => u.startsWith('/api/channel-bouquet?'));
   sections[0].querySelector('summary').click();
   await wait();
   const first = sections[0].querySelectorAll('.ch-item').length === 50
@@ -337,13 +409,14 @@ window.onerror = message => { document.body.dataset.uiError = message; };
   const retried = failed && sections[2].querySelector('.ch-name').textContent === 'Recovered';
   document.getElementById('favorites-editor').open = true;
   renderFavs();
-  const folder = document.querySelectorAll('.fav-item input')[1];
-  folder.value = 'New folder';
-  folder.dispatchEvent(new Event('change'));
+  const renamed = document.querySelectorAll('.fav-item .fav-name')[1];
+  renamed.value = 'Renamed';
+  renamed.dispatchEvent(new Event('change'));
   saveFavorites();
   await wait();
   const saved = window.saved.length === 2 && window.saved[0].category === 'news'
-    && window.saved[0].sources.includes('iptv:p:other') && window.saved[1].group === 'New folder';
+    && window.saved[0].sources.includes('iptv:p:other') && window.saved[0].group === 'Old'
+    && window.saved[1].name === 'Renamed' && window.saved[1].custom_name === true;
   const search = document.getElementById('search');
   search.value = 'Other'; search.dispatchEvent(new Event('input'));
   await new Promise(resolve => setTimeout(resolve, 400));
@@ -663,7 +736,7 @@ def test_iptv_selected_series_edit_and_remove_in_browser(tmp_path):
 
     stub = """
 <script>
-localStorage.setItem('lang', 'en');
+localStorage.setItem('lang', 'en'); localStorage.setItem('e2proxy-lang', 'en');
 window.confirmRemoval = true;
 window.confirm = () => window.confirmRemoval;
 window.failRemoval = false;
@@ -742,7 +815,7 @@ window.onerror = message => { document.body.dataset.uiError = message; };
     results.push(window.renamed.kind === 'series' && window.renamed.id === '7' &&
       window.renamed.provider_id === 'p2' && window.renamed.name === 'Proper Show' &&
       seriesRow().textContent.includes('Provider title: Show') &&
-      document.getElementById('vod-selection-status').textContent.startsWith('Display name saved'));
+      seriesRow().querySelector('.display-name-status').textContent.startsWith('✓ Display name saved'));
     const edit = [...seriesRow().querySelectorAll('button')].find(b => b.textContent === 'Edit');
     edit.click();
     await tick();
@@ -833,7 +906,7 @@ def test_vod_folders_assignment_and_safe_rendering_in_browser(tmp_path):
 
     stub = """
 <script>
-localStorage.setItem('lang', 'en');
+localStorage.setItem('lang', 'en'); localStorage.setItem('e2proxy-lang', 'en');
 window.selection = {ok:true, providers:[], movies:[{id:'42',provider_id:'p',
   provider_name:'Provider',name:'<img src=x onerror=alert(1)>'}], series:[],
   folders:[{id:'movies',kind:'movie',name:'<b>Default</b>',

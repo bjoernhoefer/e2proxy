@@ -60,7 +60,8 @@ def build_iptv_ui():
       <button class="btn" id="vod-editor-close" data-i18n="common.close">Close</button>
       <div id="vod-editor-details" class="episodes"></div>
     </section>
-    <button class="btn" id="vod-refresh" data-i18n="vod.refresh">Refresh selected series now</button>
+    <button class="btn" id="vod-refresh" data-i18n="vod.refresh">Load new episodes now</button>
+    <p class="hint" data-i18n="vod.refresh_hint">Only loads new episodes of the selected series from the provider. Not needed after renaming – "Save name" is enough.</p>
     <p class="hint" id="vod-refresh-status" role="status"></p>
   </section>
 </main>
@@ -182,7 +183,9 @@ async function removeSelected(item, mediaKind, button) {
   } catch (error) { $('vod-selection-status').textContent = error.message; }
   finally { button.disabled = false; }
 }
+const nameStatus = new Map();
 function displayNameEditor(row, item, mediaKind) {
+  const key = item.provider_id + ':' + mediaKind + ':' + item.id;
   const editor = document.createElement('div');
   editor.className = 'display-name';
   const label = document.createElement('label');
@@ -193,7 +196,14 @@ function displayNameEditor(row, item, mediaKind) {
   input.value = item.display_name || '';
   input.placeholder = item.original_name || item.name;
   input.title = t('vod.display_name_hint');
-  input.addEventListener('input', () => { renaming = true; });
+  const status = document.createElement('small');
+  status.className = 'display-name-status';
+  status.setAttribute('role', 'status');
+  status.textContent = nameStatus.get(key) || '';
+  input.addEventListener('input', () => {
+    renaming = true;
+    status.textContent = input.value === (item.display_name || '') ? '' : t('vod.display_name_unsaved');
+  });
   input.addEventListener('blur', () => {
     if (input.value === (item.display_name || '')) renaming = false;
   });
@@ -207,15 +217,16 @@ function displayNameEditor(row, item, mediaKind) {
       const result = await post('/api/iptv/plex/name', {provider_id:item.provider_id,
         id:item.id, kind:mediaKind, name:input.value});
       renaming = false;
+      nameStatus.set(key, '✓ ' + (result.display_name ?
+        t('vod.display_name_saved') : t('vod.display_name_reset')));
+      status.textContent = nameStatus.get(key);
       await loadState();
-      $('vod-selection-status').textContent = result.display_name ?
-        t('vod.display_name_saved') : t('vod.display_name_reset');
-    } catch (error) { $('vod-selection-status').textContent = error.message; }
+    } catch (error) { status.textContent = '✕ ' + error.message; }
     finally { save.disabled = false; }
   };
   save.addEventListener('click', submit);
   input.addEventListener('keydown', event => { if (event.key === 'Enter') submit(); });
-  editor.append(label, save);
+  editor.append(label, save, status);
   if (item.display_name) {
     const original = document.createElement('small');
     original.className = 'display-name-original';
@@ -702,6 +713,7 @@ input,select{background:var(--surface2);border:1px solid var(--border);color:var
 .display-name{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px;}
 .display-name-input{min-width:220px;}
 .display-name-original{color:var(--muted);}
+.display-name-status{color:var(--accent);}
 .folder-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:5px 0;}
 .folder-row span{overflow-wrap:anywhere;flex:1;min-width:120px;}
 .folder-assignment{padding:10px 0;}

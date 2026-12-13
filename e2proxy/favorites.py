@@ -16,6 +16,18 @@ favorites_lock = threading.Lock()
 DEFAULT_FOLDER_ID = "favorites"
 DEFAULT_FOLDER_NAME = "Favoriten"
 _FOLDER_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+JELLYFIN_SCOPES = ("all", "selected")
+
+
+def _folder_export(ident, item, previous=None):
+    """Jellyfin export settings of a folder; legacy folders (pre v8.0) stay exported."""
+    previous = previous or {}
+    enabled = item.get("jellyfin", previous.get("jellyfin", True))
+    result = {"jellyfin": enabled if type(enabled) is bool else True}
+    if ident == DEFAULT_FOLDER_ID:
+        scope = item.get("jellyfin_scope", previous.get("jellyfin_scope", "selected"))
+        result["jellyfin_scope"] = scope if scope in JELLYFIN_SCOPES else "selected"
+    return result
 
 
 def normalize_ref(ref):
@@ -53,11 +65,13 @@ def _configured_folders():
                 "name": name.strip(),
                 "position": position if isinstance(position, int) and not isinstance(position, bool)
                 else index,
+                **_folder_export(ident, item),
             })
             seen.add(ident)
     if DEFAULT_FOLDER_ID not in seen:
         folders.append({"id": DEFAULT_FOLDER_ID, "name": DEFAULT_FOLDER_NAME,
-                        "position": 0 if not folders else len(folders)})
+                        "position": 0 if not folders else len(folders),
+                        **_folder_export(DEFAULT_FOLDER_ID, {})})
     folders.sort(key=lambda item: (item["position"], item["name"].casefold()))
     for position, folder in enumerate(folders):
         folder["position"] = position
@@ -90,7 +104,7 @@ def _migrate_favorites(raw):
                 folder = by_name.get(name.casefold())
                 if folder is None:
                     folder = {"id": _folder_id_for_name(name), "name": name,
-                              "position": len(folders)}
+                              "position": len(folders), "jellyfin": True}
                     folders.append(folder)
                     by_name[name.casefold()] = folder
                     changed = True
@@ -101,8 +115,8 @@ def _migrate_favorites(raw):
             valid = list(dict.fromkeys(
                 ident for ident in memberships
                 if isinstance(ident, str) and any(f["id"] == ident for f in folders)))
-            if not valid:
-                valid = [DEFAULT_FOLDER_ID]
+            if DEFAULT_FOLDER_ID not in valid:
+                valid.insert(0, DEFAULT_FOLDER_ID)
             if valid != memberships:
                 favorite["folders"] = valid
                 changed = True
@@ -113,6 +127,13 @@ def _migrate_favorites(raw):
         folder_sources = favorite.get("folder_sources", {})
         if not isinstance(folder_sources, dict):
             favorite["folder_sources"] = {}
+            changed = True
+        # Favorites from before v8.0 stay visible in Jellyfin until switched off.
+        if type(favorite.get("jellyfin")) is not bool:
+            favorite["jellyfin"] = True
+            changed = True
+        if "custom_name" in favorite and type(favorite["custom_name"]) is not bool:
+            favorite["custom_name"] = bool(favorite["custom_name"])
             changed = True
         number = favorite.get("channel_number")
         if (not isinstance(number, int) or isinstance(number, bool)
@@ -193,6 +214,7 @@ def save_channel_folders(data):
     """Validate and atomically replace the ordered folder definitions."""
     if not isinstance(data, list) or len(data) > 100:
         raise ValueError("Expected at most 100 channel folders")
+    current = {folder["id"]: folder for folder in _configured_folders()}
     folders = []
     ids, names = set(), set()
     for position, item in enumerate(data):
@@ -211,14 +233,23 @@ def save_channel_folders(data):
                 or isinstance(requested_position, bool)
                 or not 0 <= requested_position <= 9999):
             raise ValueError("Invalid channel folder position")
+        if "jellyfin" in item and type(item["jellyfin"]) is not bool:
+            raise ValueError("Invalid channel folder Jellyfin flag")
+        if "jellyfin_scope" in item and item["jellyfin_scope"] not in JELLYFIN_SCOPES:
+            raise ValueError("Invalid channel folder Jellyfin scope")
         ids.add(ident)
         names.add(name.strip().casefold())
+        # New folders are only exported to Jellyfin once switched on.
+        previous = current.get(ident, {"jellyfin": False})
         folders.append({"id": ident, "name": name.strip(),
-                        "position": requested_position})
+                        "position": requested_position,
+                        **_folder_export(ident, item, previous)})
     if DEFAULT_FOLDER_ID not in ids:
         if DEFAULT_FOLDER_NAME.casefold() in names:
             raise ValueError("The default folder name is reserved for id 'favorites'")
-        folders.insert(0, {"id": DEFAULT_FOLDER_ID, "name": DEFAULT_FOLDER_NAME, "position": 0})
+        folders.insert(0, {"id": DEFAULT_FOLDER_ID, "name": DEFAULT_FOLDER_NAME, "position": 0,
+                           **_folder_export(DEFAULT_FOLDER_ID, {},
+                                            current.get(DEFAULT_FOLDER_ID))})
         for position, folder in enumerate(folders):
             folder["position"] = position
     folders.sort(key=lambda item: item["position"])
@@ -264,7 +295,7 @@ def add_iptv_favorite(data):
             if next_number > 99999:
                 return {"ok": False, "message": "No channel numbers available"}, 400
         favs.append({"ref": ref, "name": name.strip(), "folders": [DEFAULT_FOLDER_ID],
-                     "folder_sources": {}, "channel_number": next_number})
+                     "folder_sources": {}, "channel_number": next_number, "jellyfin": False})
         if not save_favorites(favs):
             return {"ok": False, "message": "Could not save favorite"}, 500
     log.info("IPTV-Favorit hinzugefügt: %s", ref)

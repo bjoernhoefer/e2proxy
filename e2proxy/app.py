@@ -32,7 +32,7 @@ from e2proxy.openwebif import start_openwebif_server
 from e2proxy.interfaces import start_interface_monitor
 from e2proxy.webui.selfcheck import webui_selfcheck
 from e2proxy.http_proxy import ProxyHandler
-from e2proxy import backup, extensions
+from e2proxy import backup, extensions, iptv
 import e2proxy.recorder  # noqa: F401  (registers the optional recorder extension)
 
 # ── Main ──────────────────────────────────────────────────
@@ -57,6 +57,8 @@ def run():
     backup.backup_before_rollout()   # snapshot the previous build's data before any migration
     load_config()
     _setup_file_logging(get_config().get("log_retention_days", 5))
+    if iptv.drop_legacy_settings():
+        log.info("Legacy Jellyfin playlist mode removed from iptv.json")
     _init_receiver_state()
 
     # TMDB Cache beim Start löschen — frische Lookups nach jedem Neustart
