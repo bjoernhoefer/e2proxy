@@ -458,12 +458,10 @@ def webui_selfcheck():
     pages = {
         "/ (Live TV)":   lambda: build_web_ui(chans),
         "/help":         build_help_ui,
-        "/favorites":    lambda: build_favorites_ui(chans),
-        "/settings/senders": lambda: build_favorites_ui(chans, settings_mode=True),
         "/epg":          build_epg_browser,
         "/settings":     build_settings_ui,
         "/iptv":         build_iptv_ui,
-        "/iptv?tab=channels": lambda: build_favorites_ui(chans, iptv_mode=True),
+        "/iptv?tab=channels": lambda: build_favorites_ui(chans),
         "/iptv?tab=settings": lambda: build_settings_ui(iptv_mode=True),
     }
     for name, builder in pages.items():

@@ -154,8 +154,9 @@ def test_atomic_replace_failure_preserves_previous_data(server, store, monkeypat
 
 
 def test_settings_page_shows_gateway_controls(server, store):
-    status, html = http(server + "/settings")
+    status, html = http(server + "/iptv?tab=settings")
     assert status == 200
+    assert "xtream-enabled" not in http(server + "/settings")[1]
     for element in ("xtream-enabled", "xtream-username", "xtream-password",
                     "xtream-provider", "xtream-limit", "saveXtream", "loadXtream"):
         assert element in html

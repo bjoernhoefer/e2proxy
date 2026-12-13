@@ -18,10 +18,8 @@ def _pages():
     from e2proxy.webui.page_iptv import build_iptv_ui
     return {"main": lambda: build_web_ui([]), "help": build_help_ui,
             "favorites": lambda: build_favorites_ui([]),
-            "settings-senders": lambda: build_favorites_ui([], settings_mode=True),
             "epg": build_epg_browser,
             "settings": build_settings_ui, "iptv": build_iptv_ui,
-            "iptv-channels": lambda: build_favorites_ui([], iptv_mode=True),
             "iptv-settings": lambda: build_settings_ui(iptv_mode=True)}
 
 
@@ -148,7 +146,7 @@ def test_favorite_controls_fit_narrow_panel(monkeypatch, tmp_path):
     html = page_favorites.build_favorites_ui([
         {"ref": "1:0:1:NEWS:", "name": "A very long news channel name"},
         {"ref": "iptv:example:42", "name": "News IPTV"},
-    ], settings_mode=True)
+    ])
     probe = """
 <script>
 document.getElementById('favorites-editor').open = true;
@@ -188,7 +186,7 @@ def test_bouquet_channels_load_only_when_opened(page_name, monkeypatch, tmp_path
     favorites = [{"ref": "sat:1", "name": "Existing", "group": "Old", "category": "news"}]
     monkeypatch.setattr(page_favorites, "get_favorites", lambda: favorites)
     monkeypatch.setattr(page_main, "get_favorites", lambda: favorites)
-    html = (page_favorites.build_favorites_ui([], settings_mode=True) if page_name == "favorites"
+    html = (page_favorites.build_favorites_ui([]) if page_name == "favorites"
             else page_main.build_web_ui([]))
     stub = """
 <script>
@@ -259,7 +257,7 @@ def test_favorites_bouquets_expand_inline_and_keep_editing(monkeypatch, tmp_path
     monkeypatch.setattr(page_favorites, "get_favorites", lambda: [{
         "ref": "sat:1", "name": "Existing", "group": "Old", "category": "news",
     }])
-    html = page_favorites.build_favorites_ui([], settings_mode=True)
+    html = page_favorites.build_favorites_ui([])
     stub = """
 <script>
 window.calls = [];
@@ -502,11 +500,44 @@ window.onerror = message => { document.body.dataset.uiError = message; };
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
                     reason="headless Chrome/Chromium not installed")
-def test_iptv_details_and_component_filter_in_browser(monkeypatch, tmp_path):
+def test_log_component_filter_in_browser(monkeypatch, tmp_path):
     from e2proxy.webui import page_settings
 
     monkeypatch.setattr(page_settings, "get_config", lambda: {"receivers": []})
     html = page_settings.build_settings_ui()
+    stub = "<script>window.fetch = async () => ({ok:true, json:async () => ({})});</script>"
+    probe = """
+<script>
+setTimeout(() => {
+  document.querySelectorAll('.log-component').forEach(el => {
+    el.checked = ['iptv', 'recorder'].includes(el.value); });
+  document.body.dataset.uiResult = String(
+    logComponentQuery() === '&component=iptv&component=recorder' &&
+    !document.getElementById('iptv-password') && typeof loadIptv === 'undefined');
+}, 100);
+</script>
+"""
+    page = tmp_path / "settings.html"
+    page.write_text(html.replace("</head>", stub + "</head>").replace("</body>", probe + "</body>"),
+                    encoding="utf-8")
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    result = subprocess.run(
+        [browser, "--headless", "--no-sandbox", "--disable-gpu",
+         "--disable-dev-shm-usage", "--host-resolver-rules=MAP * ~NOTFOUND",
+         f"--user-data-dir={tmp_path / 'chrome'}", "--virtual-time-budget=3000",
+         "--dump-dom", page.as_uri()],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert 'data-ui-result="true"' in result.stdout, result.stdout[-1500:]
+
+
+@pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
+                    reason="headless Chrome/Chromium not installed")
+def test_iptv_settings_details_in_browser(monkeypatch, tmp_path):
+    from e2proxy.webui import page_settings
+
+    monkeypatch.setattr(page_settings, "get_config", lambda: {"receivers": []})
+    html = page_settings.build_settings_ui(iptv_mode=True)
     stub = """
 <script>
 window.detailCalls = 0;
@@ -573,8 +604,6 @@ window.onerror = (message) => { document.body.dataset.uiError = message; };
   schema.value = 'channels: stream_id';
   Array.from(panel.querySelectorAll('button')).find(el => el.textContent === 'Save').click();
   await new Promise(resolve => setTimeout(resolve, 30));
-  const controls = document.querySelectorAll('.log-component');
-  controls.forEach(el => { el.checked = ['iptv', 'recorder'].includes(el.value); });
   const limits = ['live','movies','series'].map(kind =>
     document.getElementById('iptv-catalog-limit-' + kind).value).join(',');
   addIptvUrl('https://second.invalid');
@@ -590,7 +619,7 @@ window.onerror = (message) => { document.body.dataset.uiError = message; };
   document.body.dataset.uiResult = [
     before === 0, window.detailCalls === 1,
     text.includes('Maximum connections: 2'), text.includes('Active connections: 1'),
-    text.includes('Not reported'), logComponentQuery() === '&component=iptv&component=recorder',
+    text.includes('Not reported'), typeof logComponentQuery === 'undefined',
     limits === '16,32,48', measured.includes('Channels: 20.0 MB'),
     measured.includes('Total: 163.0 MB'),
     measured.split("These lists exceed").length === 2,
@@ -665,7 +694,10 @@ window.fetch = async (url, options) => {
   if (url === '/api/iptv/plex') data = structuredClone(window.selection);
   else if (url.startsWith('/api/iptv/catalog?'))
     data = {ok:true,items:[{id:'42',name:'Movie'}],more:false};
-  else if (url.startsWith('/api/iptv/plex/series?')) {
+  else if (url.startsWith('/iptv/preview?')) {
+    window.previewFetch = url;
+    return {ok:false,status:406,text:async () => 'IPTV stream unavailable'};
+  } else if (url.startsWith('/api/iptv/plex/series?')) {
     if (!url.includes('provider=p2')) throw new Error('Wrong detail provider');
     data = window.seriesDetails();
   } else {
@@ -739,7 +771,21 @@ window.onerror = message => { document.body.dataset.uiError = message; };
     await tick();
     results.push(!seriesRow() && document.getElementById('vod-editor').hidden &&
       window.changes.at(-1).selected === false && window.changes.at(-1).provider_id === 'p2');
-    document.querySelector('#vod-selected button').click();
+    const movieButtons = [...document.querySelectorAll('#vod-selected .selected-row button')];
+    movieButtons[0].click();
+    const video = document.getElementById('vod-preview-video');
+    results.push(document.getElementById('vod-preview').open &&
+      video.getAttribute('src').startsWith('/iptv/preview?') &&
+      video.getAttribute('src').includes('provider=p1') && video.getAttribute('src').includes('id=42'));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    results.push(document.getElementById('vod-preview-status').textContent ===
+      'Not playable: HTTP 406 – IPTV stream unavailable' &&
+      window.previewFetch.includes('kind=movie'));
+    document.getElementById('vod-preview-close').click();
+    await tick();
+    results.push(!document.getElementById('vod-preview').open && !video.getAttribute('src'));
+    [...document.querySelectorAll('#vod-selected button')].find(button =>
+      button.textContent === 'Remove').click();
     await tick();
     results.push(window.selection.movies.length === 0 &&
       !document.querySelector('#vod-items input').checked &&
@@ -761,7 +807,7 @@ window.onerror = message => { document.body.dataset.uiError = message; };
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr[-1500:]
-    assert 'data-ui-result="true,true,true,true,true,true,true,true,true,true"' in result.stdout, result.stdout[-3000:]
+    assert f'data-ui-result="{",".join(["true"] * 13)}"' in result.stdout, result.stdout[-3000:]
 
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),

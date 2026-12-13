@@ -44,33 +44,39 @@ def check_health():
 
 
 def check_ui():
-    for path in ("/", "/settings", "/settings/senders", "/epg-browser", "/iptv",
+    for path in ("/", "/settings", "/epg-browser", "/iptv",
                  "/iptv?tab=channels", "/iptv?tab=settings"):
         status, body = get(path, timeout=15)
         assert status == 200 and "</html>" in body.lower(), f"{path}: {status}"
         if path == "/":
             assert "/api/favorites/add" in body and "btn-favorite" in body, "IPTV favorite action missing"
             assert 'href="/iptv"' in body, "IPTV VOD page link missing"
+            assert 'href="/settings/senders"' not in body, "duplicate favorites entry still on main page"
             assert 'id="iptv-slots"' in body and "refreshIptvSlots" in body, "IPTV slots missing"
         if path == "/iptv":
             assert "/api/iptv/plex/series" in body and "vod-movies-tab" in body
             assert 'data-i18n="vod.warning"' in body and "remain to be verified" in body, \
                 "Plex compatibility warning missing"
+        assert '<a class="logo" href="/"' in body, f"{path}: logo does not link home"
         if path.startswith("/iptv"):
             for tab in ("vod", "channels", "settings"):
                 assert f'href="/iptv?tab={tab}"' in body, "IPTV workspace navigation missing"
         if path == "/settings":   # v5.2/5.3: only receiver roles Stream / Record
             assert "applyReceiverRoles" in body and ">Record</th>" in body, "receiver roles missing"
             assert "<th>Default</th>" not in body, "legacy Default column still shown"
-            assert 'id="tab-iptv"' in body and 'id="iptv-password"' in body, "IPTV settings missing"
+            assert 'id="tab-iptv"' not in body and 'id="iptv-password"' not in body, \
+                "IPTV settings still duplicated in /settings"
+            assert "/settings/senders" not in body, "legacy favorites link still in /settings"
             assert 'class="log-component"' in body and "logComponentQuery" in body, "log filter missing"
+            assert 'id="tab-backup"' in body and "bkpLoad" in body, "backup tab missing"
+        if path == "/iptv?tab=settings":
+            assert 'id="tab-iptv"' in body and 'id="iptv-password"' in body, "IPTV settings missing"
             assert "iptv.details" in body and "iptv.details_max" in body, "provider details missing"
             for kind in ("live", "movies", "series"):
                 assert f'id="iptv-catalog-limit-{kind}"' in body, "category limit missing"
             assert 'id="iptv-jellyfin-mode"' in body and 'id="iptv-jellyfin-url"' in body
-            assert 'id="tab-backup"' in body and "bkpLoad" in body, "backup tab missing"
-        if path == "/settings/senders":
-            assert "Channels &amp; Sources" in body and "/api/favorites" in body
+        if path == "/iptv?tab=channels":
+            assert "/api/favorites" in body
             assert "addSource(" in body and 'title="Frei benennbarer Favoriten-Ordner"' in body
             assert 'id="favorites-editor"' in body and "loadSectionPage(" in body, "bouquet browser missing"
             assert 'id="folder-editor"' in body and "folder-membership" in body

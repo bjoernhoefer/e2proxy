@@ -6,8 +6,7 @@ import pytest
 from conftest import http
 
 
-@pytest.mark.parametrize("path", ["/", "/help", "/favorites", "/settings/senders",
-                                  "/epg-browser", "/settings"])
+@pytest.mark.parametrize("path", ["/", "/help", "/epg-browser", "/settings"])
 def test_pages_render(server, path):
     status, body = http(server + path)
     assert status == 200 and "<html" in body.lower()
@@ -243,3 +242,24 @@ def test_config_post_drops_legacy_default_flag(server):
         cfg["receivers"][0].update(stream=False, record=False)
         cfg["receivers"][0].pop("default", None)
         http(server + "/api/config", "POST", cfg)
+
+
+def test_iptv_lives_on_one_page_and_logos_link_home(server):
+    import urllib.parse
+    from http.client import HTTPConnection
+    host = urllib.parse.urlsplit(server).netloc
+    for legacy in ("/favorites", "/settings/senders"):
+        conn = HTTPConnection(host, timeout=5)
+        conn.request("GET", legacy)
+        response = conn.getresponse()
+        assert response.status == 302 and response.getheader("Location") == "/iptv?tab=channels"
+        conn.close()
+    settings = http(server + "/settings")[1]
+    for marker in ('id="tab-iptv"', 'id="iptv-password"', 'id="xtream-enabled"',
+                   "iptv-jellyfin-url", "/settings/senders", "loadIptv()"):
+        assert marker not in settings
+    main = http(server + "/")[1]
+    assert 'href="/iptv"' in main and "/settings/senders" not in main
+    for path in ("/", "/help", "/settings", "/epg-browser", "/iptv",
+                 "/iptv?tab=channels", "/iptv?tab=settings"):
+        assert '<a class="logo" href="/"' in http(server + path)[1], path

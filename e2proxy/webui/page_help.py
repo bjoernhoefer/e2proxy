@@ -16,7 +16,7 @@ def build_help_ui():
 <div style="max-width:1100px;margin:0 auto">
   <div style="padding:24px 24px 0;display:flex;align-items:center;justify-content:space-between">
     <div>
-      <h1 style="font-family:'JetBrains Mono',monospace;font-size:16px;color:var(--accent);margin:0">e2proxy — <span data-i18n="nav.help">Help</span></h1>
+      <h1 style="font-family:'JetBrains Mono',monospace;font-size:16px;color:var(--accent);margin:0"><a class="logo" href="/" style="font-size:inherit">e2<span>proxy</span></a> — <span data-i18n="nav.help">Help</span></h1>
       <div style="font-family:'JetBrains Mono',monospace;font-size:10px;color:var(--muted);margin-top:4px">
         Version <span style="color:var(--accent2)">{VERSION}</span>
         <span style="color:var(--muted)" title="Interne Build-Kennung — wechselt bei jedem Test-Rollout">&nbsp;·&nbsp;Build {INTERNAL_VERSION}</span>
@@ -92,6 +92,12 @@ def build_help_ui():
     <div class="help-card" style="grid-column:1/-1">
       <div class="help-card-title">📋 Changelog</div>
       <div style="display:flex;flex-direction:column;gap:12px">
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v7.9</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-13</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)">IPTV nur noch an einer Stelle: Anbieter, Katalog, Xtream-Gateway und Jellyfin-Auto-Sync sind aus den Einstellungen entfernt und nur noch unter IPTV → Anbieter &amp; Einstellungen erreichbar; der separate Favoriten-Button entfällt, /favorites und /settings/senders leiten auf IPTV → TV-Sender um. Das e2proxy-Logo führt auf jeder Seite zur Hauptseite. Neu: ▶ Vorschau für Filme (Katalog und Auswahl) und einzelne Folgen spielt den Titel direkt im Browser ab; schlägt sie fehl, zeigt e2proxy den Anbieter-Status (z. B. HTTP 406/503, leer) oder „Format im Browser nicht abspielbar“. Grund: Doppelte Einstiege verwirrten, und Titel sollen vor dem Freigeben geprüft werden können. Die Vorschau belegt einen Anbieter-Verbindungsplatz (Limit wie Plex) und speichert keine Prüfergebnisse; MKV/HEVC spielt nicht jeder Browser ab.</div>
+        </div>
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v7.8</b>
