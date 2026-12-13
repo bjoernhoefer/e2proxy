@@ -547,6 +547,11 @@ def check_iptv_vod():
         assert episode.startswith("Demo Show - S01E01 - Pilot [") and episode.endswith(".mkv")
         page = iptv_vod._listing_html("/iptv/plexfs/TV/", tree["TV"])
         assert 'href="Demo%20Show%20%5B' in page and "test-pass" not in page
+        rename = types.SimpleNamespace(data={"provider_id": "test-provider", "kind": "series",
+                                             "id": "7", "name": "Proper Show"})
+        assert iptv_vod.save_display_name(rename)["ok"]
+        assert iptv_vod.get_vod_snapshot("test-provider")["series"][0]["name"] == "Proper Show"
+        assert next(iter(iptv_vod._build_tree()["TV"])).startswith("Proper Show ["), "display name"
         request = types.SimpleNamespace(data={
             "provider_id": "test-provider", "id": "7", "selected": False})
         assert iptv_vod.select_series(request)["ok"]

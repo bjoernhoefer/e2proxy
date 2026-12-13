@@ -76,6 +76,9 @@ def _db():
         provider TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT NOT NULL,
         error TEXT NOT NULL, checked INTEGER NOT NULL,
         PRIMARY KEY(provider,kind,item_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS display_names (
+        provider TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT NOT NULL, name TEXT NOT NULL,
+        PRIMARY KEY(provider,kind,item_id))""")
     db.execute("""CREATE TABLE IF NOT EXISTS vod_folders (
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS vod_memberships (
@@ -170,14 +173,16 @@ def get_vod_snapshot(provider_id):
         movies = [{"provider_id": provider_id, "id": ident, "item_id": ident,
                    "name": name, "extension": extension, "folder_ids": []}
                   for ident, name, extension in rows(
-                      "SELECT item_id,name,extension FROM movies WHERE provider=? ORDER BY item_id",
+                      """SELECT m.item_id,COALESCE(d.name,m.name),m.extension FROM movies m
+                         """ + _MOVIE_NAME_JOIN + """ WHERE m.provider=? ORDER BY m.item_id""",
                       (provider_id,))]
         series = [{"provider_id": provider_id, "id": ident, "item_id": ident,
                    "name": name, "mode": mode, "seasons": json.loads(seasons),
                    "selected_episode_ids": json.loads(episodes), "folder_ids": []}
                   for ident, name, mode, seasons, episodes in rows(
-                      """SELECT series_id,name,mode,seasons,episodes FROM series_rules
-                         WHERE provider=? ORDER BY series_id""", (provider_id,))]
+                      """SELECT s.series_id,COALESCE(d.name,s.name),s.mode,s.seasons,s.episodes
+                         FROM series_rules s """ + _SERIES_NAME_JOIN + """
+                         WHERE s.provider=? ORDER BY s.series_id""", (provider_id,))]
         episodes = [{"provider_id": provider_id, "id": ident, "item_id": ident,
                      "series_id": series_id, "name": name, "extension": extension,
                      "season": season, "episode": episode}
@@ -403,13 +408,18 @@ def get_state(req):
     providers = _providers()
     with closing(_db()) as db:
         settings = dict(db.execute("SELECT key,value FROM settings"))
-        movies = [{"provider_id": p, "id": item, "name": name}
-                  for p, item, name in db.execute(
-                      "SELECT provider,item_id,name FROM movies ORDER BY name")]
-        series = [{"provider_id": p, "id": ident, "name": name, "mode": mode,
+        movies = [{"provider_id": p, "id": item, "name": custom or name,
+                   "original_name": name, "display_name": custom or ""}
+                  for p, item, name, custom in db.execute(
+                      """SELECT m.provider,m.item_id,m.name,d.name FROM movies m """ +
+                      _MOVIE_NAME_JOIN + " ORDER BY COALESCE(d.name,m.name)")]
+        series = [{"provider_id": p, "id": ident, "name": custom or name, "original_name": name,
+                   "display_name": custom or "", "mode": mode,
                    "seasons": json.loads(seasons), "episodes": json.loads(episodes)}
-                  for p, ident, name, mode, seasons, episodes in db.execute(
-                      "SELECT provider,series_id,name,mode,seasons,episodes FROM series_rules ORDER BY name")]
+                  for p, ident, name, custom, mode, seasons, episodes in db.execute(
+                      """SELECT s.provider,s.series_id,s.name,d.name,s.mode,s.seasons,s.episodes
+                         FROM series_rules s """ + _SERIES_NAME_JOIN +
+                      " ORDER BY COALESCE(d.name,s.name)")]
         pending = db.execute(f"""SELECT COUNT(*) FROM ({_SELECTED_SQL}) AS s
                                 WHERE s.size IS NULL OR s.size <= 0"""
                              ).fetchone()[0]
@@ -547,6 +557,8 @@ def select_movie(req):
             else:
                 db.execute("DELETE FROM movies WHERE provider=? AND item_id=?",
                            (provider_id, item_id))
+                db.execute("DELETE FROM display_names WHERE provider=? AND kind='movie' AND item_id=?",
+                           (provider_id, item_id))
                 db.execute("""DELETE FROM vod_memberships WHERE provider=? AND item_id=?
                               AND folder_id IN (SELECT id FROM vod_folders WHERE kind='movie')""",
                            (provider_id, item_id))
@@ -555,6 +567,42 @@ def select_movie(req):
     except (OSError, sqlite3.Error):
         log.error("IPTV movie selection could not be saved")
         return {"ok": False, "error": "Could not save movie selection"}, 500
+
+
+MAX_DISPLAY_NAME = 200
+
+
+@extensions.route("POST", "/api/iptv/plex/name")
+def save_display_name(req):
+    """Override the provider title of a selected movie or series; empty name resets it."""
+    provider_id, item_id = req.data.get("provider_id"), req.data.get("id")
+    kind, name = req.data.get("kind"), req.data.get("name", "")
+    if not _id(provider_id) or not _id(item_id) or kind not in ("movie", "series"):
+        return {"ok": False, "error": "Invalid display name request"}, 400
+    if not isinstance(name, str):
+        return {"ok": False, "error": "Display name must be text"}, 400
+    name = " ".join(name.split())
+    if len(name) > MAX_DISPLAY_NAME or any(ord(char) < 32 or char in "/\\" for char in name):
+        return {"ok": False, "error": "Display name is too long or contains / or \\"}, 400
+    table, column = ("movies", "item_id") if kind == "movie" else ("series_rules", "series_id")
+    try:
+        with closing(_db()) as db, db:
+            row = db.execute(f"SELECT name FROM {table} WHERE provider=? AND {column}=?",
+                             (provider_id, item_id)).fetchone()
+            if not row:
+                return {"ok": False, "error": "Only selected movies and series can be renamed"}, 404
+            if not name or name == row[0]:
+                db.execute("DELETE FROM display_names WHERE provider=? AND kind=? AND item_id=?",
+                           (provider_id, kind, item_id))
+                name = ""
+            else:
+                db.execute("INSERT OR REPLACE INTO display_names VALUES (?,?,?,?)",
+                           (provider_id, kind, item_id, name))
+    except (OSError, sqlite3.Error):
+        log.error("IPTV display name could not be saved", extra={"component": "iptv"})
+        return {"ok": False, "error": "Could not save display name"}, 500
+    _selection_changed()
+    return {"ok": True, "display_name": name, "name": name or row[0]}
 
 
 @extensions.route("POST", "/api/iptv/plex/series")
@@ -579,6 +627,8 @@ def select_series(req):
         if not selected:
             with closing(_db()) as db, db:
                 db.execute("DELETE FROM series_rules WHERE provider=? AND series_id=?",
+                           (provider_id, series_id))
+                db.execute("DELETE FROM display_names WHERE provider=? AND kind='series' AND item_id=?",
                            (provider_id, series_id))
                 db.execute("DELETE FROM episodes WHERE provider=? AND series_id=?",
                            (provider_id, series_id))
@@ -634,10 +684,14 @@ def select_series(req):
         return {"ok": False, "error": "Could not load or save series selection"}, 502
 
 
+_MOVIE_NAME_JOIN = """LEFT JOIN display_names d
+      ON d.provider=m.provider AND d.kind='movie' AND d.item_id=m.item_id"""
+_SERIES_NAME_JOIN = """LEFT JOIN display_names d
+      ON d.provider=s.provider AND d.kind='series' AND d.item_id=s.series_id"""
 _SELECTED_SQL = """
-    SELECT 'movie' AS kind, m.provider, '' AS series_id, m.item_id, m.name,
+    SELECT 'movie' AS kind, m.provider, '' AS series_id, m.item_id, COALESCE(d.name,m.name),
            0 AS season, 0 AS episode, m.extension, z.size, z.mtime, z.checked
-    FROM movies m LEFT JOIN sizes z
+    FROM movies m """ + _MOVIE_NAME_JOIN + """ LEFT JOIN sizes z
       ON z.provider=m.provider AND z.kind='movie' AND z.item_id=m.item_id
     UNION ALL
     SELECT 'episode', e.provider, e.series_id, e.episode_id, e.name,
@@ -681,7 +735,8 @@ def _build_tree():
     with closing(_db()) as db:
         rows = db.execute(_SELECTED_SQL + " ORDER BY 2,1,3,6,7,4").fetchall()
         shows = {(p, sid): name for p, sid, name in db.execute(
-            "SELECT provider,series_id,name FROM series_rules")}
+            "SELECT s.provider,s.series_id,COALESCE(d.name,s.name) FROM series_rules s " +
+            _SERIES_NAME_JOIN)}
     root = {"Movies": {}, "TV": {}}
     count = 0
     for kind, provider_id, series_id, item_id, name, season, number, extension, size, mtime, _ in rows:

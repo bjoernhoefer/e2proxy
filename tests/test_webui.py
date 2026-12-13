@@ -85,7 +85,8 @@ window.fetch = async url => {
     const row = document.querySelector('#vod-selected .selected-row');
     passed = row.textContent.includes('Mobland') &&
       row.textContent.includes('HTTP 406') && row.textContent.includes('0 bytes') &&
-      row.textContent.includes('1 waiting') && row.querySelectorAll('button').length === 3;
+      row.textContent.includes('1 waiting') && row.querySelectorAll('button').length === 4 &&
+      row.querySelector('.display-name-input').placeholder === 'Mobland';
   }
   document.body.dataset.uiResult = String(passed && window.errors.length === 0);
   document.body.dataset.uiError = window.errors.join(';');
@@ -702,6 +703,12 @@ window.fetch = async (url, options) => {
     data = window.seriesDetails();
   } else {
     const change = JSON.parse(options.body);
+    if (url === '/api/iptv/plex/name') {
+      window.renamed = change;
+      Object.assign(window.selection.series[0], {name:change.name || 'Show',
+        original_name:'Show', display_name:change.name});
+      return {ok:true,json:async () => ({ok:true,display_name:change.name})};
+    }
     if (change.selected === false && window.failRemoval)
       return {ok:false,json:async () => ({error:'Removal failed'})};
     if (change.mode && window.failEdit)
@@ -727,7 +734,16 @@ window.onerror = message => { document.body.dataset.uiError = message; };
     await tick();
     const seriesRow = () => [...document.querySelectorAll('#vod-selected .selected-row')]
       .find(row => row.textContent.includes('Show'));
-    const edit = [...seriesRow().querySelectorAll('button')][0];
+    const nameInput = seriesRow().querySelector('.display-name-input');
+    nameInput.value = 'Proper Show';
+    nameInput.dispatchEvent(new Event('input'));
+    [...seriesRow().querySelectorAll('button')].find(b => b.textContent === 'Save name').click();
+    await tick();
+    results.push(window.renamed.kind === 'series' && window.renamed.id === '7' &&
+      window.renamed.provider_id === 'p2' && window.renamed.name === 'Proper Show' &&
+      seriesRow().textContent.includes('Provider title: Show') &&
+      document.getElementById('vod-selection-status').textContent.startsWith('Display name saved'));
+    const edit = [...seriesRow().querySelectorAll('button')].find(b => b.textContent === 'Edit');
     edit.click();
     await tick();
     const editor = document.getElementById('vod-editor-details');
@@ -771,8 +787,8 @@ window.onerror = message => { document.body.dataset.uiError = message; };
     await tick();
     results.push(!seriesRow() && document.getElementById('vod-editor').hidden &&
       window.changes.at(-1).selected === false && window.changes.at(-1).provider_id === 'p2');
-    const movieButtons = [...document.querySelectorAll('#vod-selected .selected-row button')];
-    movieButtons[0].click();
+    [...document.querySelectorAll('#vod-selected .selected-row button')]
+      .find(button => button.textContent.includes('Preview')).click();
     const video = document.getElementById('vod-preview-video');
     results.push(document.getElementById('vod-preview').open &&
       video.getAttribute('src').startsWith('/iptv/preview?') &&
@@ -807,7 +823,7 @@ window.onerror = message => { document.body.dataset.uiError = message; };
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr[-1500:]
-    assert f'data-ui-result="{",".join(["true"] * 13)}"' in result.stdout, result.stdout[-3000:]
+    assert f'data-ui-result="{",".join(["true"] * 14)}"' in result.stdout, result.stdout[-3000:]
 
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),

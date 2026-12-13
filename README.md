@@ -183,6 +183,17 @@ If playback fails, the page requests one byte and shows the provider status
 (e.g. HTTP 406, empty) or that the browser cannot decode the format – MKV/HEVC
 often is not playable in browsers even when Plex can play it.
 
+**Display name**: every selected movie and series has a *Display name* field (empty =
+provider title). A custom name is used for the Xtream gateway (`get_vod_streams`,
+`get_series`, `get_vod_info`, `get_series_info`), the `/iptv/plexfs/` folder names
+and the list; it survives the hourly series refresh and re-selection and is deleted
+when the item is removed. Names are whitespace-normalised, ≤ 200 characters, without
+`/`, `\` or control characters. A rename changes the gateway snapshot (series also get a
+new `last_modified`), so Jellyfin auto-sync runs after ~30 s; the Jellyfin Xtream
+Library plugin writes the title under its new folder name, Jellyfin looks up metadata
+and cover art again, and orphan cleanup removes the old entry (its watched state is
+lost). Plex sees the renamed path as a new file as well.
+
 ### IPTV / VOD account
 
 In **IPTV → Providers & settings**, add one or more providers, each with a name and the
@@ -690,6 +701,7 @@ Static analysis has limits — it finds missing functions and broken syntax, not
 | `/api/iptv/plex/settings` | POST | `{"max_streams": 1–8, "section_id": "…"}` – provider connection limit and optional Plex library ID |
 | `/api/iptv/plex/movie` | POST | Select or remove an imported movie |
 | `/api/iptv/plex/series?provider=…&id=…` | GET | Load bounded provider season/episode details |
+| `/api/iptv/plex/name` | POST | Set a display name `{"provider_id", "kind": "movie"&#124;"series", "id", "name"}`; empty name restores the provider title |
 | `/api/iptv/plex/series` | POST | Select all series, seasons or individual episodes |
 | `/api/iptv/plex/refresh` | POST | Start a bounded refresh of selected series |
 | `/api/jellyfin/sync/settings` | GET/POST | Jellyfin auto-sync: `{"enabled", "url", "api_key"}`; GET returns `has_api_key` and the last trigger result, never the key |
