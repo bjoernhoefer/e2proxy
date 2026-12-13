@@ -24,6 +24,14 @@ I18N_JS = r"""
 <script>
 const I18N = {
   en: {
+    "hub.title": "IPTV workspace", "hub.vod": "Movies & series",
+    "hub.channels": "TV channels & favorites", "hub.settings": "Providers & settings",
+    "hub.delivery": "Delivery check", "hub.delivering": "deliver data",
+    "hub.pending": "waiting for check / provider slot", "hub.checked": "Last checked:",
+    "hub.unverified": "size cached; delivery not checked",
+    "hub.error_empty": "No data (0 bytes)", "hub.error_size": "Unknown or zero file size",
+    "hub.error_connection": "Connection failed", "hub.error_provider": "Provider unavailable",
+    "hub.error_format": "Unsupported stream format",
     // Navigation & allgemein
     "nav.home": "Home", "nav.back": "← Home", "nav.settings": "Settings",
     "nav.favorites": "Favorites", "nav.epg": "EPG Browser", "nav.help": "Help",
@@ -379,6 +387,14 @@ const I18N = {
     "comp.profile_quality": "Quality (H.265 medium, ~65% smaller)",
   },
   de: {
+    "hub.title": "IPTV-Zentrale", "hub.vod": "Filme & Serien",
+    "hub.channels": "TV-Sender & Favoriten", "hub.settings": "Anbieter & Einstellungen",
+    "hub.delivery": "Lieferprüfung", "hub.delivering": "liefern Daten",
+    "hub.pending": "warten auf Prüfung / Anbieterplatz", "hub.checked": "Zuletzt geprüft:",
+    "hub.unverified": "Größe gespeichert; Lieferung ungeprüft",
+    "hub.error_empty": "Keine Daten (0 Bytes)", "hub.error_size": "Unbekannte oder leere Dateigröße",
+    "hub.error_connection": "Verbindung fehlgeschlagen", "hub.error_provider": "Anbieter nicht verfügbar",
+    "hub.error_format": "Nicht unterstütztes Streamformat",
     "nav.home": "Startseite", "nav.back": "← Startseite", "nav.settings": "Einstellungen",
     "nav.favorites": "Favoriten", "nav.epg": "EPG Browser", "nav.help": "Hilfe",
     "nav.mainpage": "← Hauptseite", "nav.save": "Speichern", "nav.m3u_fav": "↓ M3U Favoriten",

@@ -44,7 +44,8 @@ def check_health():
 
 
 def check_ui():
-    for path in ("/", "/settings", "/settings/senders", "/epg-browser", "/iptv"):
+    for path in ("/", "/settings", "/settings/senders", "/epg-browser", "/iptv",
+                 "/iptv?tab=channels", "/iptv?tab=settings"):
         status, body = get(path, timeout=15)
         assert status == 200 and "</html>" in body.lower(), f"{path}: {status}"
         if path == "/":
@@ -55,6 +56,9 @@ def check_ui():
             assert "/api/iptv/plex/series" in body and "vod-movies-tab" in body
             assert 'data-i18n="vod.warning"' in body and "remain to be verified" in body, \
                 "Plex compatibility warning missing"
+        if path.startswith("/iptv"):
+            for tab in ("vod", "channels", "settings"):
+                assert f'href="/iptv?tab={tab}"' in body, "IPTV workspace navigation missing"
         if path == "/settings":   # v5.2/5.3: only receiver roles Stream / Record
             assert "applyReceiverRoles" in body and ">Record</th>" in body, "receiver roles missing"
             assert "<th>Default</th>" not in body, "legacy Default column still shown"
@@ -486,7 +490,7 @@ def check_iptv_playback():
 
 
 def check_iptv_vod():
-    from e2proxy import iptv, iptv_vod
+    from e2proxy import iptv, iptv_stream, iptv_vod
 
     with tempfile.TemporaryDirectory() as d, \
          patch.object(iptv, "DATA_DIR", d), \
@@ -515,6 +519,19 @@ def check_iptv_vod():
         assert iptv_vod._build_tree() == {"Movies": {}, "TV": {}}, "sizeless file listed"
         iptv_vod._record_size("test-provider", "movie", "42", 1000)
         iptv_vod._record_size("test-provider", "episode", "101", 2000)
+        provider = iptv.get_providers()[0]
+        with patch.object(iptv_stream, "open_stream",
+                          side_effect=iptv_stream.StreamOpenError("HTTP 406", status=406)):
+            assert iptv_vod._probe_one(provider, "movie", "42", "mp4") is False
+        empty = io.BytesIO(b"")
+        empty.status = 206
+        empty.headers = {"Content-Range": "bytes 0-0/2000"}
+        with patch.object(iptv_stream, "open_stream", return_value=empty):
+            assert iptv_vod._probe_one(provider, "episode", "101", "mkv") is False
+        assert empty.closed
+        state = iptv_vod.get_state(None)
+        assert state["movies"][0]["delivery"]["failures"] == [{"error": "HTTP 406", "count": 1}]
+        assert state["series"][0]["delivery"]["failures"] == [{"error": "empty", "count": 1}]
         tree = iptv_vod._build_tree()
         movie_dir, = tree["Movies"].values()
         movie, = movie_dir

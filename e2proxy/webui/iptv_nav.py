@@ -1,0 +1,21 @@
+"""Shared navigation for the IPTV workspace."""
+
+
+def iptv_nav(active):
+    tabs = (
+        ("vod", "hub.vod", "Movies & series"),
+        ("channels", "hub.channels", "TV channels & favorites"),
+        ("settings", "hub.settings", "Providers & settings"),
+    )
+    links = "".join(
+        f'<a class="btn" href="/iptv?tab={tab}"'
+        + (' aria-current="page" style="border-color:var(--accent)"' if tab == active else "")
+        + f' data-i18n="{key}">{label}</a>'
+        for tab, key, label in tabs
+    )
+    return (
+        '<section style="max-width:1000px;margin:20px auto;padding:0 18px">'
+        '<h1 data-i18n="hub.title">IPTV workspace</h1>'
+        '<nav aria-label="IPTV" style="display:flex;flex-wrap:wrap;gap:8px">'
+        + links + "</nav></section>"
+    )

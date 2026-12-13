@@ -165,9 +165,18 @@ download and delete actions; **Create backup now** writes a manual one.
 - **Restore** (manual): stop the container, extract the archive into the data directory
   (`tar -xzf backup.tar.gz -C ~/e2proxy/data --exclude e2proxy-backup.json`), start it again.
 
+### IPTV workspace
+
+The main page's **IPTV** button opens one workspace at **/iptv**:
+**Movies & series**, **TV channels & favorites**, and **Providers & settings**.
+The latter contains provider accounts, catalogue imports/diagnostics, the Xtream
+gateway and Jellyfin auto-sync; the TV tab keeps the existing hybrid SAT/IPTV
+favorites, folders and alternative sources. The old Favorites and Settings entry
+points remain compatible; Settings' IPTV link opens the workspace.
+
 ### IPTV / VOD account
 
-In **Settings → IPTV / VOD**, add one or more providers, each with a name and the
+In **IPTV → Providers & settings**, add one or more providers, each with a name and the
 Xtream server's base URL (without username,
 password or query parameters), username and password; optionally add an expiry date.
 The date is informational: the settings tab warns from seven days before expiry and
@@ -180,7 +189,7 @@ and trial status. The provider may omit these values; they are informational,
 not enforced, and do not overwrite the manually entered expiry. The details
 are requested on demand and are not saved.
 
-Providers appear as expandable rows in Settings. Each provider can retain up to
+Providers appear as expandable rows in the IPTV workspace. Each provider can retain up to
 16 server URLs, with one active URL selected manually; saving a new URL requires
 re-entering the password, while switching between previously saved URLs does not.
 There is no automatic failover. Direct playback uses the active server unless
@@ -189,7 +198,7 @@ in effect until cleared. Existing single-URL accounts retain their active URL
 and provider ID.
 
 The previously configured single account is retained automatically. Use
-**Settings → Configuration → Channels & Sources** to maintain SAT and IPTV
+**IPTV → TV channels & favorites** to maintain SAT and IPTV
 channels in named hybrid favorite folders. Enter a folder name on a favorite;
 the folder selector can rename or dissolve that folder for all its favorites.
 Changes take effect when saved. Select a favorite in **Alternative for** and
@@ -286,7 +295,7 @@ redirects and may be retained by the player or provider. **HTTP exposes those
 credentials and traffic between the player and provider; WireGuard does not
 protect that connection. Use an HTTPS provider URL where available.**
 
-1. In **Settings → IPTV**, select an existing provider in the Xtream gateway
+1. In **IPTV → Providers & settings**, select an existing provider in the Xtream gateway
    card. The account may also serve Stream, Record and other consumers; its
    active server is used unless an optional alternative direct URL is set.
    The playlist-mode setting does not affect the gateway. Set gateway credentials,
@@ -312,7 +321,7 @@ protect that connection. Use an HTTPS provider URL where available.**
    immediate e2proxy refresh. Episode changes update the gateway's
    content-derived `last_modified` revision so the plugin's incremental sync
    can discover them.
-4. Optional **Jellyfin auto-sync** (Settings → IPTV, below the gateway card):
+4. Optional **Jellyfin auto-sync** (IPTV → Providers & settings, below the gateway card):
    enter the Jellyfin base URL reachable from the Pi (e.g. the WireGuard
    address `http://10.203.20.1:8096`) and a Jellyfin API key (Dashboard → API
    keys). About 30 s after selected movies, series or VOD folders change,
@@ -431,7 +440,7 @@ is present; real Plex playback and seeking remain unverified.
 Scheduled and manual recordings use the provider marked **Preferred for
 recording** when selecting among linked alternate sources. IPTV recordings use
 the existing e2proxy ffmpeg recorder and do not allocate a SAT tuner. Plex VOD
-is managed separately at **/iptv**; see [IPTV VOD for Plex](#iptv-vod-for-plex).
+is managed in **IPTV → Movies & series**; see [IPTV VOD for Plex](#iptv-vod-for-plex).
 
 ### IPTV VOD for Plex
 
@@ -441,7 +450,7 @@ movies and episodes as a **read-only virtual HTTP directory** at
 normal file system for Plex. Nothing is downloaded: every read is proxied to the
 provider on demand.
 
-1. Import the provider catalogue, then open **/iptv** and select movies, whole
+1. Import the provider catalogue, then open **IPTV → Movies & series** and select movies, whole
    series, seasons or individual episodes. Whole-series selections include
    future episodes; selected seasons receive new episodes automatically.
    Selected series are refreshed daily and can be refreshed manually.
@@ -483,7 +492,7 @@ tree.
 every `HEAD` from a persisted size cache (`/data/iptv_plex.sqlite3`) and never
 opens a provider connection for it. Sizes are learned in the background with a
 `Range: bytes=0-0` probe (respecting the connection limit; while all slots are
-busy the probe waits) and from every proxied response (`Content-Range` total or
+busy the check is deferred to the next wake) and from every proxied response (`Content-Range` total or
 `Content-Length`). **A selected file whose size is still unknown is not listed**
 (the WebUI shows how many are pending); it appears after its probe succeeds and
 the Plex library is scanned again. Failed probes back off: a file is retried
@@ -493,6 +502,21 @@ because on a one-connection account every probe blocks live TV for minutes
 Xtream providers answer `400` while all account connections are in use (for
 example another app is watching); the first refusal ends the probe round for
 that provider, so a full account costs one request per round, not one per file.
+
+**Delivery checks.** Activating a movie or newly selecting episodes wakes the
+existing sequential background probe. It reads **one actual byte**, not just
+headers, and requires a positive file size. **Currently selected** shows checked,
+pending and failed counts per movie/series, the last check time and concrete
+errors such as **HTTP 406**, **HTTP 429**, **0 bytes**, or connection failures.
+HTTP 406 is shown verbatim (its standard meaning is “Not Acceptable”; providers
+may use nonstandard codes for connection limits). Failed items remain selected
+for later retries but unknown-size files stay out of the Plex tree. Existing
+size-only cache entries are explicitly unverified, not claimed playable.
+Newly activated items are checked again even when an old size is cached;
+unchanged selected episodes are not repeatedly probed. Busy playback slots take
+priority, and the existing 10-minute-to-one-day retry backoff remains in force.
+Reading one byte does **not** verify decoding, full-file integrity or real Plex
+playback, and it does not inspect a provider's direct consumers.
 
 **Playback.** `GET` forwards a single byte range to the provider and returns its
 `206`/`Content-Range`; multiple ranges get `416`. If the provider ignores a range
@@ -653,7 +677,7 @@ Static analysis has limits — it finds missing functions and broken syntax, not
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/api/iptv/plex` | GET | Providers, selected media, stream limit, pending size probes and refresh status |
+| `/api/iptv/plex` | GET | Providers, selected media with per-title delivery counts/errors/check time, stream limit, pending size probes and refresh status |
 | `/api/iptv/plex/settings` | POST | `{"max_streams": 1–8, "section_id": "…"}` – provider connection limit and optional Plex library ID |
 | `/api/iptv/plex/movie` | POST | Select or remove an imported movie |
 | `/api/iptv/plex/series?provider=…&id=…` | GET | Load bounded provider season/episode details |

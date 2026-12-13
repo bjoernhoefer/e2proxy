@@ -20,7 +20,91 @@ def _pages():
             "favorites": lambda: build_favorites_ui([]),
             "settings-senders": lambda: build_favorites_ui([], settings_mode=True),
             "epg": build_epg_browser,
-            "settings": build_settings_ui, "iptv": build_iptv_ui}
+            "settings": build_settings_ui, "iptv": build_iptv_ui,
+            "iptv-channels": lambda: build_favorites_ui([], iptv_mode=True),
+            "iptv-settings": lambda: build_settings_ui(iptv_mode=True)}
+
+
+def test_iptv_workspace_routes_keep_shared_navigation_and_settings_isolated(server):
+    from conftest import http
+    for tab, control in (("vod", "vod-provider"), ("channels", "favorites-editor"),
+                         ("settings", "iptv-providers")):
+        status, body = http(server + "/iptv?tab=" + tab)
+        assert status == 200 and f'id="{control}"' in body
+        for name in ("vod", "channels", "settings"):
+            assert f'href="/iptv?tab={name}"' in body
+        assert 'aria-current="page"' in body
+        if tab == "settings":
+            assert 'id="config-json"' not in body and 'id="tab-recording"' not in body
+            assert 'id="xtream-provider"' in body and 'id="jfsync-key"' in body
+
+
+@pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
+                    reason="headless Chrome/Chromium not installed")
+@pytest.mark.parametrize("tab", ["vod", "settings"])
+def test_iptv_workspace_delivery_and_provider_controls_in_browser(tmp_path, tab):
+    from e2proxy.webui.page_iptv import build_iptv_ui
+    from e2proxy.webui.page_settings import build_settings_ui
+    stub = """
+<script>
+window.errors = [];
+localStorage.setItem('e2proxy-lang', 'en');
+window.onerror = message => window.errors.push(message);
+window.fetch = async url => {
+  let data = {ok:true};
+  if (url === '/api/iptv/providers') data.providers = [{id:'p',name:'Demo',
+    url:'https://example.invalid',username:'demo',has_password:true,
+    catalog_limits_mb:{live:16,movies:32,series:48}}];
+  if (url === '/api/xtream/settings') Object.assign(data, {
+    enabled:false,username:'',has_password:false,provider_id:'p',max_connections:1});
+  if (url === '/api/jellyfin/sync/settings') Object.assign(data, {
+    enabled:false,url:'',has_api_key:false});
+  if (url === '/api/iptv/plex') Object.assign(data, {providers:[],movies:[],series:[
+    {id:'7',provider_id:'p',name:'Mobland',provider_name:'Demo',mode:'all',seasons:[],
+      episodes:[],delivery:{total:3,ready:0,pending:1,checked:1,
+        failures:[{error:'HTTP 406',count:1},{error:'empty',count:1}]}}],
+    folders:[],plexfs_path:'/iptv/plexfs/',pending_sizes:3,active_streams:0,
+    max_streams:1,section_id:'',refresh:{running:false}});
+  return {ok:true,json:async () => data};
+};
+</script>
+"""
+    probe = """
+<script>
+(async () => {
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const settings = !!document.getElementById('iptv-providers');
+  let passed;
+  if (settings) {
+    const provider = document.querySelector('#iptv-providers > details');
+    provider.open = true;
+    await new Promise(resolve => setTimeout(resolve, 50));
+    passed = document.getElementById('iptv-name').value === 'Demo' &&
+      document.getElementById('xtream-provider').value === 'p' &&
+      getComputedStyle(document.getElementById('tab-iptv')).display !== 'none' &&
+      !document.getElementById('config-json');
+  } else {
+    const row = document.querySelector('#vod-selected .selected-row');
+    passed = row.textContent.includes('Mobland') &&
+      row.textContent.includes('HTTP 406') && row.textContent.includes('0 bytes') &&
+      row.textContent.includes('1 waiting') && row.querySelectorAll('button').length === 3;
+  }
+  document.body.dataset.uiResult = String(passed && window.errors.length === 0);
+  document.body.dataset.uiError = window.errors.join(';');
+})();
+</script>
+"""
+    page = tmp_path / "workspace.html"
+    body = build_settings_ui(iptv_mode=True) if tab == "settings" else build_iptv_ui()
+    page.write_text(body.replace("</head>", stub + "</head>")
+                   .replace("</body>", probe + "</body>"), encoding="utf-8")
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    result = subprocess.run(
+        [browser, "--headless", "--no-sandbox", "--disable-gpu",
+         f"--user-data-dir={tmp_path / 'chrome'}", "--virtual-time-budget=2000",
+         "--dump-dom", page.as_uri()], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr[-1500:]
+    assert 'data-ui-result="true"' in result.stdout, result.stdout[-2000:]
 
 
 @pytest.fixture(params=[False, True], ids=["recorder-off", "recorder-on"])

@@ -10,9 +10,10 @@ from e2proxy.compression import get_compression_config
 from e2proxy.webui.base import html_page
 from e2proxy.recorder import ui as recorder_ui
 from e2proxy.webui import backup_ui
+from e2proxy.webui.iptv_nav import iptv_nav
 import e2proxy.xtream_config  # noqa: F401  register gateway settings routes
 
-def build_settings_ui():
+def build_settings_ui(iptv_mode=False):
     cfg = get_config()
     receivers = cfg.get("receivers", [])
     transcode_profiles = cfg.get("transcode_profiles", {})
@@ -268,13 +269,14 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
     <button class="tab-btn" onclick="switchTab('maintenance', this)">🔧 <span data-i18n="set.tab_maint">Maintenance</span></button>
     <button class="tab-btn" onclick="switchTab('epg', this)">📅 EPG</button>
     <button class="tab-btn" onclick="switchTab('recording', this)">📹 <span data-i18n="set.tab_rec">Recordings</span></button>
-    <button class="tab-btn" onclick="switchTab('iptv', this)">IPTV / VOD</button>
+    <a class="tab-btn" href="/iptv?tab=settings">IPTV / VOD</a>
     {recorder_ui.SETTINGS_TAB_BUTTON}
     {backup_ui.SETTINGS_TAB_BUTTON}
     <button class="tab-btn" onclick="switchTab('usage', this)">📊 <span data-i18n="set.tab_usage">Auswertung</span></button>
     <button class="tab-btn" onclick="switchTab('help', this)">📖 <span data-i18n="set.tab_api">API</span> / <span data-i18n="nav.help">Help</span></button>
   </div>
-
+"""
+    iptv_panel = f"""
   <div class="tab-panel" id="tab-iptv">
     <div class="card">
       <div class="card-title" data-i18n="xtream.title">Xtream gateway</div>
@@ -368,7 +370,9 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
       </div>
     </div>
   </div>
-
+"""
+    body += iptv_panel
+    body += f"""
   <!-- ── TAB: AUFNAHMEN ────────────────────────────────── -->
   <div class="tab-panel" id="tab-recording">
 
@@ -1231,7 +1235,8 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
   </div>
 
 </div>
-
+"""
+    script = f"""
 <script>
 const ORIGINAL_CONFIG = {cfg_json};
 
@@ -1445,7 +1450,8 @@ function switchTab(name, btn) {{
   if (name === 'backup') bkpLoad();
   if (name === 'iptv') loadIptv();
 }}
-
+"""
+    iptv_script = f"""
 async function loadIptv() {{
   try {{
     const r = await fetch('/api/iptv/providers');
@@ -1948,14 +1954,16 @@ async function refreshIptvCatalog() {{
     setTimeout(() => pollIptvCatalog(id, 'import'), 500);
   }} catch (e) {{ showToast(t('iptv.catalog_error'), 'error'); }}
 }}
-
-// ── Compression UI ──────────────────────────────────────────────────────────
 function _fmtBytes(b) {{
   if (b > 1024*1024*1024) return (b/(1024*1024*1024)).toFixed(2)+' GB';
   if (b > 1024*1024) return (b/(1024*1024)).toFixed(1)+' MB';
   if (b > 1024) return (b/1024).toFixed(1)+' KB';
   return b+' B';
 }}
+"""
+    script += iptv_script
+    script += f"""
+// ── Compression UI ──────────────────────────────────────────────────────────
 function _fmtElapsed(s) {{
   if (s < 60) return s+'s';
   if (s < 3600) return Math.floor(s/60)+'m '+(s%60)+'s';
@@ -3581,10 +3589,18 @@ function resetFavLogo(btn) {{
     .catch(() => _favLogoResult(false));
 }}
 </script>
-{recorder_ui.SETTINGS_JS}
-{backup_ui.SETTINGS_JS}
 """ 
-    return html_page("Settings", body, css)
+    if iptv_mode:
+        body = (
+            '<div class="header"><a class="logo" href="/">e2<span>proxy</span></a>'
+            '<a class="btn" href="/" data-i18n="nav.mainpage">← Main page</a></div>'
+            + iptv_nav("settings") + '<div class="settings-wrap">'
+            + iptv_panel.replace('class="tab-panel"', 'class="tab-panel active"', 1)
+            + "</div><script>" + iptv_script + "loadIptv();</script>"
+        )
+    else:
+        body += script + recorder_ui.SETTINGS_JS + backup_ui.SETTINGS_JS
+    return html_page("IPTV" if iptv_mode else "Settings", body, css)
 
 # ==============================================================================
 # END WEBUI

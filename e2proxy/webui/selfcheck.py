@@ -463,6 +463,8 @@ def webui_selfcheck():
         "/epg":          build_epg_browser,
         "/settings":     build_settings_ui,
         "/iptv":         build_iptv_ui,
+        "/iptv?tab=channels": lambda: build_favorites_ui(chans, iptv_mode=True),
+        "/iptv?tab=settings": lambda: build_settings_ui(iptv_mode=True),
     }
     for name, builder in pages.items():
         try:

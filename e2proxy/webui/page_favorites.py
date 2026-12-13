@@ -5,8 +5,9 @@ from e2proxy.logs import log
 from e2proxy.favorites import get_channel_folders, get_favorites, normalize_ref, save_favorites
 from e2proxy.webui.base import html_page
 from e2proxy.webui.bouquet_browser import BOUQUET_JS
+from e2proxy.webui.iptv_nav import iptv_nav
 
-def build_favorites_ui(channels, settings_mode=False):
+def build_favorites_ui(channels, settings_mode=False, iptv_mode=False):
     def script_json(value):
         return (json.dumps(value, ensure_ascii=False).replace("<", "\\u003c")
                 .replace(">", "\\u003e").replace("&", "\\u0026"))
@@ -99,6 +100,7 @@ summary{cursor:pointer;padding:10px 12px;color:var(--text);font-size:12px;}
   </div>
 </div>
 <div class="main">
+  {iptv_nav("channels") if iptv_mode else '<a class="btn" href="/iptv?tab=channels" data-i18n="hub.title">IPTV workspace</a>'}
   <div class="panel-hdr">
     <span class="panel-title" data-i18n="browse.bouquets">Bouquets</span>
     <input class="search-input" id="search" type="text" data-i18n-ph="common.search" placeholder="Search…" oninput="filterCh(this.value)" autocomplete="off">
