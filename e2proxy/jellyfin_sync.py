@@ -4,10 +4,22 @@ Settings live in DATA_DIR/jellyfin_sync.json (0600). The API key (sent as `Autho
 never returned to clients or logged. notify() is cheap and debounced; the worker compares
 a fingerprint of the gateway provider's VOD snapshot and only calls Jellyfin on a real
 change, so hourly refreshes without new episodes cost no Jellyfin sync.
+
+After a triggered sync completes, cleanup() removes what the plugin leaves behind:
+- superseded duplicates of a renamed title (the plugin writes the new folder but keeps the old
+  one, because its .strm still points at a current stream): a folder all of whose gateway
+  streams also exist in a newer sibling folder;
+- orphans its own cleanup refuses (its safety threshold blocks removing > 20 % of a small
+  library): folders/episodes none of whose gateway streams the gateway still exports.
+Only items whose .strm URL carries this gateway's account are considered, at most
+MAX_CLEANUP_DELETES folders and MAX_CLEANUP_EPISODES episodes per pass, otherwise none.
 """
+import calendar
 import hashlib
 import json
 import os
+import posixpath
+import re
 import tempfile
 import threading
 import time
@@ -21,6 +33,14 @@ from e2proxy.logs import log
 TASK_KEY = "XtreamLibrarySync"
 DEBOUNCE_SECONDS = 30
 TIMEOUT_SECONDS = 5
+TASK_WAIT_SECONDS = 600
+POLL_SECONDS = 5
+CLEANUP_DELAYS = (10, 30, 60, 120)
+MAX_CLEANUP_DELETES = 20
+MAX_CLEANUP_EPISODES = 200
+MAX_LIBRARY_ITEMS = 20000
+PAGE_SIZE = 500
+_STREAM_URL = re.compile(r"^https?://[^/]+/(movie|series)/([^/]+)/[^/]+/(\d+)\.\w+$")
 _FILE = "jellyfin_sync.json"
 _DEFAULT = {"enabled": False, "url": "", "api_key": ""}
 _lock = threading.Lock()
@@ -87,7 +107,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _opener = urllib.request.build_opener(_NoRedirect)
 
 
-def _call(settings, method, path):
+def _call(settings, method, path, limit=1 << 20):
     request = urllib.request.Request(
         settings["url"].rstrip("/") + path, method=method,
         data=b"" if method == "POST" else None,
@@ -95,31 +115,214 @@ def _call(settings, method, path):
                  "Accept": "application/json",
                  "User-Agent": "e2proxy"})
     with _opener.open(request, timeout=TIMEOUT_SECONDS) as response:
-        return response.status, response.read(1 << 20)
+        return response.status, response.read(limit)
+
+
+def _task_id(settings):
+    _status, body = _call(settings, "GET", "/ScheduledTasks?isHidden=false")
+    task = next((t for t in json.loads(body) if isinstance(t, dict) and t.get("Key") == TASK_KEY), None)
+    if not task or not isinstance(task.get("Id"), str) or not task["Id"].isalnum():
+        return None
+    return task["Id"]
 
 
 def trigger(settings):
     """Start the Jellyfin task once; returns (ok, message) without secrets."""
+    ok, message, _task = _start(settings)
+    return ok, message
+
+
+def _start(settings):
     try:
-        _status, body = _call(settings, "GET", "/ScheduledTasks?isHidden=false")
-        tasks = json.loads(body)
-        task = next((t for t in tasks if isinstance(t, dict) and t.get("Key") == TASK_KEY), None)
-        if not task or not isinstance(task.get("Id"), str) or not task["Id"].isalnum():
-            return False, "Jellyfin task 'Sync Xtream Library' not found"
-        status, _body = _call(settings, "POST", "/ScheduledTasks/Running/" + task["Id"])
-        return status in (200, 204), f"HTTP {status}"
+        task_id = _task_id(settings)
+        if not task_id:
+            return False, "Jellyfin task 'Sync Xtream Library' not found", None
+        status, _body = _call(settings, "POST", "/ScheduledTasks/Running/" + task_id)
+        return status in (200, 204), f"HTTP {status}", task_id
     except urllib.error.HTTPError as exc:
-        return False, f"HTTP {exc.code}"
+        return False, f"HTTP {exc.code}", None
     except (OSError, ValueError) as exc:
-        return False, type(exc).__name__
+        return False, type(exc).__name__, None
+
+
+def _wait_for_task(settings, task_id, started):
+    """Return the final status once the run started at `started` (epoch) has finished."""
+    deadline = time.monotonic() + TASK_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        time.sleep(POLL_SECONDS)
+        _status, body = _call(settings, "GET", "/ScheduledTasks/" + task_id)
+        task = json.loads(body)
+        last = task.get("LastExecutionResult") or {}
+        end = _epoch(last.get("EndTimeUtc"))
+        if task.get("State") == "Idle" and end is not None and end >= started - 2:
+            return last.get("Status") or "Unknown"
+    return "Timeout"
+
+
+def _epoch(value):
+    if not isinstance(value, str):
+        return None
+    match = re.match(r"^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)", value)
+    if not match:
+        return None
+    return calendar.timegm(tuple(int(part) for part in match.groups()) + (0, 0, 0))
+
+
+def _library(settings, types, fields):
+    items, start = [], 0
+    while start < MAX_LIBRARY_ITEMS:
+        query = urllib.parse.urlencode({"Recursive": "true", "IncludeItemTypes": types, "Fields": fields,
+                                        "StartIndex": start, "Limit": PAGE_SIZE})
+        _status, body = _call(settings, "GET", "/Items?" + query, limit=16 << 20)
+        page = json.loads(body).get("Items") or []
+        items.extend(item for item in page if isinstance(item, dict))
+        if len(page) < PAGE_SIZE:
+            return items
+        start += PAGE_SIZE
+    raise ValueError("Jellyfin library too large for cleanup")
+
+
+def _streams(item, username):
+    found = set()
+    for source in item.get("MediaSources") or []:
+        match = _STREAM_URL.match(source.get("Path") or "") if isinstance(source, dict) else None
+        if match and (not username or urllib.parse.unquote(match.group(2)) == username):
+            found.add((match.group(1), match.group(3)))
+    return found
+
+
+def find_stale(movies, series, episodes, username=""):
+    """Jellyfin ids of movie/series folders fully superseded by a newer sibling folder."""
+    units = {}
+    for movie in movies:
+        if isinstance(movie.get("Path"), str):
+            units[movie.get("Id")] = {"folder": posixpath.dirname(movie["Path"]),
+                                      "created": movie.get("DateCreated") or "",
+                                      "streams": _streams(movie, username), "name": movie.get("Name")}
+    for show in series:
+        if isinstance(show.get("Path"), str):
+            units[show.get("Id")] = {"folder": show["Path"], "created": show.get("DateCreated") or "",
+                                     "streams": set(), "name": show.get("Name")}
+    for episode in episodes:
+        unit = units.get(episode.get("SeriesId"))
+        if unit is not None:
+            unit["streams"] |= _streams(episode, username)
+    newest = {}
+    for ident, unit in units.items():
+        parent = posixpath.dirname(unit["folder"].rstrip("/"))
+        for stream in unit["streams"]:
+            key = (parent, stream)
+            if key not in newest or unit["created"] > units[newest[key]]["created"]:
+                newest[key] = ident
+    stale = []
+    for ident, unit in units.items():
+        parent = posixpath.dirname(unit["folder"].rstrip("/"))
+        if (isinstance(ident, str) and ident.isalnum() and unit["streams"]
+                and all(units[newest[(parent, stream)]]["created"] > unit["created"]
+                        for stream in unit["streams"])):
+            stale.append((ident, unit["name"]))
+    return stale
+
+
+def find_orphans(movies, series, episodes, username, exported):
+    """Folders and single episodes whose gateway streams are no longer exported at all.
+
+    Returns (folders, episodes) as lists of (jellyfin_id, name). Items without a stream of
+    this gateway account are never returned; an empty export returns nothing, because an
+    empty selection is more likely a fault than a wish to wipe the library.
+    """
+    if not exported:
+        return [], []
+    folders, loose = [], []
+    for movie in movies:
+        streams = _streams(movie, username)
+        if streams and not streams & exported:
+            folders.append((movie.get("Id"), movie.get("Name")))
+    by_series = {}
+    for episode in episodes:
+        streams = _streams(episode, username)
+        if streams:
+            by_series.setdefault(episode.get("SeriesId"), []).append((episode, streams))
+    for show in series:
+        members = by_series.get(show.get("Id"), [])
+        if members and not any(streams & exported for _episode, streams in members):
+            folders.append((show.get("Id"), show.get("Name")))
+        else:
+            loose.extend((episode.get("Id"), f"{show.get('Name')} – {episode.get('Name')}")
+                         for episode, streams in members if not streams & exported)
+    valid = [(ident, name) for ident, name in folders if isinstance(ident, str) and ident.isalnum()]
+    return valid, [(ident, name) for ident, name in loose if isinstance(ident, str) and ident.isalnum()]
+
+
+def _exported():
+    from e2proxy import xtream_config, xtream_gateway
+
+    provider = xtream_gateway._provider(xtream_config.get_settings())
+    _categories, movies, _series, episodes = xtream_gateway._vod_snapshot(provider)
+    return ({("movie", str(item["stream_id"])) for item in movies}
+            | {("series", str(item["id"])) for item in episodes})
+
+
+def cleanup(settings):
+    """Delete superseded duplicates and orphans once; returns the number of removed items."""
+    from e2proxy import xtream_config
+
+    username = xtream_config.get_settings().get("username", "")
+    fields = "Path,MediaSources,DateCreated"
+    movies = _library(settings, "Movie", fields)
+    series = _library(settings, "Series", "Path,DateCreated")
+    episodes = _library(settings, "Episode", fields + ",SeriesId")
+    stale = find_stale(movies, series, episodes, username)
+    gone = {ident for ident, _name in stale}
+    folders, loose = find_orphans(movies, series, episodes, username, _exported())
+    folders = [entry for entry in folders if entry[0] not in gone]
+    if len(stale) + len(folders) > MAX_CLEANUP_DELETES or len(loose) > MAX_CLEANUP_EPISODES:
+        log.warning(f"Jellyfin cleanup skipped: {len(stale) + len(folders)} folders / {len(loose)} episodes "
+                    f"exceed the limit of {MAX_CLEANUP_DELETES} / {MAX_CLEANUP_EPISODES}",
+                    extra={"component": "jellyfin"})
+        return 0
+    for reason, entries in (("superseded", stale), ("orphaned", folders), ("orphaned episode", loose)):
+        for ident, name in entries:
+            _call(settings, "DELETE", "/Items/" + ident)
+            log.info(f"Jellyfin cleanup removed {reason} entry {name!r}", extra={"component": "jellyfin"})
+    return len(stale) + len(folders) + len(loose)
+
+
+def sync_and_cleanup(settings, task_id, started):
+    """Wait for the triggered sync, then remove superseded duplicates in a few passes."""
+    try:
+        status = _wait_for_task(settings, task_id, started)
+        if status != "Completed":
+            _record(False, f"sync {status}, cleanup skipped")
+            return
+        removed, waited = 0, 0
+        for delay in CLEANUP_DELAYS:
+            time.sleep(delay - waited)
+            waited = delay
+            removed += cleanup(settings)
+        _record(True, f"sync completed, {removed} old entries removed")
+    except urllib.error.HTTPError as exc:
+        _record(False, f"cleanup HTTP {exc.code}")
+    except Exception as exc:  # background thread: report, never crash
+        _record(False, f"cleanup {type(exc).__name__}")
+
+
+def _start_and_follow(settings):
+    started = time.time()
+    ok, message, task_id = _start(settings)
+    _record(ok, message)
+    if ok:
+        threading.Thread(target=sync_and_cleanup, args=(settings, task_id, started),
+                         name="jellyfin-cleanup", daemon=True).start()
+    return ok, message
 
 
 def _record(ok, message):
     _state["last"] = {"time": int(time.time()), "ok": ok, "message": message}
     if ok:
-        log.info(f"Jellyfin sync triggered ({message})", extra={"component": "jellyfin"})
+        log.info(f"Jellyfin sync: {message}", extra={"component": "jellyfin"})
     else:
-        log.warning(f"Jellyfin sync trigger failed: {message}", extra={"component": "jellyfin"})
+        log.warning(f"Jellyfin sync failed: {message}", extra={"component": "jellyfin"})
 
 
 def _fingerprint():
@@ -145,8 +348,7 @@ def _worker():
         fingerprint = _fingerprint()
         if fingerprint is None or fingerprint == _state["fingerprint"]:
             return
-        ok, message = trigger(settings)
-        _record(ok, message)
+        ok, _message = _start_and_follow(settings)
         if ok:
             _state["fingerprint"] = fingerprint
     except Exception as exc:  # never let a background notification crash anything
@@ -225,6 +427,5 @@ def run_api(req):
         return {"ok": False, "error": "Could not read Jellyfin sync settings"}, 500
     if not settings["url"] or not settings["api_key"]:
         return {"ok": False, "error": "URL and API key are required"}, 400
-    ok, message = trigger(settings)
-    _record(ok, message)
+    ok, message = _start_and_follow(settings)
     return {"ok": ok, "message": message}, (200 if ok else 502)
