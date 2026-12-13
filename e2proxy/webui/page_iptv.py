@@ -77,6 +77,7 @@ let state = null, kind = 'movies', offset = 0, query = '', more = false, timer =
 const details = new Map();
 let editing = null;
 let assigning = null;
+let renaming = false;
 async function request(url, options) {
   const response = await fetch(url, options);
   const data = await response.json();
@@ -180,6 +181,48 @@ async function removeSelected(item, mediaKind, button) {
     $('vod-selection-status').textContent = t('vod.removed');
   } catch (error) { $('vod-selection-status').textContent = error.message; }
   finally { button.disabled = false; }
+}
+function displayNameEditor(row, item, mediaKind) {
+  const editor = document.createElement('div');
+  editor.className = 'display-name';
+  const label = document.createElement('label');
+  label.textContent = t('vod.display_name') + ' ';
+  const input = document.createElement('input');
+  input.className = 'display-name-input';
+  input.maxLength = 200;
+  input.value = item.display_name || '';
+  input.placeholder = item.original_name || item.name;
+  input.title = t('vod.display_name_hint');
+  input.addEventListener('input', () => { renaming = true; });
+  input.addEventListener('blur', () => {
+    if (input.value === (item.display_name || '')) renaming = false;
+  });
+  label.append(input);
+  const save = document.createElement('button');
+  save.className = 'btn';
+  save.textContent = t('vod.display_name_save');
+  const submit = async () => {
+    save.disabled = true;
+    try {
+      const result = await post('/api/iptv/plex/name', {provider_id:item.provider_id,
+        id:item.id, kind:mediaKind, name:input.value});
+      renaming = false;
+      await loadState();
+      $('vod-selection-status').textContent = result.display_name ?
+        t('vod.display_name_saved') : t('vod.display_name_reset');
+    } catch (error) { $('vod-selection-status').textContent = error.message; }
+    finally { save.disabled = false; }
+  };
+  save.addEventListener('click', submit);
+  input.addEventListener('keydown', event => { if (event.key === 'Enter') submit(); });
+  editor.append(label, save);
+  if (item.display_name) {
+    const original = document.createElement('small');
+    original.className = 'display-name-original';
+    original.textContent = ' ' + t('vod.provider_title') + ': ' + item.original_name;
+    editor.append(original);
+  }
+  row.append(editor);
 }
 function selectionActions(row, item, mediaKind) {
   const actions = document.createElement('div');
@@ -334,6 +377,7 @@ function refreshSelected() {
     row.className = 'selected-row';
     row.textContent = '🎬 ' + item.name + ' · ' + item.provider_name;
     deliveryStatus(row, item);
+    displayNameEditor(row, item, 'movie');
     selectionActions(row, item, 'movie');
     root.append(row);
   }
@@ -345,6 +389,7 @@ function refreshSelected() {
       item.episodes.length + ' ' + t('vod.episodes');
     row.textContent = '📺 ' + item.name + ' · ' + item.provider_name + ' · ' + rule;
     deliveryStatus(row, item);
+    displayNameEditor(row, item, 'series');
     selectionActions(row, item, 'series');
     root.append(row);
   }
@@ -579,7 +624,7 @@ async function loadItems(reset) {
 }
 async function loadState() {
   const updated = await request('/api/iptv/plex');
-  if (assigning) return;
+  if (assigning || renaming) return;
   state = updated;
   const provider = $('vod-provider').value;
   $('vod-provider').replaceChildren();
@@ -630,7 +675,7 @@ $('vod-refresh').addEventListener('click', async () => {
     await loadState();
   } catch (error) { $('vod-refresh-status').textContent = error.message; }
 });
-setInterval(() => !assigning && loadState().catch(error => {
+setInterval(() => !assigning && !renaming && loadState().catch(error => {
   $('vod-refresh-status').textContent = error.message;
 }), 5000);
 loadState().then(search).catch(error => {$('vod-status').textContent = error.message;});
@@ -654,6 +699,9 @@ input,select{background:var(--surface2);border:1px solid var(--border);color:var
 .media-row,.selected-row{border-top:1px solid var(--border);padding:10px 0;font-size:13px;}
 .selected-row{overflow-wrap:anywhere;}
 .selection-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;}
+.display-name{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px;}
+.display-name-input{min-width:220px;}
+.display-name-original{color:var(--muted);}
 .folder-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:5px 0;}
 .folder-row span{overflow-wrap:anywhere;flex:1;min-width:120px;}
 .folder-assignment{padding:10px 0;}

@@ -94,6 +94,12 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v7.10</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-13</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)">Neu: ausgewählte Filme und Serien haben unter IPTV → Ausgewählt ein Feld „Anzeigename“. Standard ist der Titel des Anbieters; ein eigener Name wird im Xtream-Gateway (Jellyfin), im Plex-Ordnerbaum und in der Liste verwendet, leeres Feld stellt den Anbietertitel wieder her. Der Name bleibt bei der stündlichen Serien-Aktualisierung erhalten und wird beim Entfernen der Auswahl gelöscht. Grund: Anbietertitel wie „DE - Mobland (4K)“ verhindern, dass Jellyfin den richtigen Titel und das Cover findet. Nach einer Änderung startet der Jellyfin-Auto-Sync nach ca. 30 s; das Jellyfin-Xtream-Library-Plugin legt den Titel unter dem neuen Namen an, Jellyfin lädt Metadaten und Cover neu und die Verwaisungsbereinigung entfernt den alten Eintrag (Gesehen-Status des alten Eintrags geht dabei verloren).</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v7.9</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-13</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)">IPTV nur noch an einer Stelle: Anbieter, Katalog, Xtream-Gateway und Jellyfin-Auto-Sync sind aus den Einstellungen entfernt und nur noch unter IPTV → Anbieter &amp; Einstellungen erreichbar; der separate Favoriten-Button entfällt, /favorites und /settings/senders leiten auf IPTV → TV-Sender um. Das e2proxy-Logo führt auf jeder Seite zur Hauptseite. Neu: ▶ Vorschau für Filme (Katalog und Auswahl) und einzelne Folgen spielt den Titel direkt im Browser ab; schlägt sie fehl, zeigt e2proxy den Anbieter-Status (z. B. HTTP 406/503, leer) oder „Format im Browser nicht abspielbar“. Grund: Doppelte Einstiege verwirrten, und Titel sollen vor dem Freigeben geprüft werden können. Die Vorschau belegt einen Anbieter-Verbindungsplatz (Limit wie Plex) und speichert keine Prüfergebnisse; MKV/HEVC spielt nicht jeder Browser ab.</div>

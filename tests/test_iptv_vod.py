@@ -99,6 +99,7 @@ def test_hourly_xtream_refresh_only_dedicated_selected_series(monkeypatch, iptv_
     with iptv_vod._db() as db, db:
         db.executemany("INSERT INTO series_rules VALUES (?,?,?,'all','[]','[]')",
                        [("p", "1", "One"), ("other", "2", "Two")])
+        db.execute("INSERT INTO display_names VALUES ('p','series','1','My title')")
     fetched = []
     monkeypatch.setattr(iptv_vod, "_providers", lambda: {
         "p": {"id": "p"}, "other": {"id": "other"}})
@@ -119,6 +120,8 @@ def test_hourly_xtream_refresh_only_dedicated_selected_series(monkeypatch, iptv_
     assert not iptv_vod._refresh_status["running"]
     assert fetched == [("p", "1")]
     assert [ep["id"] for ep in iptv_vod.get_vod_snapshot("p")["episodes"]] == ["101"]
+    # The provider refresh updates the provider title but never the user's display name.
+    assert iptv_vod.get_vod_snapshot("p")["series"][0]["name"] == "My title"
     assert iptv_vod.get_vod_snapshot("other")["episodes"] == []
     with iptv_vod._refresh_lock:
         iptv_vod._refresh_xtream_series()
@@ -451,6 +454,62 @@ def test_plexfs_tree_sizes_head_and_range(server, provider):
         "provider_id": pid, "id": "7", "selected": False})[0] == 200
     assert listing(server, "/iptv/plexfs/TV/")[0] == []
     assert len(listing(server, "/iptv/plexfs/Movies/")[0]) == 1
+
+
+def test_display_name_overrides_provider_title_everywhere(server, provider, monkeypatch):
+    from e2proxy import iptv_vod, jellyfin_sync
+    notified = []
+    monkeypatch.setattr(jellyfin_sync, "notify", lambda: notified.append(True))
+    pid = provider["id"]
+    rename = lambda **body: http_request(server + "/api/iptv/plex/name", "POST", {
+        "provider_id": pid, **body})
+    assert rename(kind="movie", id="42", name="Late")[0] == 404  # not selected yet
+    assert http_request(server + "/api/iptv/plex/movie", "POST", {
+        "provider_id": pid, "id": "42", "selected": True})[0] == 200
+    assert http_request(server + "/api/iptv/plex/series", "POST", {
+        "provider_id": pid, "id": "7", "mode": "all"})[0] == 200
+    for bad in ({"kind": "movie", "id": "42", "name": "a/b"},
+                {"kind": "movie", "id": "42", "name": "x" * 201},
+                {"kind": "movie", "id": "42", "name": 5},
+                {"kind": "other", "id": "42", "name": "ok"}):
+        assert rename(**bad)[0] == 400
+    notified.clear()
+    status, body = rename(kind="movie", id="42", name="  The   Real Movie ")
+    assert status == 200 and json.loads(body)["display_name"] == "The Real Movie"
+    assert rename(kind="series", id="7", name="Proper Show")[0] == 200
+    assert len(notified) == 2  # each rename schedules the Jellyfin re-sync
+
+    state = json.loads(http_request(server + "/api/iptv/plex")[1])
+    movie, show = state["movies"][0], state["series"][0]
+    assert (movie["name"], movie["original_name"], movie["display_name"]) == (
+        "The Real Movie", "Demo Movie", "The Real Movie")
+    assert (show["name"], show["original_name"]) == ("Proper Show", "Demo Show")
+    snapshot = iptv_vod.get_vod_snapshot(pid)
+    assert [m["name"] for m in snapshot["movies"]] == ["The Real Movie"]
+    assert [s["name"] for s in snapshot["series"]] == ["Proper Show"]
+
+    # Re-selecting rewrites the provider title but keeps the override.
+    assert http_request(server + "/api/iptv/plex/movie", "POST", {
+        "provider_id": pid, "id": "42", "selected": True})[0] == 200
+    with iptv_vod._db() as db, db:
+        db.execute("UPDATE sizes SET size=10, mtime=1")
+        db.execute("""INSERT OR IGNORE INTO sizes (provider,kind,item_id,size,mtime,checked)
+                      SELECT provider,'episode',episode_id,10,1,1 FROM episodes""")
+        db.execute("""INSERT OR IGNORE INTO sizes (provider,kind,item_id,size,mtime,checked)
+                      VALUES (?, 'movie', '42', 10, 1, 1)""", (pid,))
+    iptv_vod._invalidate_tree()
+    assert _movie_url(server, "The Real Movie [")
+    shows, _ = listing(server, "/iptv/plexfs/TV/")
+    assert urllib.parse.unquote(shows[0]).startswith("Proper Show [")
+
+    # Empty (or the provider title) resets; deselecting drops the override.
+    status, body = rename(kind="movie", id="42", name="")
+    assert status == 200 and json.loads(body) == {
+        "ok": True, "display_name": "", "name": "Demo Movie"}
+    assert http_request(server + "/api/iptv/plex/series", "POST", {
+        "provider_id": pid, "id": "7", "selected": False})[0] == 200
+    with iptv_vod._db() as db:
+        assert db.execute("SELECT COUNT(*) FROM display_names").fetchone()[0] == 0
 
 
 def test_plexfs_connection_limit_refuses_fast_and_same_file_preempts(server, provider):

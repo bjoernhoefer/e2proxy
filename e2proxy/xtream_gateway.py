@@ -177,7 +177,8 @@ def _vod_snapshot(provider):
              episode["title"], episode["container_extension"]))
     for show in series:
         # Jellyfin's incremental sync compares this timestamp before fetching episodes.
-        content = json.dumps(sorted(revisions.get(show["_item_id"], [])),
+        # The title is part of the revision so a display-name change is re-synced too.
+        content = json.dumps([show["name"], sorted(revisions.get(show["_item_id"], []))],
                              ensure_ascii=True, separators=(",", ":")).encode("ascii")
         revision = int.from_bytes(hashlib.sha256(content).digest()[:8], "big")
         show["last_modified"] = str(revision % 4000000000 + 1)

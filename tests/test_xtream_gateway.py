@@ -279,6 +279,17 @@ def test_xtream_uses_real_provider_scoped_vod_selections(server, gateway, monkey
     _, series = _api(server, "get_series")
     assert [item["name"] for item in movies] == ["Selected movie"]
     assert [item["name"] for item in series] == ["Selected show"]
+    revision = series[0]["last_modified"]
+    with iptv_vod._db() as db, db:
+        db.execute("INSERT INTO display_names VALUES ('dedicated','movie','42','Better movie')")
+        db.execute("INSERT INTO display_names VALUES ('dedicated','series','7','Better show')")
+    _, movies = _api(server, "get_vod_streams")
+    _, series = _api(server, "get_series")
+    assert [item["name"] for item in movies] == ["Better movie"]
+    # A renamed series needs a new revision, or Jellyfin's incremental sync skips it.
+    assert [item["name"] for item in series] == ["Better show"]
+    assert series[0]["last_modified"] != revision
+    assert _api(server, "get_vod_info", vod_id=movies[0]["stream_id"])[1]["info"]["name"] == "Better movie"
     assert _api(server, "get_series_info", series_id=series[0]["series_id"])[1][
         "episodes"]["1"][0]["title"] == "Selected episode"
 
