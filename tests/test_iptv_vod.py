@@ -536,3 +536,47 @@ def test_remove_selected_media_after_provider_deleted(server, iptv_store):
     assert state["series"] == [] and state["movies"] == []
     with iptv_vod._db() as db:
         assert db.execute("SELECT COUNT(*) FROM episodes").fetchone()[0] == 0
+
+
+def _preview(server, **params):
+    request = urllib.request.Request(server + "/iptv/preview?" + urllib.parse.urlencode(params),
+                                     headers={"Range": "bytes=0-3"})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return response.status, response.read(), response.headers
+    except urllib.error.HTTPError as error:
+        return error.code, error.read(), error.headers
+
+
+def test_preview_streams_unselected_items_without_recording(server, provider):
+    from e2proxy import iptv_vod
+    pid = provider["id"]
+    status, body, headers = _preview(server, provider=pid, kind="movie", id="43", ext="exe")
+    assert status == 206 and body == MEDIA[:4]
+    assert headers["Content-Type"] == "video/x-matroska"  # catalogue extension wins
+    assert provider["requests"][-1] == ("/movie/demo/do-not-export/43.mkv", "bytes=0-3")
+    status, body, _ = _preview(server, provider=pid, kind="episode", id="102", ext="mkv")
+    assert status == 206 and body == MEDIA[:4]
+    provider["failure"] = 406
+    status, _, _ = _preview(server, provider=pid, kind="episode", id="103", ext="mp4")
+    assert status == 406
+    with iptv_vod._db() as db:
+        assert db.execute("SELECT COUNT(*) FROM sizes").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM probes").fetchone()[0] == 0
+    count = len(provider["requests"])
+    for params in ({"kind": "series", "id": "7", "ext": "mp4"},
+                   {"kind": "episode", "id": "../1", "ext": "mp4"},
+                   {"kind": "episode", "id": "103", "ext": "m/p4"},
+                   {"kind": "movie", "id": "999"}):
+        assert _preview(server, provider=pid, **params)[0] in (400, 404)
+    assert len(provider["requests"]) == count
+
+
+def test_preview_shares_connection_limit(server, provider):
+    from e2proxy import iptv_vod
+    token = iptv_vod._acquire(("playback",), None, 0)
+    try:
+        status, body, _ = _preview(server, provider=provider["id"], kind="movie", id="42")
+        assert status == 503 and b"limit" in body
+    finally:
+        iptv_vod._release(token)

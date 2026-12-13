@@ -781,7 +781,7 @@ def test_live_bouquets_use_existing_catalog_and_load_channels_on_demand(server, 
         search = json.loads(http(server + "/api/channel-search?q=News%20000")[1])
         assert len(search["items"]) == 2  # both provider entries remain distinct
         assert "top-secret" not in json.dumps(overview)
-        for path in ("/", "/settings/senders"):
+        for path in ("/", "/iptv?tab=channels"):
             body = http(server + path)[1]
             assert "News 000" not in body
     finally:

@@ -991,6 +991,11 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             serve_plexfs(self, "GET", path)
             return
 
+        if path == "/iptv/preview":
+            from e2proxy.iptv_vod import serve_preview
+            serve_preview(self, params)
+            return
+
         if extensions.dispatch(self, "GET"):
             return
 
@@ -1003,12 +1008,12 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             self.send_html(build_help_ui())
             return
 
-        if path == "/favorites":
-            self.send_html(build_favorites_ui([]))
-            return
-
-        if path == "/settings/senders":
-            self.send_html(build_favorites_ui([], settings_mode=True))
+        if path in ("/favorites", "/settings/senders"):
+            # Channel management lives only in the IPTV workspace; old links keep working.
+            self.send_response(302)
+            self.send_header("Location", "/iptv?tab=channels")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
 
         if path == "/epg-browser":
@@ -1018,7 +1023,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         if path == "/iptv":
             tab = params.get("tab", ["vod"])[0]
             if tab == "channels":
-                self.send_html(build_favorites_ui([], iptv_mode=True))
+                self.send_html(build_favorites_ui([]))
             elif tab == "settings":
                 self.send_html(build_settings_ui(iptv_mode=True))
             else:

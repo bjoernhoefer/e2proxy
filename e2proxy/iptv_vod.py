@@ -822,7 +822,7 @@ def _send_file_head(handler, entry):
     handler.end_headers()
 
 
-def _proxy_file(handler, entry):
+def _proxy_file(handler, entry, record=True):
     provider = iptv.get_provider(entry.provider)
     if not provider:
         _send_simple(handler, "GET", 404, "Not found")
@@ -831,7 +831,7 @@ def _proxy_file(handler, entry):
     if range_header and (len(range_header) > 100 or range_header == "bytes=-" or
                          not re.fullmatch(r"bytes=\d*-\d*", range_header)):
         _send_simple(handler, "GET", 416, "Only a single byte range is supported",
-                     (("Content-Range", f"bytes */{entry.size}"),))
+                     (("Content-Range", f"bytes */{entry.size}"),) if entry.size else ())
         return
     key = (entry.provider, entry.kind, entry.item_id)
     token = _acquire(key, handler.connection, SLOT_GRACE_SECONDS)
@@ -855,7 +855,7 @@ def _proxy_file(handler, entry):
             return
         try:
             size = _size_from_response(response)
-            if size is not None and size != entry.size:
+            if record and size is not None and size != entry.size:
                 _record_size(entry.provider, entry.kind, entry.item_id, size)
             if (range_header and response.status == 200 and
                     not re.fullmatch(r"bytes=0-\d*", range_header)):
@@ -872,7 +872,8 @@ def _proxy_file(handler, entry):
                 if value and "\r" not in value and "\n" not in value:
                     handler.send_header(header, value)
             handler.send_header("Accept-Ranges", "bytes")
-            handler.send_header("Last-Modified", formatdate(entry.mtime, usegmt=True))
+            if entry.mtime:
+                handler.send_header("Last-Modified", formatdate(entry.mtime, usegmt=True))
             handler.send_header("Cache-Control", "no-store")
             handler.send_header("Connection", "close")
             handler.end_headers()
@@ -964,6 +965,38 @@ def serve_plexfs(handler, method, path):
         _send_file_head(handler, node)  # from the size cache, no provider connection
     else:
         _proxy_file(handler, node)
+
+
+def serve_preview(handler, params):
+    """Stream one catalogue movie or episode to the WebUI player, selected or not.
+
+    Shares the provider connection limit with Plex; never records sizes or probes.
+    """
+    def arg(name):
+        return (params.get(name) or [""])[0]
+
+    provider_id, kind, item_id = arg("provider"), arg("kind"), arg("id")
+    extension = arg("ext").lower()
+    if not _id(provider_id) or not _id(item_id) or kind not in ("movie", "episode"):
+        _send_simple(handler, "GET", 400, "Invalid preview request")
+        return
+    if kind == "movie":
+        try:
+            with closing(iptv_catalog._db()) as catalog:
+                row = catalog.execute(
+                    "SELECT extension FROM items WHERE provider=? AND kind='movies' AND item_id=?",
+                    (provider_id, item_id)).fetchone()
+            if not row:
+                with closing(_db()) as db:
+                    row = db.execute("SELECT extension FROM movies WHERE provider=? AND item_id=?",
+                                     (provider_id, item_id)).fetchone()
+        except (OSError, sqlite3.Error):
+            row = None
+        extension = (row[0] or "").lower() if row else ""
+    if not re.fullmatch(r"[a-z0-9]{1,10}", extension):
+        _send_simple(handler, "GET", 404, "No supported stream format")
+        return
+    _proxy_file(handler, _File(provider_id, kind, "", item_id, extension, 0, 0), record=False)
 
 
 def _record_probe(provider_id, kind, item_id, error):

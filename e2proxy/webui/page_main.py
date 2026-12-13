@@ -182,14 +182,13 @@ video{width:100%;height:100%;object-fit:contain;}
 
     body = f"""
 <div class="header">
-  <div class="logo">e2<span>proxy</span></div>
+  <a class="logo" href="/">e2<span>proxy</span></a>
   <div class="header-right">
     <select class="select" id="profile-select" onchange="onProfileChange()" data-i18n-title="main.device_profile" title="Device profile">
       {profile_options}
     </select>
     <a class="btn" href="/epg-browser">📺 EPG</a>
-    <a class="btn" href="/iptv">IPTV</a>
-    <a class="btn" href="/settings/senders">⭐ <span data-i18n="nav.favorites">Favorites</span></a>
+    <a class="btn" href="/iptv">📡 <span data-i18n="nav.iptv">IPTV &amp; channels</span></a>
     <a class="btn" href="/settings">⚙ <span data-i18n="nav.settings">Settings</span></a>
     <a class="btn btn-primary" href="/playlist.m3u?profile={default_profile}&list=favorites" id="m3u-link">↓ M3U</a>
     <a class="btn" href="/help" data-i18n-title="nav.help" title="Help" style="font-size:13px;padding:6px 10px">❓</a>

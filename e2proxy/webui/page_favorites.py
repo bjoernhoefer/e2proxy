@@ -7,7 +7,7 @@ from e2proxy.webui.base import html_page
 from e2proxy.webui.bouquet_browser import BOUQUET_JS
 from e2proxy.webui.iptv_nav import iptv_nav
 
-def build_favorites_ui(channels, settings_mode=False, iptv_mode=False):
+def build_favorites_ui(channels):
     def script_json(value):
         return (json.dumps(value, ensure_ascii=False).replace("<", "\\u003c")
                 .replace(">", "\\u003e").replace("&", "\\u0026"))
@@ -93,14 +93,13 @@ summary{cursor:pointer;padding:10px 12px;color:var(--text);font-size:12px;}
 <div class="header">
   <a class="logo" href="/" style="text-decoration:none">e2<span>proxy</span></a>
   <div class="header-right">
-    <a class="btn" href="{'/settings' if settings_mode else '/'}">{'← Settings' if settings_mode else '← Main page'}</a>
-    {'<span style="font-size:11px;color:var(--muted)">Settings → Channels &amp; Sources</span>' if settings_mode else ''}
+    <a class="btn" href="/" data-i18n="nav.mainpage">← Main page</a>
     <a class="btn" href="/playlist.m3u?profile=Web-SD&list=favorites" data-i18n="fav.export_m3u">↓ M3U Favorites</a>
     <button class="btn btn-primary" onclick="saveFavorites()">💾 <span data-i18n="common.save">Save</span></button>
   </div>
 </div>
 <div class="main">
-  {iptv_nav("channels") if iptv_mode else '<a class="btn" href="/iptv?tab=channels" data-i18n="hub.title">IPTV workspace</a>'}
+  {iptv_nav("channels")}
   <div class="panel-hdr">
     <span class="panel-title" data-i18n="browse.bouquets">Bouquets</span>
     <input class="search-input" id="search" type="text" data-i18n-ph="common.search" placeholder="Search…" oninput="filterCh(this.value)" autocomplete="off">
@@ -503,6 +502,6 @@ document.getElementById('source-tools').addEventListener('toggle', () => {{
 renderFavs(); loadBouquets(renderBouquets);
 </script>
 """
-    return html_page("Sender & Quellen" if settings_mode else "Favoriten", body, css)
+    return html_page("IPTV", body, css)
 
 

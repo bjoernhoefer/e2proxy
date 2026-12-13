@@ -19,6 +19,7 @@ CSS_BASE = """
 body{background:var(--bg);color:var(--text);font-family:'Inter',sans-serif;font-weight:300;min-height:100vh;}
 .header{background:var(--surface);border-bottom:1px solid var(--border);padding:14px 24px;display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:100;}
 .logo{font-family:'JetBrains Mono',monospace;font-weight:700;font-size:17px;color:var(--accent2);}
+a.logo{text-decoration:none;cursor:pointer;}
 .logo span{color:var(--muted);font-weight:400;}
 .header-right{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap;}
 .btn{padding:6px 12px;border-radius:6px;font-size:11px;font-family:'JetBrains Mono',monospace;cursor:pointer;border:1px solid var(--border);color:var(--text);background:var(--surface2);text-decoration:none;display:inline-block;transition:all 0.15s;white-space:nowrap;}

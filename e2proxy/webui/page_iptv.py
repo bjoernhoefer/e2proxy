@@ -6,7 +6,7 @@ from e2proxy.webui.iptv_nav import iptv_nav
 def build_iptv_ui():
     body = """
 <div class="header">
-  <div class="logo">e2<span>proxy</span></div>
+  <a class="logo" href="/">e2<span>proxy</span></a>
   <div class="header-right">
     <a class="btn" href="/" data-i18n="nav.mainpage">← Main page</a>
     <a class="btn" href="/settings" data-i18n="nav.settings">Settings</a>
@@ -64,6 +64,13 @@ def build_iptv_ui():
     <p class="hint" id="vod-refresh-status" role="status"></p>
   </section>
 </main>
+<dialog id="vod-preview" aria-labelledby="vod-preview-title">
+  <h2 id="vod-preview-title"></h2>
+  <video id="vod-preview-video" controls preload="metadata" playsinline></video>
+  <p class="hint" id="vod-preview-status" role="status"></p>
+  <p class="hint" data-i18n="vod.preview_hint">The preview uses one provider connection; Plex may have to wait while it plays.</p>
+  <button class="btn" id="vod-preview-close" data-i18n="common.close">Close</button>
+</dialog>
 <script>
 const $ = id => document.getElementById(id);
 let state = null, kind = 'movies', offset = 0, query = '', more = false, timer = null;
@@ -86,6 +93,60 @@ function selectedMovie(id) {
 }
 function selectedSeries(id) {
   return state.series.find(item => item.provider_id === $('vod-provider').value && item.id === id);
+}
+function previewUrl(item) {
+  return '/iptv/preview?' + new URLSearchParams({provider:item.provider_id, kind:item.kind,
+    id:item.id, ext:item.extension || ''});
+}
+function stopPreview() {
+  const video = $('vod-preview-video');
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+}
+async function previewFailure(url) {
+  try {
+    const response = await fetch(url, {headers:{Range:'bytes=0-0'}, cache:'no-store'});
+    if (!response.ok) {
+      const detail = (await response.text()).trim().slice(0, 120);
+      return 'HTTP ' + response.status + (detail ? ' – ' + detail : '');
+    }
+    const data = await response.arrayBuffer();
+    return data.byteLength ? t('vod.preview_format') : t('hub.error_empty');
+  } catch (error) { return t('hub.error_connection'); }
+}
+function previewStatus(message, color) {
+  $('vod-preview-status').textContent = message;
+  $('vod-preview-status').style.color = color || '';
+}
+function openPreview(item, title) {
+  const video = $('vod-preview-video');
+  const url = previewUrl(item);
+  stopPreview();
+  $('vod-preview-title').textContent = title;
+  previewStatus(t('vod.preview_loading'));
+  video.onloadeddata = () => previewStatus(t('vod.preview_ok'), 'var(--green)');
+  video.onerror = async () => {
+    if (video.getAttribute('src') !== url) return;
+    stopPreview();
+    previewStatus(t('vod.preview_checking'));
+    const reason = await previewFailure(url);
+    if ($('vod-preview').open && !video.getAttribute('src'))
+      previewStatus(t('vod.preview_failed') + ': ' + reason, 'var(--amber)');
+  };
+  video.src = url;
+  if (!$('vod-preview').open) $('vod-preview').showModal();
+  video.play().catch(() => {});
+}
+function previewButton(item, title) {
+  const button = document.createElement('button');
+  button.className = 'btn preview';
+  button.textContent = '▶ ' + t('vod.preview');
+  button.addEventListener('click', event => {
+    event.preventDefault();
+    openPreview(item, title);
+  });
+  return button;
 }
 function closeEditor() {
   editing = null;
@@ -143,6 +204,8 @@ function selectionActions(row, item, mediaKind) {
   remove.className = 'btn';
   remove.textContent = t('vod.remove');
   remove.addEventListener('click', () => removeSelected(item, mediaKind, remove));
+  if (mediaKind === 'movie')
+    actions.append(previewButton({...item, kind:'movie'}, item.name));
   actions.append(remove);
   if (mediaKind !== 'series') actions.append(assign);
   row.append(actions);
@@ -320,6 +383,10 @@ function makeCard(item) {
   label.append(check, text(' ' + item.name));
   row.append(label);
   if (kind === 'movies') {
+    const preview = previewButton({...item, kind:'movie'}, item.name);
+    preview.classList.add('details');
+    preview.disabled = !item.extension;
+    row.append(preview);
     check.addEventListener('change', async () => {
       try {
         await post('/api/iptv/plex/movie', {provider_id:item.provider_id,
@@ -422,10 +489,17 @@ function renderDetails(root, item, detail) {
       check.dataset.id = episode.id;
       check.dataset.explicit = episode.selected_by_episode ? '1' : '0';
       check.disabled = !episode.extension;
-      label.append(check, text(' S' + String(episode.season).padStart(2,'0') +
-        'E' + String(episode.episode).padStart(2,'0') + ' · ' + episode.name +
+      const code = 'S' + String(episode.season).padStart(2,'0') +
+        'E' + String(episode.episode).padStart(2,'0');
+      label.append(check, text(' ' + code + ' · ' + episode.name +
         (episode.extension ? '' : ' · ' + t('vod.no_extension'))));
-      section.append(label);
+      const line = document.createElement('div');
+      line.className = 'episode-line';
+      line.append(label);
+      if (episode.extension)
+        line.append(previewButton({provider_id:item.provider_id, id:episode.id, kind:'episode',
+          extension:episode.extension}, item.name + ' · ' + code + ' · ' + episode.name));
+      section.append(line);
       episodeBoxes.push(check);
       check.addEventListener('change', async () => {
         if (detail.mode === 'all') {
@@ -532,6 +606,8 @@ $('vod-save').addEventListener('click', async () => {
 });
 $('vod-provider').addEventListener('change', search);
 $('vod-editor-close').addEventListener('click', closeEditor);
+$('vod-preview-close').addEventListener('click', () => $('vod-preview').close());
+$('vod-preview').addEventListener('close', stopPreview);
 for (const mediaKind of ['movie', 'series']) {
   $('vod-add-' + mediaKind + '-folder').addEventListener('click', () => {
     const name = prompt(t('vod.folder_name'));
@@ -586,7 +662,12 @@ input,select{background:var(--surface2);border:1px solid var(--border);color:var
 .details{float:right;padding:4px 8px;}
 .episodes{clear:both;padding:8px 8px 0 20px;}
 .season{border-left:2px solid var(--border);padding:5px 10px;margin:8px 0;}
-.episode{display:block;font-size:12px;padding:5px 4px;color:var(--muted);}
+.episode{display:block;font-size:12px;padding:5px 4px;color:var(--muted);flex:1;}
+.episode-line{display:flex;align-items:center;gap:8px;}
+.preview{padding:3px 8px;font-size:11px;}
+dialog{margin:auto;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:17px;width:min(92vw,900px);}
+dialog::backdrop{background:rgba(0,0,0,.6);}
+dialog video{width:100%;max-height:60vh;background:#000;border-radius:6px;}
 code{overflow-wrap:anywhere;}
 """
     body = body.replace("<main>", iptv_nav("vod") + "<main>", 1)

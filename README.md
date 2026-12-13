@@ -167,12 +167,21 @@ download and delete actions; **Create backup now** writes a manual one.
 
 ### IPTV workspace
 
-The main page's **IPTV** button opens one workspace at **/iptv**:
+The main page's **IPTV & channels** button opens the only IPTV page, **/iptv**:
 **Movies & series**, **TV channels & favorites**, and **Providers & settings**.
 The latter contains provider accounts, catalogue imports/diagnostics, the Xtream
 gateway and Jellyfin auto-sync; the TV tab keeps the existing hybrid SAT/IPTV
-favorites, folders and alternative sources. The old Favorites and Settings entry
-points remain compatible; Settings' IPTV link opens the workspace.
+favorites, folders and alternative sources. Settings no longer contains IPTV
+controls; the old URLs `/favorites` and `/settings/senders` redirect (302) to
+`/iptv?tab=channels`. The e2proxy logo on every page links back to the main page.
+
+**▶ Preview** (catalogue movies, selected movies and individual episodes) plays a
+title in the browser through `/iptv/preview?provider=…&kind=movie|episode&id=…&ext=…`.
+It uses one provider connection under the same limit as Plex (busy → HTTP 503 within
+3 s) and passes single byte ranges through; it never records sizes or probe results.
+If playback fails, the page requests one byte and shows the provider status
+(e.g. HTTP 406, empty) or that the browser cannot decode the format – MKV/HEVC
+often is not playable in browsers even when Plex can play it.
 
 ### IPTV / VOD account
 

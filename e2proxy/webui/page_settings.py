@@ -269,7 +269,6 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
     <button class="tab-btn" onclick="switchTab('maintenance', this)">🔧 <span data-i18n="set.tab_maint">Maintenance</span></button>
     <button class="tab-btn" onclick="switchTab('epg', this)">📅 EPG</button>
     <button class="tab-btn" onclick="switchTab('recording', this)">📹 <span data-i18n="set.tab_rec">Recordings</span></button>
-    <a class="tab-btn" href="/iptv?tab=settings">IPTV / VOD</a>
     {recorder_ui.SETTINGS_TAB_BUTTON}
     {backup_ui.SETTINGS_TAB_BUTTON}
     <button class="tab-btn" onclick="switchTab('usage', this)">📊 <span data-i18n="set.tab_usage">Auswertung</span></button>
@@ -371,7 +370,6 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
     </div>
   </div>
 """
-    body += iptv_panel
     body += f"""
   <!-- ── TAB: AUFNAHMEN ────────────────────────────────── -->
   <div class="tab-panel" id="tab-recording">
@@ -591,8 +589,6 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
 
     <div class="card">
       <div class="card-title">📡 <span data-i18n="set.receivers_card">Receivers</span></div>
-      <p class="card-desc">SAT- und IPTV-Sender in benennbaren, hybriden Favoriten verwalten und alternative Quellen bestätigen.</p>
-      <a class="btn" href="/settings/senders">Sender &amp; Quellen verwalten →</a>
       <table class="table" id="rx-table">
         <thead><tr><th>ID</th><th>Name</th><th>IP</th><th>Port</th><th>Stream-Port</th><th>Status</th><th title="Bevorzugter Receiver für Live-Streams">Stream</th><th title="Bevorzugter Receiver für Aufnahmen">Record</th><th></th></tr></thead>
         <tbody id="rx-tbody">{rx_rows}</tbody>
@@ -1448,7 +1444,6 @@ function switchTab(name, btn) {{
   if (name === 'usage') {{ loadUsage(); loadSwitchStats(); }}
   if (name === 'recorder') rcdLoad();
   if (name === 'backup') bkpLoad();
-  if (name === 'iptv') loadIptv();
 }}
 """
     iptv_script = f"""
@@ -1954,14 +1949,16 @@ async function refreshIptvCatalog() {{
     setTimeout(() => pollIptvCatalog(id, 'import'), 500);
   }} catch (e) {{ showToast(t('iptv.catalog_error'), 'error'); }}
 }}
-function _fmtBytes(b) {{
+"""
+    fmt_script = """
+function _fmtBytes(b) {
   if (b > 1024*1024*1024) return (b/(1024*1024*1024)).toFixed(2)+' GB';
   if (b > 1024*1024) return (b/(1024*1024)).toFixed(1)+' MB';
   if (b > 1024) return (b/1024).toFixed(1)+' KB';
   return b+' B';
-}}
+}
 """
-    script += iptv_script
+    script += fmt_script
     script += f"""
 // ── Compression UI ──────────────────────────────────────────────────────────
 function _fmtElapsed(s) {{
@@ -3596,7 +3593,7 @@ function resetFavLogo(btn) {{
             '<a class="btn" href="/" data-i18n="nav.mainpage">← Main page</a></div>'
             + iptv_nav("settings") + '<div class="settings-wrap">'
             + iptv_panel.replace('class="tab-panel"', 'class="tab-panel active"', 1)
-            + "</div><script>" + iptv_script + "loadIptv();</script>"
+            + "</div><script>" + iptv_script + fmt_script + "loadIptv();</script>"
         )
     else:
         body += script + recorder_ui.SETTINGS_JS + backup_ui.SETTINGS_JS
