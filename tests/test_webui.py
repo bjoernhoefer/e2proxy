@@ -736,7 +736,7 @@ def test_iptv_selected_series_edit_and_remove_in_browser(tmp_path):
 
     stub = """
 <script>
-localStorage.setItem('lang', 'en');
+localStorage.setItem('lang', 'en'); localStorage.setItem('e2proxy-lang', 'en');
 window.confirmRemoval = true;
 window.confirm = () => window.confirmRemoval;
 window.failRemoval = false;
@@ -815,7 +815,7 @@ window.onerror = message => { document.body.dataset.uiError = message; };
     results.push(window.renamed.kind === 'series' && window.renamed.id === '7' &&
       window.renamed.provider_id === 'p2' && window.renamed.name === 'Proper Show' &&
       seriesRow().textContent.includes('Provider title: Show') &&
-      document.getElementById('vod-selection-status').textContent.startsWith('Display name saved'));
+      seriesRow().querySelector('.display-name-status').textContent.startsWith('✓ Display name saved'));
     const edit = [...seriesRow().querySelectorAll('button')].find(b => b.textContent === 'Edit');
     edit.click();
     await tick();
@@ -906,7 +906,7 @@ def test_vod_folders_assignment_and_safe_rendering_in_browser(tmp_path):
 
     stub = """
 <script>
-localStorage.setItem('lang', 'en');
+localStorage.setItem('lang', 'en'); localStorage.setItem('e2proxy-lang', 'en');
 window.selection = {ok:true, providers:[], movies:[{id:'42',provider_id:'p',
   provider_name:'Provider',name:'<img src=x onerror=alert(1)>'}], series:[],
   folders:[{id:'movies',kind:'movie',name:'<b>Default</b>',
