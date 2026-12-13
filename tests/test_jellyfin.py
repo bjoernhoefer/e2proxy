@@ -15,9 +15,9 @@ def _restore_config(monkeypatch, folders):
     monkeypatch.setattr(config, "_config", cfg)
 
 
-def test_folder_crud_and_multi_folder_jellyfin_playlist(server, monkeypatch, tmp_path):
+def test_folder_crud_and_removed_jellyfin_playlist(server, monkeypatch, tmp_path):
     import e2proxy.favorites as favorites
-    from e2proxy import config, http_proxy, iptv, iptv_catalog
+    from e2proxy import config
 
     monkeypatch.setattr(favorites, "FAVORITES_FILE", str(tmp_path / "favorites.json"))
     old_config = config.get_config()
@@ -37,148 +37,55 @@ def test_folder_crud_and_multi_folder_jellyfin_playlist(server, monkeypatch, tmp
             "folder_sources": {"news": "iptv:one:42"},
             "channel_number": 37,
         }
+        assert http(server + "/api/favorites", "POST",
+                    [{**favorite, "jellyfin": "yes"}])[0] == 400
+        assert http(server + "/api/favorites", "POST", [{**favorite, "jellyfin": False}])[0] == 200
+        assert json.loads(http(server + "/api/favorites")[1])[0]["jellyfin"] is False
+        assert http(server + "/api/favorites", "POST", [{**favorite, "custom_name": 1}])[0] == 400
         assert http(server + "/api/favorites", "POST", [favorite])[0] == 200
-        monkeypatch.setattr(http_proxy, "get_channels", lambda: [
-            {"ref": favorite["ref"], "name": "World News", "bouquet": "SAT"},
-            {"ref": "iptv:one:42", "name": "World News", "bouquet": "News",
-             "source": "iptv", "provider_id": "one", "stream_id": "42"},
-        ])
-        provider = {
-            "id": "one", "name": "One", "url": "http://provider.invalid",
-            "jellyfin_url": "http://jellyfin.invalid", "jellyfin_mode": "proxy",
-            "username": "alice", "password": "secret", "stream": True,
-        }
-        monkeypatch.setattr(iptv, "get_providers", lambda: [provider])
-        monkeypatch.setattr(iptv, "get_provider", lambda ident: provider)
-        monkeypatch.setattr(iptv_catalog, "get_live_item",
-                            lambda provider_id, item_id: {
-                                "id": item_id, "name": "World News", "extension": "ts"})
-
-        status, playlist = http(
-            server + "/playlist.m3u?folder=all&profile=jellyfin")
-        assert status == 200
-        assert playlist.count('tvg-id="1_0_1_SAT_1_1_1_0_0_0_"') == 2
-        assert 'tvg-chno="37"' in playlist
-        assert 'group-title="Favoriten"' in playlist
-        assert 'group-title="News"' in playlist
-        assert "/stream?ref=iptv%3Aone%3A42&profile=jellyfin" in playlist
-        assert "secret" not in playlist
-
-        provider["jellyfin_mode"] = "direct"
-        cfg = config.get_config()
-        cfg["jellyfin_token"] = "required-token"
-        monkeypatch.setattr(config, "_config", cfg)
-        status, direct = http(
-            server + "/playlist.m3u?folder=news&profile=jellyfin")
-        assert status == 403
-        status, direct = http(
-            server + "/playlist.m3u?folder=news&profile=jellyfin&token=required-token")
-        assert status == 200
-        assert "http://jellyfin.invalid/live/alice/secret/42.ts" in direct
+        for query in ("folder=all&profile=jellyfin", "folder=news&source=sat",
+                      "folder=favorites&source=direct&provider=one"):
+            assert http(server + "/playlist.m3u?" + query)[0] == 410
         listed = json.loads(http(server + "/api/folders")[1])
         assert listed == [
-            {"id": "favorites", "name": "Favoriten", "position": 0, "channel_count": 1},
-            {"id": "news", "name": "News", "position": 1, "channel_count": 1},
+            {"id": "favorites", "name": "Favoriten", "position": 0, "channel_count": 1,
+             "jellyfin": True, "jellyfin_scope": "selected"},
+            {"id": "news", "name": "News", "position": 1, "channel_count": 1, "jellyfin": True},
         ]
         status, body = http(
             server + "/api/folders", "POST",
             {"id": "sport", "name": "Sport", "position": 2})
-        assert status == 200 and json.loads(body)["folders"][-1]["id"] == "sport"
+        assert status == 200 and json.loads(body)["folders"][-1] == {
+            "id": "sport", "name": "Sport", "position": 2, "channel_count": 0, "jellyfin": False}
+        assert http(server + "/api/folders", "POST",
+                    {"id": "sport", "name": "Sport", "jellyfin": "yes"})[0] == 400
+        changed = [{**item, "jellyfin": item["id"] != "news"} for item in listed]
+        changed[0]["jellyfin_scope"] = "all"
+        status, body = http(server + "/api/folders", "POST", changed)
+        saved = {item["id"]: item for item in json.loads(body)["folders"]}
+        assert saved["news"]["jellyfin"] is False and saved["favorites"]["jellyfin_scope"] == "all"
+        assert http(server + "/api/folders", "POST",
+                    {"id": "news", "name": "Nachrichten", "position": 1})[0] == 200
+        renamed = json.loads(http(server + "/api/folders")[1])[1]
+        assert renamed["name"] == "Nachrichten" and renamed["jellyfin"] is False
+        status, body = http(
+            server + "/api/folders", "POST",
+            {"id": "sport", "name": "Sport", "position": 2})
+        assert status == 200
         assert http(server + "/api/folders", "DELETE", {"id": "sport"})[0] == 200
         assert http(server + "/api/folders", "DELETE", {"id": "favorites"})[0] == 400
     finally:
         _restore_config(monkeypatch, old_config.get("channel_folders", []))
 
 
-def test_folder_epg_keeps_only_playlist_channels(monkeypatch):
-    from e2proxy import epg, playlist
-
-    xml = """<tv>
-  <channel id="sat_a"><display-name>A</display-name></channel>
-  <channel id="sat_b"><display-name>B</display-name></channel>
-  <programme channel="sat_a" start="20260101000000 +0000" stop="20260101010000 +0000"><title>A</title></programme>
-  <programme channel="sat_b" start="20260101000000 +0000" stop="20260101010000 +0000"><title>B</title></programme>
-</tv>"""
-    monkeypatch.setattr(playlist, "_folder_rows", lambda channels, folder: [
-        ({}, {"ref": "sat:a"}, {}),
-    ])
-    assert playlist.refs_for_folder("news") == {"sat_a"}
-    filtered = epg.filter_epg_xml(xml, playlist.refs_for_folder("news"))
-    root = ET.fromstring(filtered)
-    assert [node.get("id") for node in root.findall("channel")] == ["sat_a"]
-    assert [node.get("channel") for node in root.findall("programme")] == ["sat_a"]
-
-
-def test_folder_epg_http_endpoint_filters_cached_guide(server, monkeypatch):
+def test_epg_ignores_removed_folder_filter(server, monkeypatch):
     from e2proxy import http_proxy
 
-    xml = """<tv><channel id="a"/><channel id="b"/>
-<programme channel="a"/><programme channel="b"/></tv>"""
+    xml = """<tv><channel id="a"/><channel id="b"/></tv>"""
     monkeypatch.setattr(http_proxy, "get_epg_xml", lambda force_refresh=False: xml)
-    monkeypatch.setattr(http_proxy, "refs_for_folder", lambda folder: {"a"})
     status, body = http(server + "/epg.xml?folder=news")
     assert status == 200
-    root = ET.fromstring(body)
-    assert [node.get("id") for node in root.findall("channel")] == ["a"]
-    assert [node.get("channel") for node in root.findall("programme")] == ["a"]
-
-
-def test_source_filtered_playlists_and_guides(server, monkeypatch):
-    from e2proxy import channels, http_proxy, iptv, iptv_catalog, playlist
-
-    sat = "1:0:1:SAT:"
-    live = "iptv:dedicated:42"
-    entries = [{"ref": sat, "name": "Both"}, {"ref": live, "name": "Both"},
-               {"ref": "iptv:other:43", "name": "Other"}]
-    favorites = [
-        {"ref": sat, "sources": [live], "name": "Both", "folders": ["favorites"],
-         "channel_number": 1},
-        {"ref": "iptv:other:43", "name": "Other", "folders": ["favorites"],
-         "channel_number": 2},
-    ]
-    provider = {"id": "dedicated", "username": "demo", "password": "test",
-                "jellyfin_mode": "proxy", "url": "http://example.invalid",
-                "stream": True, "record": True}
-    providers = [provider]
-    monkeypatch.setattr(playlist, "get_channel_folders", lambda: [
-        {"id": "favorites", "name": "Favorites"}])
-    monkeypatch.setattr(playlist, "load_favorites", lambda: favorites)
-    monkeypatch.setattr(playlist, "get_channel_logo", lambda name: "")
-    monkeypatch.setattr(iptv, "get_providers", lambda: providers)
-    monkeypatch.setattr(iptv, "get_provider", lambda ident: provider if ident == "dedicated" else None)
-    monkeypatch.setattr(iptv_catalog, "get_live_item", lambda provider_id, item_id: {"extension": "ts"})
-    monkeypatch.setattr(http_proxy, "get_channels", lambda: entries)
-    monkeypatch.setattr(channels, "get_channels", lambda: entries)
-    monkeypatch.setattr(http_proxy, "get_epg_xml", lambda force_refresh=False:
-                        '<tv><channel id="1_0_1_SAT_"/><channel id="iptv_other_43"/></tv>')
-
-    direct_query = "folder=favorites&source=direct&provider=dedicated"
-    status, direct = http(server + "/playlist.m3u?profile=jellyfin&" + direct_query)
-    assert status == 200 and direct.count("#EXTINF") == 1
-    assert "/live/" in direct and "/stream?" not in direct
-    assert "source=direct&amp;provider=dedicated" in direct
-    assert "http://example.invalid/live/" in direct
-    provider["url"] = "https://new.example.invalid"
-    assert "https://new.example.invalid/live/" in http(server + "/playlist.m3u?" + direct_query)[1]
-    provider["jellyfin_url"] = "https://alternative.invalid"
-    assert "https://alternative.invalid/live/" in http(server + "/playlist.m3u?" + direct_query)[1]
-    status, guide = http(server + "/epg.xml?" + direct_query)
-    assert status == 200
-    assert [item.get("id") for item in ET.fromstring(guide).findall("channel")] == ["1_0_1_SAT_"]
-    status, sat_playlist = http(server + "/playlist.m3u?folder=favorites&source=sat")
-    assert status == 200 and sat_playlist.count("#EXTINF") == 1
-    assert "/stream?" in sat_playlist and "/live/" not in sat_playlist
-    assert http(server + "/playlist.m3u?folder=favorites&source=direct")[0] == 404
-    assert http(server + "/playlist.m3u?source=sat")[0] == 400
-    assert http(server + "/epg.xml?source=sat")[0] == 400
-
-    providers.append({"id": "duplicate", "username": "demo"})
-    assert http(server + "/playlist.m3u?" + direct_query)[0] == 200
-    assert http(server + "/epg.xml?" + direct_query)[0] == 200
-    providers.pop()
-    monkeypatch.setattr(iptv_catalog, "get_live_item", lambda *args: None)
-    assert http(server + "/playlist.m3u?" + direct_query)[0] == 404
-    assert http(server + "/epg.xml?" + direct_query)[0] == 400
+    assert [node.get("id") for node in ET.fromstring(body).findall("channel")] == ["a", "b"]
 
 
 def test_legacy_favorites_migrate_to_jellyfin_fields(monkeypatch, tmp_path):
@@ -197,7 +104,24 @@ def test_legacy_favorites_migrate_to_jellyfin_fields(monkeypatch, tmp_path):
     assert migrated[0]["folders"][0] == "favorites"
     assert len(migrated[0]["folders"]) == 2
     assert migrated[1]["folders"] == ["favorites"]
+    assert [item["jellyfin"] for item in migrated] == [True, True]
     assert json.loads(path.read_text()) == migrated
+
+
+def test_legacy_jellyfin_settings_are_dropped(monkeypatch, tmp_path):
+    from e2proxy import config, iptv
+
+    cfg = {"jellyfin_token": "old", "device_profiles": {}, "transcode_profiles": {}}
+    assert config.migrate_jellyfin_profile(cfg) and "jellyfin_token" not in cfg
+    monkeypatch.setattr(iptv, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(iptv, "SETTINGS_FILE", str(tmp_path / "iptv.json"))
+    (tmp_path / "iptv.json").write_text(json.dumps({"providers": [
+        {"id": "p", "name": "P", "url": "http://x.invalid", "jellyfin_mode": "proxy"}]}))
+    assert "jellyfin_mode" not in iptv.get_providers()[0]
+    assert iptv.drop_legacy_settings() is True
+    assert "jellyfin_mode" not in (tmp_path / "iptv.json").read_text()
+    assert iptv.get_providers()[0]["url"] == "http://x.invalid"
+    assert iptv.drop_legacy_settings() is False
 
 
 def test_config_save_failure_restores_previous_in_memory_value(monkeypatch, tmp_path):
@@ -211,7 +135,7 @@ def test_config_save_failure_restores_previous_in_memory_value(monkeypatch, tmp_
     assert config.get_config() == previous
 
 
-def test_provider_direct_mode_defaults_to_active_url_and_preserves_override(server, monkeypatch, tmp_path):
+def test_provider_gateway_url_defaults_to_active_url_and_preserves_override(server, monkeypatch, tmp_path):
     from e2proxy import iptv
 
     monkeypatch.setattr(iptv, "DATA_DIR", str(tmp_path))
@@ -221,7 +145,6 @@ def test_provider_direct_mode_defaults_to_active_url_and_preserves_override(serv
         "url": "http://provider.example",
         "username": "user",
         "password": "secret",
-        "jellyfin_mode": "direct",
     }
     status, body = http(server + "/api/iptv/providers", "POST", account)
     assert status == 200
@@ -231,7 +154,7 @@ def test_provider_direct_mode_defaults_to_active_url_and_preserves_override(serv
     status, body = http(server + "/api/iptv/providers", "POST", account)
     assert status == 200
     public = json.loads(body)["provider"]
-    assert public["jellyfin_mode"] == "direct"
+    assert "jellyfin_mode" not in public
     assert public["jellyfin_url"] == account["jellyfin_url"]
     assert "secret" not in body
     stored = json.loads((tmp_path / "iptv.json").read_text())["providers"][0]
@@ -464,3 +387,16 @@ def test_shared_iptv_opens_only_one_provider_connection(monkeypatch):
     assert opener_count == 1
     assert all(handler.status == 200 for handler in handlers)
     assert all(handler.wfile.data == b"stream" for handler in handlers)
+
+
+def test_custom_channel_names_survive_name_repair(monkeypatch):
+    from e2proxy.webui import page_favorites
+
+    favorites = [{"ref": "sat:1", "name": "Mein Sender", "custom_name": True},
+                 {"ref": "sat:2", "name": "Old"}]
+    saved = []
+    monkeypatch.setattr(page_favorites, "get_favorites", lambda: favorites)
+    monkeypatch.setattr(page_favorites, "save_favorites", saved.append)
+    page_favorites.build_favorites_ui([{"ref": "sat:1", "name": "ORF 1"},
+                                       {"ref": "sat:2", "name": "ORF 2"}])
+    assert [fav["name"] for fav in saved[0]] == ["Mein Sender", "ORF 2"]

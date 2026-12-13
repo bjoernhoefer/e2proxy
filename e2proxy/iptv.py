@@ -32,10 +32,29 @@ def _read():
         providers = data["providers"]
         if not isinstance(providers, list) or not all(isinstance(p, dict) for p in providers):
             raise ValueError("Invalid IPTV provider list")
+        for provider in providers:
+            # Removed with the legacy Jellyfin playlist (v8.0); dropped on the next write.
+            provider.pop("jellyfin_mode", None)
         return providers
     if not data:
         return []
+    data.pop("jellyfin_mode", None)
     return [{"id": "legacy", "name": "IPTV 1", "stream": False, "record": False, **data}]
+
+
+def drop_legacy_settings():
+    """Persistently remove the legacy Jellyfin playlist mode from iptv.json (v8.0)."""
+    with _lock:
+        try:
+            with open(SETTINGS_FILE, encoding="utf-8") as f:
+                raw = f.read()
+            if "jellyfin_mode" not in raw:
+                return False
+            providers = _read()
+        except (OSError, ValueError):
+            return False
+        _write(providers)
+        return True
 
 
 def _public(data):
@@ -47,7 +66,6 @@ def _public(data):
     return {"url": data.get("url", ""),
             "urls": data.get("urls", [data["url"]] if data.get("url") else []),
             "jellyfin_url": data.get("jellyfin_url", ""),
-            "jellyfin_mode": data.get("jellyfin_mode", "proxy"),
             "username": data.get("username", ""),
             "expires": expiry, "has_password": bool(data.get("password")), "warning": warning}
 
@@ -151,10 +169,7 @@ def _validate(data, old):
                 raise ValueError
         except ValueError as exc:
             raise ValueError("Expiry must be a date in YYYY-MM-DD format") from exc
-    jellyfin_mode = data.get("jellyfin_mode", old.get("jellyfin_mode", "proxy"))
-    if jellyfin_mode not in ("proxy", "direct"):
-        raise ValueError("Jellyfin mode must be proxy or direct")
-    return {"url": url, "urls": urls, "jellyfin_url": jellyfin_url, "jellyfin_mode": jellyfin_mode,
+    return {"url": url, "urls": urls, "jellyfin_url": jellyfin_url,
             "username": username, "password": password, "expires": expires}
 
 

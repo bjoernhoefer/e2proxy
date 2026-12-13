@@ -33,7 +33,8 @@ def migrate_receiver_roles(cfg):
 
 def migrate_jellyfin_profile(cfg):
     """Ensure the raw-TS Jellyfin profile exists on upgraded installations."""
-    changed = False
+    # Token of the folder playlists removed in v8.0 (Xtream gateway replaces them).
+    changed = cfg.pop("jellyfin_token", None) is not None
     transcode = cfg.get("transcode_profiles")
     if not isinstance(transcode, dict):
         transcode = {}

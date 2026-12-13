@@ -242,50 +242,40 @@ and save there.
 
 ### Jellyfin live TV
 
-The existing SAT/IPTV favorites are also the source for Jellyfin. Existing entries
-are migrated into a default **Favoriten** folder, while their channel number and
-EPG identity remain stable. The **Channels & Sources** editor supports any number
-of folders, multiple folder memberships per channel, folder ordering, and a
-provider/source choice for each folder. A channel therefore appears once per
-selected folder with the same `tvg-id`.
+The existing SAT/IPTV favorites are also the source for Jellyfin. **IPTV → TV
+channels** has two areas:
 
-Jellyfin should use `/api/folders` to discover folders, then configure:
+- **Folders** (top): create, rename, reorder and delete folders. Each folder
+  has a Jellyfin selector and becomes one channel group (category) in the
+  Xtream gateway when exported. The fixed **Favoriten** folder contains every
+  favorite and exports either *all channels* or *selected channels only*
+  (default); other folders export all channels assigned to them. Folders that
+  existed before v8.0 stay exported; new folders start as "Not in Jellyfin".
+- **Manage favorites** (below): the channel name is editable (empty = original
+  name; custom names are no longer overwritten by the automatic name repair),
+  the dropdown on the right assigns one folder, and the **Jellyfin** button
+  selects the channel for the Favoriten folder (only active while it exports
+  *selected channels only*). Changes are stored with 💾; an "unsaved changes"
+  marker shows pending edits.
 
-```text
-M3U:  http://<e2proxy>:8888/playlist.m3u?folder=<id>&profile=jellyfin
-XMLTV: http://<e2proxy>:8888/epg.xml?folder=<id>
-```
+Channel numbers and EPG identities stay stable. Favorites that existed before
+v8.0 start selected, so nothing disappears on update; newly added favorites
+start unselected. Excluded channels stay available everywhere else (WebUI,
+Plex, M3U). Jellyfin picks up changes on its next live-TV/guide refresh. The
+API still stores multiple memberships and per-folder sources
+(`folders`, `folder_sources`); the UI manages one folder per channel.
 
-For separate SAT and direct IPTV sources from the same folder, append
-`&source=sat` to both endpoints, or append
-`&source=direct&provider=<provider-id>` to both endpoints. Direct filtering
-selects only alternatives from that provider, regardless of its Stream/Record
-roles or default playlist mode. Missing catalogue data fails
-the export instead of falling back to e2proxy. Favorites without a matching
-source are omitted; review the resulting channel count and guide. This filter
-does not create a folder, configure Jellyfin, or prove that the account is
-unused outside e2proxy. A Jellyfin importer must explicitly pass the same
-filter to both URLs; older importers that accept only a folder do not use it.
-
-Use `folder=all` to put every folder in one M3U; entries are separated by
-`group-title`. The XMLTV response for either form contains only the represented
-channels, avoiding Jellyfin imports of the full receiver catalogue. An optional
-`token` query parameter is supported. If `jellyfin_token` is set in
-`config.json`, direct-mode playlists require that same token.
-
-Each IPTV provider has a `jellyfin_mode`:
-
-- `proxy` (default) publishes an e2proxy stream URL. e2proxy opens one provider
-  connection per channel and fans it out to concurrent Jellyfin clients.
-- `direct` publishes the provider's active URL, or its optional alternative
-  direct URL if configured. These credential-bearing
-  playlists are rejected for non-private/non-VPN clients and require the
-  optional token when configured.
+The older folder playlists (`/playlist.m3u?folder=…`, `/epg.xml?folder=…`, the
+per-provider "Jellyfin playlist mode" with its "e2proxy (shared proxy)" option
+and the `jellyfin_token`) were removed in v8.0. `/playlist.m3u?folder=…` now
+answers **410 Gone**; `/epg.xml` ignores the `folder` parameter. Stored
+`jellyfin_mode`/`jellyfin_token` values are dropped automatically. Use the
+Xtream gateway below instead.
 
 Providers that report `max_connections=1` cannot serve one direct connection
 for Jellyfin while another device already uses the account; they commonly return
-HTTP 460/403 with zero bytes. Coordinate use of the shared account, use proxy
-mode, or optionally use a separate account.
+HTTP 460/403 with zero bytes. Coordinate use of the shared account or
+optionally use a separate account.
 
 The main page displays provider-reported active/max connection counts and
 refreshes them every two minutes while the page is visible, or on demand.
@@ -318,12 +308,13 @@ protect that connection. Use an HTTPS provider URL where available.**
 1. In **IPTV → Providers & settings**, select an existing provider in the Xtream gateway
    card. The account may also serve Stream, Record and other consumers; its
    active server is used unless an optional alternative direct URL is set.
-   The playlist-mode setting does not affect the gateway. Set gateway credentials,
+   Set gateway credentials,
    the advertised tuner limit; enable and save. The gateway password is stored
    salted and hashed. No separate admin token is required.
-2. Use **Channels & Sources** folders and per-folder source selectors for live
-   TV. A folder may select SAT or an alternative from the chosen provider for a
-   favorite. Favorites with no usable source from that account are omitted.
+2. Use the **Folders** of **IPTV → TV channels** for live TV: every folder
+   whose Jellyfin selector is on becomes a category. Favorites with no usable
+   source from that account, and favorites not selected for a Favoriten folder
+   exporting *selected channels only*, are omitted.
    In **IPTV**, select movies or series from the chosen account's imported
    catalogue and use **VOD folders** and **Assign folders** to organize them.
    Existing selected VOD is migrated to default folders; Plex's filesystem
@@ -337,7 +328,7 @@ protect that connection. Use an HTTPS provider URL where available.**
    deployed Jellyfin version, real provider playback, seeking and guide refresh
    still require deployment verification. Select transport-stream live output
    and limit sync parallelism to 1. Selected series are refreshed hourly
-   while the gateway is enabled; **Refresh selected series now** triggers an
+   while the gateway is enabled; **Load new episodes now** triggers an
    immediate e2proxy refresh. Episode changes update the gateway's
    content-derived `last_modified` revision so the plugin's incremental sync
    can discover them.
@@ -673,15 +664,15 @@ Static analysis has limits — it finds missing functions and broken syntax, not
 |----------|--------|-------------|
 | `/api/channels` | GET | All channels (247+) |
 | `/api/favorites` | GET/POST | Favorite channels |
-| `/api/folders` | GET/POST | List or replace ordered Jellyfin channel folders (`POST` body is the full folder list) |
+| `/api/folders` | GET/POST/DELETE | List, replace or delete ordered channel folders (`POST` body is the full list or one folder; `jellyfin` bool, Favoriten also `jellyfin_scope` `all`/`selected`) |
 | `/api/favorites/add` | POST | Add one IPTV favorite without replacing the existing list |
 | `/api/favorites/logos` | GET | Favorite logos overview (name, ref, current + auto URL, custom flag, `plex_ok`) |
 | `/api/favorites/logo` | POST | Set a custom favorite logo (`{name, url}` or `{name, data}` base64) — converted to PNG |
 | `/api/favorites/logo/reset` | POST | Remove custom logo, fall back to automatic (`{name}`) |
 | `/api/epg/data` | GET | EPG data (28h window, JSON) |
 | `/api/epg/status` | GET | EPG update status |
-| `/epg.xml` | GET | XMLTV for Plex/Kodi; `?folder=<id\|all>` filters it to that Jellyfin playlist |
-| `/playlist.m3u` | GET | M3U; `?folder=<id\|all>&profile=jellyfin` exports Jellyfin folders |
+| `/epg.xml` | GET | XMLTV for Plex/Kodi |
+| `/playlist.m3u` | GET | M3U (`?profile=…&list=favorites`); `?folder=…` returns 410 since v8.0 (use the Xtream gateway) |
 
 ### Recordings
 

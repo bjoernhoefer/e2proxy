@@ -95,6 +95,31 @@ def test_xtream_live_tv_selection_auth_and_xmltv(server, gateway):
     assert http(server + "/player_api.php?username=gateway&password=gateway-pass")[0] == 401
 
 
+def test_xtream_exports_enabled_folders_and_selected_favorites(server, gateway):
+    folders, favorites = gateway[2], gateway[3]
+    _, streams = _api(server, "get_live_streams")
+    stream_id = streams[0]["stream_id"]
+    for folder in folders:
+        folder["jellyfin"] = False
+    status, streams = _api(server, "get_live_streams")
+    assert status == 200 and streams == []
+    assert _api(server, "get_live_categories")[1] == []
+    status, guide = http(server + "/xmltv.php?username=gateway&password=gateway-pass")
+    assert status == 200 and ET.fromstring(guide).findall("channel") == []
+    assert _response(server + f"/live/gateway/gateway-pass/{stream_id}.ts")[0] == 404
+    folders.append({"id": "favorites", "name": "Favoriten", "jellyfin": True,
+                    "jellyfin_scope": "selected"})
+    favorites[0]["jellyfin"] = False
+    assert _api(server, "get_live_streams")[1] == []
+    folders[-1]["jellyfin_scope"] = "all"
+    assert [s["name"] for s in _api(server, "get_live_streams")[1]] == ["News"]
+    folders[-1]["jellyfin_scope"] = "selected"
+    favorites[0]["jellyfin"] = True
+    assert [s["name"] for s in _api(server, "get_live_streams")[1]] == ["News"]
+    folders[0]["jellyfin"] = True
+    assert len(_api(server, "get_live_streams")[1]) == 2
+
+
 def test_xtream_live_redirects_sat_and_iptv_without_media_proxy(server, gateway):
     _, categories = _api(server, "get_live_categories")
     for category in categories:

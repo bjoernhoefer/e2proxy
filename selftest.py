@@ -74,12 +74,13 @@ def check_ui():
             assert "iptv.details" in body and "iptv.details_max" in body, "provider details missing"
             for kind in ("live", "movies", "series"):
                 assert f'id="iptv-catalog-limit-{kind}"' in body, "category limit missing"
-            assert 'id="iptv-jellyfin-mode"' in body and 'id="iptv-jellyfin-url"' in body
+            assert 'id="iptv-jellyfin-mode"' not in body and 'id="iptv-jellyfin-url"' in body
         if path == "/iptv?tab=channels":
             assert "/api/favorites" in body
-            assert "addSource(" in body and 'title="Frei benennbarer Favoriten-Ordner"' in body
+            assert "addSource(" in body and 'class="fav-name"' in body, "channel rename missing"
+            assert 'class="fav-jellyfin"' in body, "Jellyfin channel toggle missing"
             assert 'id="favorites-editor"' in body and "loadSectionPage(" in body, "bouquet browser missing"
-            assert 'id="folder-editor"' in body and "folder-membership" in body
+            assert 'id="folder-manager"' in body and 'class="fav-folder"' in body, "folder manager missing"
 
 
 def check_iptv_settings():
@@ -129,11 +130,11 @@ def check_iptv_favorite():
         saved = favorites.get_favorites()
         assert saved[0]["ref"] == favorite["ref"] and saved[0]["name"] == favorite["name"]
         assert saved[0]["folders"] == ["favorites"] and saved[0]["channel_number"] == 1
+        assert saved[0]["jellyfin"] is False, "new favorites must be opt-in for Jellyfin"
 
 
 def check_jellyfin_contract():
-    from e2proxy import config, epg, iptv, iptv_catalog, playlist
-    from unittest.mock import patch
+    from e2proxy import config, epg
 
     cfg = {"transcode_profiles": {}, "device_profiles": {}}
     assert config.migrate_jellyfin_profile(cfg)
@@ -144,32 +145,8 @@ def check_jellyfin_contract():
         '<tv><channel id="a"/><channel id="b"/><programme channel="a"/><programme channel="b"/></tv>',
         {"a"},
     ).count("<channel") == 1
-    with patch.object(playlist, "get_channel_folders", return_value=[
-            {"id": "favorites", "name": "Favoriten", "position": 0}]), \
-         patch.object(playlist, "load_favorites", return_value=[{
-             "ref": "1:0:1:A:", "name": "A", "folders": ["favorites"],
-             "folder_sources": {}, "channel_number": 7}]), \
-         patch.object(playlist, "get_channel_logo", return_value=""):
-        output, credentials = playlist.build_jellyfin_m3u(
-            [{"ref": "1:0:1:A:", "name": "A"}], "favorites")
-    assert not credentials and 'tvg-chno="7"' in output and "profile=jellyfin" in output
-    provider = {"id": "test", "username": "test", "password": "test",
-                "jellyfin_mode": "proxy", "url": "http://example.invalid",
-                "stream": True, "record": True}
-    with patch.object(playlist, "get_channel_folders", return_value=[
-            {"id": "favorites", "name": "Favoriten"}]), \
-         patch.object(playlist, "load_favorites", return_value=[{
-             "ref": "1:0:1:A:", "sources": ["iptv:test:42"], "name": "A",
-             "folders": ["favorites"], "channel_number": 7}]), \
-         patch.object(playlist, "get_channel_logo", return_value=""), \
-         patch.object(iptv, "get_providers", return_value=[provider]), \
-         patch.object(iptv, "get_provider", return_value=provider), \
-         patch.object(iptv_catalog, "get_live_item", return_value={"extension": "ts"}):
-        output, credentials = playlist.build_jellyfin_m3u(
-            [{"ref": "1:0:1:A:", "name": "A"},
-             {"ref": "iptv:test:42", "name": "A"}], "favorites", "direct", "test")
-        assert credentials and "/live/" in output and "/stream?" not in output
-        assert "source=direct&amp;provider=test" in output
+    cfg["jellyfin_token"] = "legacy"
+    assert config.migrate_jellyfin_profile(cfg) and "jellyfin_token" not in cfg
 
 
 def check_xtream_gateway():
@@ -227,15 +204,21 @@ def check_xtream_gateway():
          patch.object(iptv_vod, "get_vod_snapshot", return_value=snapshot), \
          patch.object(iptv_catalog, "get_live_item", return_value={"extension": "ts"}), \
          patch.object(xtream_gateway, "get_channel_folders", return_value=[
-             {"id": "tv", "name": "TV"}]), \
+             {"id": "favorites", "name": "Favoriten", "jellyfin": True,
+              "jellyfin_scope": "selected"},
+             {"id": "tv", "name": "TV", "jellyfin": False}]), \
          patch.object(xtream_gateway, "get_favorites", return_value=[
-             {"ref": "iptv:test-provider:42", "name": "News", "folders": ["tv"]}]), \
+             {"ref": "iptv:test-provider:42", "name": "News", "folders": ["favorites", "tv"]},
+             {"ref": "iptv:test-provider:43", "name": "Off", "folders": ["favorites", "tv"],
+              "jellyfin": False}]), \
          patch.object(epg, "get_epg_xml", return_value='<tv><channel id="iptv_test-provider_42"/></tv>'):
         request = Request("POST", "", {}, {"enabled": True, "username": "gateway",
                           "password": "gateway-test", "provider_id": "test-provider"}, "127.0.0.1")
         assert xtream_config.save_settings_api(request)["ok"]
         query = "?username=gateway&password=gateway-test&action="
-        live = call("/player_api.php" + query + "get_live_streams").data[0]
+        live_streams = call("/player_api.php" + query + "get_live_streams").data
+        assert [item["name"] for item in live_streams] == ["News"], "disabled favorite/folder exposed"
+        live = live_streams[0]
         movie = call("/player_api.php" + query + "get_vod_streams").data[0]
         show = call("/player_api.php" + query + "get_series").data[0]
         series = call("/player_api.php" + query + "get_series_info&series_id=" +

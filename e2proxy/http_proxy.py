@@ -103,7 +103,6 @@ from e2proxy.epg import (
     check_favorite_logos,
     epg_run_lock,
     epg_run_state,
-    filter_epg_xml,
     get_epg_schedule_hour,
     get_epg_xml,
     run_epg_update,
@@ -115,7 +114,7 @@ from e2proxy.usage import (
     record_usage_session,
     reset_usage_stats,
 )
-from e2proxy.playlist import build_jellyfin_m3u, build_m3u, refs_for_folder
+from e2proxy.playlist import build_m3u
 from e2proxy.recordings import (
     _active_recordings,
     _active_recordings_lock,
@@ -171,7 +170,6 @@ import e2proxy.iptv_vod  # noqa: F401  registers IPTV VOD routes
 import e2proxy.xtream_config  # noqa: F401  registers Xtream settings routes
 
 _iptv_transcode_slot = threading.BoundedSemaphore(1)
-_jellyfin_epg_slot = threading.BoundedSemaphore(1)
 
 
 def _serve_iptv_stream(handler, service_ref, profile=None):
@@ -512,6 +510,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                         "name": data.get("name", ""),
                         "position": data.get("position", len(current)),
                     }
+                    item.update({key: data[key] for key in ("jellyfin", "jellyfin_scope")
+                                 if key in data})
                     replaced = False
                     payload = []
                     for folder in current:
@@ -559,6 +559,11 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                     if key in fav and (not isinstance(fav[key], str) or len(fav[key]) > 100):
                         self.send_json({"ok": False, "message": f"Favorite {key} is invalid"}, 400)
                         return
+                for key in ("jellyfin", "custom_name"):
+                    if key in fav and type(fav[key]) is not bool:
+                        self.send_json({"ok": False, "message": f"Favorite {key} flag is invalid"}, 400)
+                        return
+                fav["name"] = fav["name"].strip()
                 folders = fav.get("folders")
                 folder_sources = fav.get("folder_sources", {})
                 number = fav.get("channel_number")
@@ -1762,26 +1767,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             force = "refresh" in params
             xml = get_epg_xml(force_refresh=force)
             if xml:
-                folder = params.get("folder", [None])[0]
-                if not folder and ("source" in params or "provider" in params):
-                    self.send_text("Source filter requires a folder", 400)
-                    return
-                if folder:
-                    source = params.get("source", [None])[0]
-                    provider_id = params.get("provider", [None])[0]
-                    try:
-                        if not _jellyfin_epg_slot.acquire(timeout=3):
-                            self.send_text("EPG filtering is busy", 503)
-                            return
-                        try:
-                            refs = (refs_for_folder(folder, source, provider_id)
-                                    if source or provider_id else refs_for_folder(folder))
-                            xml = filter_epg_xml(xml, refs)
-                        finally:
-                            _jellyfin_epg_slot.release()
-                    except ValueError:
-                        self.send_text("EPG folder or cache is invalid", 400)
-                        return
                 body = xml.encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/xml; charset=utf-8")
@@ -1858,46 +1843,18 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         if path == "/playlist.m3u":
             profile_name = params.get("profile", [get_default_profile()])[0]
             list_type = params.get("list", ["all"])[0]
-            channels = get_channels()
-            folder = params.get("folder", [None])[0]
-            source = params.get("source", [None])[0]
-            provider_id = params.get("provider", [None])[0]
-            contains_credentials = False
-            if folder:
-                try:
-                    m3u, contains_credentials = (
-                        build_jellyfin_m3u(channels, folder, source, provider_id)
-                        if source or provider_id else build_jellyfin_m3u(channels, folder))
-                except ValueError as exc:
-                    self.send_text(str(exc), 404)
-                    return
-                if contains_credentials:
-                    import ipaddress
-                    try:
-                        private_client = ipaddress.ip_address(client_ip).is_private
-                    except ValueError:
-                        private_client = False
-                    token = get_config().get("jellyfin_token", "")
-                    supplied_token = params.get("token", [""])[0]
-                    if not private_client or (token and supplied_token != token):
-                        self.send_text(
-                            "Direct IPTV playlists are restricted to LAN/WireGuard clients", 403)
-                        return
-                list_type = folder
-            else:
-                if source or provider_id:
-                    self.send_text("Source filter requires a folder", 400)
-                    return
-                m3u = build_m3u(channels, profile_name,
-                                favorites_only=(list_type == "favorites"))
+            if any(key in params for key in ("folder", "source", "provider")):
+                # The folder-based Jellyfin playlist was removed in v8.0; use the Xtream gateway.
+                self.send_text("Jellyfin playlists were replaced by the Xtream gateway", 410)
+                return
+            m3u = build_m3u(get_channels(), profile_name,
+                            favorites_only=(list_type == "favorites"))
             fname = f"{profile_name.replace(' ','_')}-{list_type.replace(' ','_')}.m3u"
             body = m3u.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/x-mpegurl")
             self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
             self.send_header("Content-Length", str(len(body)))
-            if contains_credentials:
-                self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
             return
