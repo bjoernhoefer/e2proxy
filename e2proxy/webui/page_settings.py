@@ -1,5 +1,6 @@
 """WebUI: settings page."""
 import json
+import html
 import urllib.parse
 import urllib.request
 
@@ -24,6 +25,7 @@ def build_settings_ui(iptv_mode=False):
     tvdb_api_key = cfg.get("tvdb_api_key", "")
     recorder_url = cfg.get("recorder_url", "")
     log_retention_days = cfg.get("log_retention_days", 5)
+    logo_public_url = html.escape(cfg.get("logo_public_url", ""), quote=True)
     diag_enabled_attr = "checked" if cfg.get("diag_logging", False) else ""
     # OpenWebif-Emulation ("virtuelle Enigma2-Box")
     owif = get_owif_config()
@@ -581,6 +583,14 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
 
   <!-- ── TAB: KONFIGURATION ─────────────────────────── -->
   <div class="tab-panel active" id="tab-config">
+
+    <div class="card">
+      <div class="card-title" data-i18n="set.logo_server">Public Plex logos</div>
+      <p class="card-desc" data-i18n="set.logo_server_hint">Point your Cloudflare tunnel to http://127.0.0.1:8889 and enter its public HTTPS origin. Only cached channel images are exposed. Leave empty to disable public logo URLs.</p>
+      <label class="label" for="logo-public-url" data-i18n="set.logo_server_url">Public HTTPS URL</label>
+      <input class="input" id="logo-public-url" type="url" value="{logo_public_url}" placeholder="https://logos.example.com" style="max-width:420px">
+      <button class="btn" onclick="saveLogoServer()" data-i18n="common.save">Save</button>
+    </div>
 
     <div class="card">
       <div class="card-title">📡 <span data-i18n="set.receivers_card">Receivers</span></div>
@@ -2054,6 +2064,12 @@ function loadCompressionStatus() {{
     // Re-apply i18n to dynamically inserted elements
     if (typeof applyI18n === 'function') applyI18n();
   }}).catch(e => console.warn('comp status:', e));
+}}
+
+function saveLogoServer() {{
+  apiPost('/api/logo-server/settings', {{url: document.getElementById('logo-public-url').value}})
+    .then(d => showToast(d.ok ? t('toast.saved') : (d.message || t('toast.error')), d.ok ? 'success' : 'error'))
+    .catch(() => showToast(t('toast.error'), 'error'));
 }}
 
 function saveCompressionConfig() {{

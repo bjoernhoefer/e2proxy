@@ -443,55 +443,55 @@ window.onerror = message => { document.body.dataset.uiError = message; };
     assert 'data-ui-result="true,true,true,true,true,true,true,true,true,true,true"' in result.stdout, result.stdout[-3000:]
 
 
-@pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
-                    reason="headless Chrome/Chromium not installed")
-def test_main_page_iptv_capacity_and_unavailable_provider(monkeypatch, tmp_path):
+def test_main_page_does_not_poll_iptv_capacity(monkeypatch):
     from e2proxy.webui import page_main
 
     monkeypatch.setattr(page_main, "get_favorites", lambda: [])
     html = page_main.build_web_ui([])
+    assert 'id="iptv-slots"' not in html
+    assert "refreshIptvSlots" not in html
+    assert "/api/iptv/test" not in html
+    assert 'href="/iptv"' in html
+
+
+@pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
+                    reason="headless Chrome/Chromium not installed")
+def test_logo_server_settings_save_in_browser(tmp_path):
+    from e2proxy.webui.page_settings import build_settings_ui
+
     stub = """
 <script>
+localStorage.setItem('e2proxy-lang', 'en');
+window.savedLogoUrl = null;
 window.fetch = async (url, options) => {
-  if (url === '/api/iptv/providers')
-    return {ok:true, json:async () => ({providers:[{id:'p',name:'Available'},
-                                                   {id:'q',name:'Offline'}]})};
-  if (url === '/api/iptv/test') {
-    const id = JSON.parse(options.body).id;
-    return id === 'p'
-      ? {ok:true, json:async () => ({ok:true, details:{active_connections:1,max_connections:2}})}
-      : {ok:false, json:async () => ({ok:false})};
-  }
-  return {ok:true, json:async () => ({receivers:[],bouquets:[]})};
+  if (url === '/api/logo-server/settings') window.savedLogoUrl = JSON.parse(options.body).url;
+  return {ok:true,json:async () => ({ok:true,receivers:[],providers:[]})};
 };
 </script>
 """
     probe = """
 <script>
 (async () => {
+  document.getElementById('logo-public-url').value = 'https://logos.example.com';
+  document.querySelector('[onclick="saveLogoServer()"]').click();
   await new Promise(resolve => setTimeout(resolve, 200));
-  const slots = document.getElementById('iptv-slots').textContent;
-  document.body.dataset.iptvResult = [
-    slots.includes('Available: 1/2'),
-    slots.includes('Offline: unknown'),
-    slots.includes('consumers not reported')
-  ].join(',');
+  document.body.dataset.logoResult = window.savedLogoUrl === 'https://logos.example.com';
 })();
 </script>
 """
-    page = tmp_path / "main-slots.html"
-    page.write_text(html.replace("</head>", stub + "</head>").replace("</body>", probe + "</body>"),
-                    encoding="utf-8")
+    page = tmp_path / "settings-logo.html"
+    page.write_text(build_settings_ui().replace("</head>", stub + "</head>")
+                    .replace("</body>", probe + "</body>"), encoding="utf-8")
     browser = shutil.which("google-chrome") or shutil.which("chromium")
     result = subprocess.run(
         [browser, "--headless", "--no-sandbox", "--disable-gpu",
          "--disable-dev-shm-usage", "--host-resolver-rules=MAP * ~NOTFOUND",
-         f"--user-data-dir={tmp_path / 'chrome'}", "--virtual-time-budget=3000",
-         "--dump-dom", page.as_uri()],
+         f"--user-data-dir={tmp_path / 'chrome'}", "--window-size=1280,900",
+         "--virtual-time-budget=3000", "--dump-dom", page.as_uri()],
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr[-1500:]
-    assert 'data-iptv-result="true,true,true"' in result.stdout, result.stdout[-3000:]
+    assert 'data-logo-result="true"' in result.stdout, result.stdout[-3000:]
 
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),

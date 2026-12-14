@@ -83,7 +83,7 @@ def _xmltv_logo(name):
 _EPG_CHANNEL_RE = re.compile(
     r'  <channel id="([^"]*)">\n'
     r'    <display-name>(.*?)</display-name>\n'
-    r'(?:    <icon src="[^"]*"/>\n)?'
+    r'(?:    <icon src="([^"]*)"/>\n)?'
     r'  </channel>')
 _EPG_LOCAL_ICON_RE = re.compile(r'<icon src="https?://[^"/]+/(?:custom_)?logos/([^"?/]+)(?:\?[^"]*)?"/>')
 
@@ -105,12 +105,15 @@ def apply_custom_logos_to_epg_cache():
         return s.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 
     by_file = {}
+    old_icons = {}
 
     def _repl(m):
         cid, name_esc = m.group(1), m.group(2)
         name = _unescape(name_esc)
         logo = _xmltv_logo(name)
         by_file.setdefault(logo_cache_filename(name), logo)
+        if m.group(3) and logo:
+            old_icons[m.group(3)] = logo
         block = f'  <channel id="{cid}">\n    <display-name>{name_esc}</display-name>\n'
         if logo:
             block += f'    <icon src="{logo}"/>\n'
@@ -124,6 +127,8 @@ def apply_custom_logos_to_epg_cache():
     new_xml, n = _EPG_CHANNEL_RE.subn(_repl, xml)
     # Programme icons that fell back to an old local channel-logo URL
     new_xml = _EPG_LOCAL_ICON_RE.sub(_repl_local, new_xml)
+    new_xml = re.sub(r'<icon src="([^"]*)"/>',
+                     lambda m: f'<icon src="{old_icons.get(m.group(1), m.group(1))}"/>', new_xml)
     if new_xml != xml:
         with epg_cache_lock:
             epg_cache["xml"] = new_xml

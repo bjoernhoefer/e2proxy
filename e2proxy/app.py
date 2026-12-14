@@ -34,6 +34,7 @@ from e2proxy.webui.selfcheck import webui_selfcheck
 from e2proxy.http_proxy import ProxyHandler
 from e2proxy import backup, extensions, iptv
 import e2proxy.recorder  # noqa: F401  (registers the optional recorder extension)
+import e2proxy.logo_server  # noqa: F401
 
 # ── Main ──────────────────────────────────────────────────
 

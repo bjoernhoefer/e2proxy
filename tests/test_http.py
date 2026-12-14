@@ -150,6 +150,7 @@ def test_iptv_favorite_selftest_does_not_overwrite_configuration(monkeypatch, tm
 
 
 def test_container_selftest_does_not_modify_persistent_data(server, tmp_path):
+    import threading
     import os
     import subprocess
     import sys
@@ -161,9 +162,19 @@ def test_container_selftest_does_not_modify_persistent_data(server, tmp_path):
     }
     for name, contents in original.items():
         (tmp_path / name).write_bytes(contents)
-    env = {**os.environ, "E2PROXY_DATA_DIR": str(tmp_path), "E2PROXY_SELFTEST_URL": server}
-    result = subprocess.run([sys.executable, "selftest.py"], env=env, capture_output=True,
-                            text=True, timeout=180)
+    from e2proxy.logo_server import LogoHandler, LogoServer
+    logo_server = LogoServer(("127.0.0.1", 0), LogoHandler)
+    thread = threading.Thread(target=logo_server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        env = {**os.environ, "E2PROXY_DATA_DIR": str(tmp_path), "E2PROXY_SELFTEST_URL": server,
+               "E2PROXY_SELFTEST_LOGO_URL": f"http://127.0.0.1:{logo_server.server_port}"}
+        result = subprocess.run([sys.executable, "selftest.py"], env=env, capture_output=True,
+                                text=True, timeout=180)
+    finally:
+        logo_server.shutdown()
+        logo_server.server_close()
+        thread.join()
     assert result.returncode == 0, result.stdout + result.stderr
     assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == original
 
