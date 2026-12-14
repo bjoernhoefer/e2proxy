@@ -149,6 +149,33 @@ def check_jellyfin_contract():
     ).count("<channel") == 1
     cfg["jellyfin_token"] = "legacy"
     assert config.migrate_jellyfin_profile(cfg) and "jellyfin_token" not in cfg
+    check_shared_stream_stall()
+
+
+def check_shared_stream_stall():
+    """Raw fan-out survives a short client stall with small socket reads."""
+    from e2proxy import stream_share
+
+    class Source:
+        left = 600
+
+        def read(self, size):
+            time.sleep(0.0005)
+            self.left -= 1
+            return b"\x47" * 1316 if self.left >= 0 else b""
+
+        def close(self):
+            pass
+
+    subscription = stream_share.subscribe("selftest:stall", Source)
+    received = 0
+    for index, chunk in enumerate(subscription):
+        received += len(chunk)
+        if index == 10:
+            time.sleep(0.2)
+    subscription.close()
+    assert received == 600 * 1316, received
+    assert stream_share._queued_bytes == 0
 
 
 def check_xtream_gateway():

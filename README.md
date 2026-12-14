@@ -292,6 +292,14 @@ answers **410 Gone**; `/epg.xml` ignores the `folder` parameter. Stored
 `jellyfin_mode`/`jellyfin_token` values are dropped automatically. Use the
 Xtream gateway below instead.
 
+Raw SAT/IPTV channels share one upstream connection per channel. Each client
+may lag up to 8 MiB behind (about 5–10 s of HD) before it is disconnected;
+all clients together buffer at most 32 MiB. Before v8.4 the limit was 32 socket
+reads (often only ~40 KB), so a brief network stall – e.g. Jellyfin over
+WireGuard probing the stream – ended SAT channels after about one second
+(`reason=client_too_slow`), while IPTV channels redirected directly to the
+provider kept working.
+
 Providers that report `max_connections=1` cannot serve one direct connection
 for Jellyfin while another device already uses the account; they commonly return
 HTTP 460/403 with zero bytes. Coordinate use of the shared account or

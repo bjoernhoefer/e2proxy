@@ -4,6 +4,8 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 
+import pytest
+
 from conftest import http
 
 
@@ -301,6 +303,68 @@ def test_timed_out_shared_opener_closes_late_source(monkeypatch):
     assert not thread.is_alive() and isinstance(errors[-1], stream_share.SharedStreamError)
     release.set()
     assert closed.wait(2)
+
+
+class _SmallChunkSource:
+    """Receiver socket reads return a few KB, not 64 KB."""
+
+    def __init__(self, chunks, delay=0.0):
+        self.left = chunks
+        self.delay = delay
+
+    def read(self, size):
+        if self.delay:
+            time.sleep(self.delay)
+        if self.left <= 0:
+            return b""
+        self.left -= 1
+        return b"\x47" * 1316
+
+    def close(self):
+        pass
+
+
+def test_shared_stream_survives_short_client_stall():
+    from e2proxy import stream_share
+
+    subscription = stream_share.subscribe(
+        "stall", lambda: _SmallChunkSource(1500, delay=0.0005))
+    received = 0
+    for index, chunk in enumerate(subscription):
+        received += len(chunk)
+        if index == 20:
+            time.sleep(0.3)
+    subscription.close()
+    assert received == 1500 * 1316
+    assert stream_share._queued_bytes == 0
+
+
+def test_shared_stream_drops_only_lagging_client_without_leak(monkeypatch):
+    from e2proxy import stream_share
+
+    monkeypatch.setattr(stream_share, "SUBSCRIBER_MAX_BYTES", 64 * 1316)
+    gate = threading.Event()
+
+    class Source(_SmallChunkSource):
+        def read(self, size):
+            gate.wait(2)
+            return super().read(size)
+
+    fast = stream_share.subscribe("lag", lambda: Source(400, delay=0.001))
+    slow = stream_share.subscribe("lag", lambda: Source(400, delay=0.001))
+    fast_bytes = []
+    reader = threading.Thread(
+        target=lambda: fast_bytes.append(sum(len(c) for c in fast)), daemon=True)
+    reader.start()
+    gate.set()
+    reader.join(5)
+    assert fast_bytes == [400 * 1316]
+    with pytest.raises(stream_share.SharedStreamError):
+        for _ in slow:
+            pass
+    fast.close()
+    slow.close()
+    assert stream_share._queued_bytes == 0
 
 
 def wait_until(predicate, timeout=5):
