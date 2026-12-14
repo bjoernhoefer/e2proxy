@@ -99,7 +99,7 @@ def _fake_recording_env(monkeypatch, tmp_path, free="rx1"):
 
     rx = {"id": "rx1", "name": "rx1", "ip": "127.0.0.9"}
     monkeypatch.setattr(recordings, "get_receivers", lambda: [rx])
-    monkeypatch.setattr(recordings, "is_receiver_usable", lambda r: True)
+    monkeypatch.setattr(recordings, "is_receiver_usable", lambda r, purpose=None: True)
     monkeypatch.setattr(recordings, "get_receiver_by_id", lambda rid: rx)
     monkeypatch.setattr(recordings, "get_free_receiver", lambda *a, **k: free)
     monkeypatch.setattr(recordings, "classify_recording", lambda *a, **k: {"kind": "movie"})
@@ -186,6 +186,23 @@ def test_free_receiver_prefers_stream_and_record_roles(monkeypatch):
     assert receivers.get_free_receiver(purpose="stream") == "a"
     rxs[2]["locked"] = True                                              # record box locked
     assert receivers.get_free_receiver(purpose="record") == "a"
+
+
+def test_locked_receiver_is_recording_backup_only(monkeypatch):
+    """v8.2: a locked receiver never streams live but records as last resort."""
+    rxs = [{"id": "main", "stream": True, "record": True},
+           {"id": "bed", "locked": True, "record": True}]
+    monkeypatch.setattr(receivers, "get_receivers", lambda: rxs)
+    monkeypatch.setattr(receivers, "_receiver_state", {"main": None, "bed": None})
+    monkeypatch.setattr(receivers, "is_receiver_unhealthy", lambda rid: False)
+    assert receivers.get_free_receiver(purpose="record") == "main"      # backup comes last
+    receivers._receiver_state["main"] = {"epoch": 1}                     # main streams
+    assert receivers.get_free_receiver(purpose="stream") is None
+    assert receivers.get_free_receiver("bed", purpose="stream") is None
+    assert receivers.get_free_receiver() is None
+    assert receivers.get_free_receiver(purpose="record") == "bed"
+    rxs[1]["enabled"] = False                                            # disabled = excluded
+    assert receivers.get_free_receiver(purpose="record") is None
 
 
 def test_recording_allocates_record_receiver(monkeypatch, tmp_path):

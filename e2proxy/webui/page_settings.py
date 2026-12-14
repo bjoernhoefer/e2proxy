@@ -79,7 +79,7 @@ def build_settings_ui(iptv_mode=False):
     for r in receivers:
         enabled = '<span class="tag green">aktiv</span>' if r.get("enabled", True) else '<span class="tag muted">inaktiv</span>'
         if is_receiver_locked(r):
-            enabled += ' <span class="tag red">🔒 gesperrt</span>'
+            enabled += ' <span class="tag red" title="Kein Live-Stream; Aufnahmen nutzen ihn, wenn alle anderen Tuner belegt sind">🔒 gesperrt · Aufnahme-Reserve</span>'
         role_stream = '<span class="tag green">stream</span>' if r.get("stream") else ""
         role_record = '<span class="tag red">record</span>' if r.get("record") else ""
         r_json = json.dumps(r).replace('"', '&quot;')
@@ -2514,8 +2514,8 @@ function loadStreamInfo() {{
       const s = rx.stream;
       const isRec = !!rx.recording;
       const busy = rx.busy && s;
-      const dot = rx.locked ? 'var(--red)' : (isRec ? 'var(--red)' : (busy ? 'var(--amber)' : (rx.unhealthy ? 'var(--red)' : 'var(--green)')));
-      const line = rx.locked ? '🔒 gesperrt'
+      const dot = (rx.locked && !busy) ? 'var(--red)' : (isRec ? 'var(--red)' : (busy ? 'var(--amber)' : (rx.unhealthy ? 'var(--red)' : 'var(--green)')));
+      const line = (rx.locked && !busy) ? '🔒 gesperrt · Aufnahme-Reserve'
         : (busy ? _siEsc((isRec?'🔴 ':'') + (s.channel_name||'?') + ' · ' + (s.client_ip||'?'))
           : (rx.unhealthy ? _siEsc('⚠ ' + t('rx.unreachable') + ' ' + (rx.unreachable_sec ? new Date(Date.now() - rx.unreachable_sec*1000).toLocaleString([], {{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}}) : '?')) : t('sm.no_stream')));
       const plusBtn = busy ? `<button class="btn" style="font-size:10px;padding:2px 7px" onclick="toggleStreamDetail('${{rx.id}}')" title="${{t('sm.expand')}}" id="si-plus-${{rx.id}}">+</button>` : '';
@@ -2578,8 +2578,8 @@ function loadTunerStatus() {{
     const color = d.free > 0 ? 'var(--green)' : 'var(--red)';
     let html = `<div style="font-family:monospace;font-size:12px;margin-bottom:8px;color:${{color}}">${{d.free}} / ${{d.total}} Tuner</div>`;
     html += d.receivers.map(r => {{
-      const c = r.locked ? 'var(--red)' : (r.busy ? 'var(--amber)' : 'var(--green)');
-      const info = r.locked ? '🔒 gesperrt' : (r.busy ? r.channel + ' · ' + r.client_ip : 'frei');
+      const c = (r.locked && !r.busy) ? 'var(--red)' : (r.busy ? 'var(--amber)' : 'var(--green)');
+      const info = (r.locked && !r.busy) ? '🔒 gesperrt · Aufnahme-Reserve' : (r.busy ? r.channel + ' · ' + r.client_ip : 'frei');
       return `<div style="display:flex;align-items:center;gap:8px;font-size:11px;margin:3px 0"><span style="width:8px;height:8px;border-radius:50%;background:${{c}};flex-shrink:0"></span><b>${{r.name}}</b><span style="color:var(--muted)">${{info}}</span></div>`;
     }}).join('');
     el.innerHTML = html;
@@ -3015,7 +3015,7 @@ function addReceiver() {{
     {{key:'port', label:'Web-Port', placeholder:'80', value:'80'}},
     {{key:'stream_port', label:'Stream-Port', placeholder:'8001', value:'8001'}},
     {{key:'enabled', label:'Aktiv', type:'checkbox', value:true}},
-    {{key:'locked', label:'Gesperrt (Tuner nicht verwenden)', type:'checkbox', value:false}},
+    {{key:'locked', label:'Gesperrt (kein Live-Stream, nur Aufnahme-Reserve)', type:'checkbox', value:false}},
     {{key:'stream', label:'Stream – Receiver für Live-Streams', type:'checkbox', value:false}},
     {{key:'record', label:'Record – Receiver für Aufnahmen', type:'checkbox', value:false}},
   ], async () => {{
@@ -3031,7 +3031,7 @@ function editReceiver(r) {{
     {{key:'port', label:'Web-Port', value:r.port||80}},
     {{key:'stream_port', label:'Stream-Port', value:r.stream_port||8001}},
     {{key:'enabled', label:'Aktiv', type:'checkbox', value:r.enabled!==false}},
-    {{key:'locked', label:'Gesperrt (Tuner nicht verwenden)', type:'checkbox', value:!!r.locked}},
+    {{key:'locked', label:'Gesperrt (kein Live-Stream, nur Aufnahme-Reserve)', type:'checkbox', value:!!r.locked}},
     {{key:'stream', label:'Stream – Receiver für Live-Streams', type:'checkbox', value:!!r.stream}},
     {{key:'record', label:'Record – Receiver für Aufnahmen', type:'checkbox', value:!!r.record}},
   ], async () => {{

@@ -218,6 +218,21 @@ def test_record_fails_without_tuner(env):
     assert proxy.started == []
 
 
+def test_recorder_uses_locked_backup_capacity(env):
+    """v8.2: tuners_free_record counts the locked backup receiver."""
+    rec, proxy, _, _ = env
+    proxy.free = 0
+    orig = proxy.__call__
+
+    def api(url, method="GET", body=None, timeout=10):
+        out, err = orig(url, method, body, timeout)
+        if url.endswith("/api/health"):
+            out = dict(out, tuners_free_record=1)
+        return out, err
+    rec.api = api
+    assert rec.tuner_status("http://127.0.0.1:8888")["free"] == 1
+
+
 def test_keep_last_deletes_oldest_unprotected(env, tmp_path):
     rec, _, _, _ = env
     s = rec.add_series("A", REF, keep_last=1)

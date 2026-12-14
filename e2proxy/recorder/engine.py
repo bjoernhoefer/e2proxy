@@ -79,7 +79,9 @@ class Recorder:
         if err or not data or not data.get("ok"):
             return None
         rx = data.get("receivers", [])
-        return {"free": data.get("tuners_free", 0), "total": len(rx), "receivers": rx}
+        # Aufnahme-Kapazität inkl. gesperrter Reserve-Receiver (ältere Backends: tuners_free)
+        free = data.get("tuners_free_record", data.get("tuners_free", 0))
+        return {"free": free, "total": len(rx), "receivers": rx}
 
     def backend_overview(self):
         out = []

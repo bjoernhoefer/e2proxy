@@ -90,7 +90,7 @@ const I18N = {
     "sm.software": "Software", "sm.profile": "Profile", "sm.data": "Data streamed",
     "sm.transcode": "Transcoding", "sm.runtime": "Runtime", "sm.recording": "Recording",
     "sm.stop": "Stop stream", "sm.yes": "Yes", "sm.no_passthrough": "No (passthrough)",
-    "sm.no_stream": "No active stream", "sm.locked": "Locked (excluded)",
+    "sm.no_stream": "No active stream", "sm.locked": "Locked (no live streams, recording backup only)",
     "sm.confirm_stop": "Stop stream?", "sm.details": "Details", "sm.expand": "Show details",
     "sm.active_streams": "Active streams", "sm.no_active": "No active streams",
     // Hauptseite
@@ -475,7 +475,7 @@ const I18N = {
     "sm.software": "Software", "sm.profile": "Profil", "sm.data": "Übertragene Daten",
     "sm.transcode": "Transcodierung", "sm.runtime": "Laufzeit", "sm.recording": "Aufnahme",
     "sm.stop": "Stream beenden", "sm.yes": "Ja", "sm.no_passthrough": "Nein (Passthrough)",
-    "sm.no_stream": "Kein aktiver Stream", "sm.locked": "Gesperrt (ausgeschlossen)",
+    "sm.no_stream": "Kein aktiver Stream", "sm.locked": "Gesperrt (kein Live-Stream, nur Aufnahme-Reserve)",
     "sm.confirm_stop": "Stream beenden?", "sm.details": "Details", "sm.expand": "Details anzeigen",
     "sm.active_streams": "Aktive Streams", "sm.no_active": "Keine aktiven Streams",
     "main.live_tv": "Live TV", "main.all_channels": "Alle Sender",
