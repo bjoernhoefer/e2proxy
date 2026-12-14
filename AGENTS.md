@@ -81,7 +81,7 @@ Read it via `gh api repos/bjoernhoefer/raspberrypi_management/contents/docs/stan
 | WebUI | every page renders; all inline JS parses; no undefined handlers | `tests/test_webui.py` (node), `--selfcheck`, selftest `ui`/`webui-selfcheck` |
 | Transcoding | ffmpeg with libx264 + aac works in the image | selftest `transcode` |
 | Tuner sharing | a tuner is freed only by its last user; stale epochs ignored | `tests/test_core.py` |
-| Receiver roles | Stream/Record receiver preferred for its task, one per role, fallback → rest; legacy `default` flag migrated + removed | `tests/test_core.py`, `tests/test_http.py`, `tests/test_webui.py` (node click test) |
+| Receiver roles | Stream/Record receiver preferred for its task, one per role, fallback → rest; legacy `default` flag migrated + removed; locked receiver never streams live, only records as last resort | `tests/test_core.py`, `tests/test_http.py`, `tests/test_webui.py` (node click test) |
 | Bouquet browser | SAT/IPTV bouquets are listed without loading their IPTV channels; the favorites page expands bouquets inline; channel pages are bounded; provider memberships and favorites remain distinct | `tests/test_iptv.py`, `tests/test_webui.py`, selftest `ui`/`iptv-catalog` |
 | OpenWebif | `e2length` is `MIN:SS` | `tests/test_core.py` |
 | Plex lineup | service identifiers, stream URLs and XMLTV associations remain stable across favorite changes | `tests/test_core.py`, `tests/test_plex_contract.py`, selftest `plex-lineup` |

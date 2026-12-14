@@ -170,7 +170,7 @@ def start_recording(service_ref, title, duration=None, profile=None,
     if not is_iptv:
         with receiver_lock:
             for r in get_receivers():
-                if not is_receiver_usable(r):
+                if not is_receiver_usable(r, "record"):
                     continue
                 state = receivers_mod._receiver_state.get(r["id"])
                 if state and state.get("service_ref", "").rstrip("/") == ref_clean:

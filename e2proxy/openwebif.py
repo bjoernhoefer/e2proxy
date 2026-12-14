@@ -11,7 +11,7 @@ from datetime import datetime
 from e2proxy import probe as e2probe
 
 from e2proxy.logs import log
-from e2proxy.config import get_owif_config, get_receivers, get_transcode_profile
+from e2proxy.config import get_owif_config, get_receivers, get_transcode_profile, is_receiver_usable
 from e2proxy.favorites import load_favorites
 from e2proxy.channels import BOUQUETS, get_channels
 from e2proxy.switching import get_switch_settings
@@ -1112,6 +1112,8 @@ class OpenWebifHandler(http.server.BaseHTTPRequestHandler):
         }
         with receiver_lock:
             for r in get_receivers():
+                if not is_receiver_usable(r):   # gesperrt = kein Live-Stream
+                    continue
                 st = receivers_mod._receiver_state.get(r["id"])
                 if st and st.get("service_ref", "").rstrip("/") == sref.rstrip("/"):
                     rid = r["id"]

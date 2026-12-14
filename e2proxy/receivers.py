@@ -146,6 +146,8 @@ def get_free_receiver(preferred_id=None, exclude=None, purpose=None):
     ``purpose`` ("stream" | "record") bevorzugt den in den Einstellungen als
     Stream- bzw. Record-Receiver markierten Tuner (Flag gleichen Namens); ist er
     belegt/gesperrt/ausgefallen, folgen die übrigen Receiver in Config-Reihenfolge.
+    Gesperrte Receiver kommen nur für ``purpose="record"`` in Frage – und erst,
+    wenn kein ungesperrter Tuner frei ist (Backup-Receiver für Aufnahmen).
 
     Receiver, für die der Circuit Breaker offen ist, werden übersprungen. Sind
     ALLE Kandidaten als down markiert, wird trotzdem einer zurückgegeben — eine
@@ -162,6 +164,8 @@ def get_free_receiver(preferred_id=None, exclude=None, purpose=None):
         if purpose in ("stream", "record"):
             ordered += [r for r in receivers if r.get(purpose)]
         ordered += receivers
+        # Gesperrte (Aufnahme-Reserve) stabil ans Ende – nur Backup.
+        ordered.sort(key=lambda r: bool(r.get("locked", False)))
 
         free, healthy = [], []
         seen = set()
@@ -170,7 +174,7 @@ def get_free_receiver(preferred_id=None, exclude=None, purpose=None):
             if rid in seen or rid in exclude:
                 continue
             seen.add(rid)
-            if not is_receiver_usable(r) or _receiver_state.get(rid) is not None:
+            if not is_receiver_usable(r, purpose) or _receiver_state.get(rid) is not None:
                 continue
             free.append(rid)
             if not is_receiver_unhealthy(rid):
@@ -599,7 +603,7 @@ def receiver_watchdog_loop():
     while True:
         try:
             for r in get_receivers():
-                if not is_receiver_usable(r):
+                if not is_receiver_usable(r, "record"):   # auch Aufnahme-Reserve prüfen
                     continue
                 rid = r["id"]
                 # Belegte Tuner nicht unnötig anfragen — sie antworten gerade

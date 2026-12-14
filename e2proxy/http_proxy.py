@@ -365,6 +365,13 @@ def _transcode_iptv_stream(handler, response, profile, provider_id):
 
 # ── HTTP Handler ──────────────────────────────────────────
 
+
+def _receiver_locked_id(rid):
+    """Gesperrter Receiver (Aufnahme-Reserve) – Live-Clients hängen sich nicht an."""
+    r = get_receiver_by_id(rid)
+    return bool(r and is_receiver_locked(r))
+
+
 class ProxyHandler(http.server.BaseHTTPRequestHandler):
 
     # HTTP/1.1 global fuer alle Endpoints — Plex lehnt HTTP/1.0 Responses ab.
@@ -1189,6 +1196,9 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 "receivers":   receivers_health,
                 "tuners_free": sum(1 for r in receivers_health
                                    if not r["busy"] and not r["locked"] and not r["down"]),
+                # Aufnahmen dürfen zusätzlich gesperrte Receiver (Reserve) nutzen
+                "tuners_free_record": sum(1 for r in receivers_health
+                                          if not r["busy"] and not r["down"]),
                 # Ergebnis der Schnittstellen-Probes (gecacht, kein Zusatz-Request)
                 "interfaces_state": _isnap["state"],
                 "interfaces_down": _isnap["down"],
@@ -1955,6 +1965,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                             receiver_id
                             for receiver_id, state in receivers._receiver_state.items()
                             if isinstance(state, dict) and
+                            not _receiver_locked_id(receiver_id) and
                             state.get("service_ref", "").rstrip("/") ==
                             service_ref.rstrip("/")
                         ), None)
@@ -1997,6 +2008,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                                 receiver_id
                                 for receiver_id, state in receivers._receiver_state.items()
                                 if isinstance(state, dict) and
+                                not _receiver_locked_id(receiver_id) and
                                 state.get("service_ref", "").rstrip("/") ==
                                 service_ref.rstrip("/")
                             ), None)

@@ -26,7 +26,8 @@ def test_health_is_fast_and_reports_tuners(server):
     status, body = http(server + "/api/health", timeout=3)
     d = json.loads(body)
     assert status == 200 and d["ok"] and time.time() - t0 < 1.5
-    assert {"receivers", "tuners_free", "uptime_sec"} <= d.keys()
+    assert {"receivers", "tuners_free", "tuners_free_record", "uptime_sec"} <= d.keys()
+    assert d["tuners_free_record"] >= d["tuners_free"]
 
 
 def test_log_components_filter_live_and_history(server, monkeypatch, tmp_path):

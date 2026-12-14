@@ -157,12 +157,18 @@ def get_receiver_by_id(rid):
     return None
 
 def is_receiver_locked(r):
-    """True, wenn der Tuner in den Einstellungen gesperrt ist."""
+    """True, wenn der Tuner für Live-Streams gesperrt ist (nur Aufnahme-Reserve)."""
     return bool(r.get("locked", False))
 
-def is_receiver_usable(r):
-    """Receiver darf vom e2proxy verwendet werden: aktiviert und nicht gesperrt."""
-    return r.get("enabled", True) and not r.get("locked", False)
+def is_receiver_usable(r, purpose=None):
+    """Receiver darf vom e2proxy verwendet werden.
+
+    Deaktivierte Receiver nie. Gesperrte Receiver streamen nicht live, stehen
+    aber für Aufnahmen (``purpose="record"``) als letzte Reserve bereit.
+    """
+    if not r.get("enabled", True):
+        return False
+    return purpose == "record" or not is_receiver_locked(r)
 
 def get_transcode_profile(name):
     return get_config().get("transcode_profiles", {}).get(name)

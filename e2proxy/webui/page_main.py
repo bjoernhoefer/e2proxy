@@ -26,9 +26,9 @@ def build_web_ui(channels):
             continue
         state = receivers._receiver_state.get(r["id"])
         online = is_receiver_online(r["id"])
-        if is_receiver_locked(r):
+        if is_receiver_locked(r) and state is None:
             color = "#64748b"
-            status = "🔒 gesperrt"
+            status = "🔒 gesperrt · Aufnahme-Reserve"
             rx_items.append(
                 f'<div class="rx-item">'
                 f'<span class="rx-dot" id="rx-dot-{r["id"]}" style="background:{color}"></span>'
@@ -621,10 +621,10 @@ function refreshStatus() {{
       const dot = document.getElementById('rx-dot-' + rx.id);
       const st  = document.getElementById('rx-status-' + rx.id);
       if (!dot || !st) return;
-      if (rx.locked) {{
+      if (rx.locked && !rx.busy) {{
         dot.style.background = '#64748b';
         dot.className = 'rx-dot';
-        st.textContent = '🔒 gesperrt';
+        st.textContent = '🔒 gesperrt · Aufnahme-Reserve';
       }} else if (rx.busy && rx.stream) {{
         const isRec = !!rx.recording;
         dot.style.background = isRec ? '#ef4444' : '#f59e0b';
