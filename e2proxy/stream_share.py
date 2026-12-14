@@ -1,5 +1,5 @@
 """Bounded one-to-many fan-out for live transport streams."""
-import queue
+import collections
 import threading
 
 from e2proxy.logs import log
@@ -13,14 +13,77 @@ class SharedStreamError(Exception):
 
 _END = object()
 _DROP = object()
-_QUEUE_CHUNKS = 32
 MAX_HUBS = 16
 MAX_SUBSCRIBERS = 64
+# Bounded by bytes, not chunks: socket reads return a few KB at a time, so a
+# chunk-count limit dropped clients after a stall of a few hundred milliseconds.
+SUBSCRIBER_MAX_BYTES = 8 * 1024 * 1024
 MAX_QUEUED_BYTES = 32 * 1024 * 1024
 STARTUP_TIMEOUT = 15
 _hubs = {}
 _hubs_lock = threading.Lock()
 _queued_bytes = 0
+
+
+def _release(size):
+    global _queued_bytes
+    if size:
+        with _hubs_lock:
+            _queued_bytes = max(0, _queued_bytes - size)
+
+
+class _Inbox:
+    """Per-client queue; a client that falls too far behind is dropped whole."""
+
+    def __init__(self):
+        self.items = collections.deque()
+        self.size = 0
+        self.cond = threading.Condition()
+        self.final = False
+
+    def put(self, value):
+        global _queued_bytes
+        with self.cond:
+            if self.final:
+                return
+            if value is _END:
+                self.items.append(_END)
+                self.final = True
+            else:
+                with _hubs_lock:
+                    fits = (self.size + len(value) <= SUBSCRIBER_MAX_BYTES and
+                            _queued_bytes + len(value) <= MAX_QUEUED_BYTES)
+                    if fits:
+                        _queued_bytes += len(value)
+                if fits:
+                    self.items.append(value)
+                    self.size += len(value)
+                else:
+                    self._discard()
+                    self.items.append(_DROP)
+                    self.final = True
+            self.cond.notify()
+
+    def get(self):
+        with self.cond:
+            while not self.items:
+                self.cond.wait()
+            item = self.items.popleft()
+            if isinstance(item, bytes):
+                self.size -= len(item)
+                _release(len(item))
+            return item
+
+    def close(self):
+        with self.cond:
+            self._discard()
+            self.final = True
+            self.cond.notify_all()
+
+    def _discard(self):
+        self.items.clear()
+        _release(self.size)
+        self.size = 0
 
 
 class Subscription:
@@ -35,10 +98,6 @@ class Subscription:
 
     def __next__(self):
         item = self.inbox.get()
-        if isinstance(item, bytes):
-            global _queued_bytes
-            with _hubs_lock:
-                _queued_bytes = max(0, _queued_bytes - len(item))
         if item is _DROP:
             raise SharedStreamError("Stream client fell behind")
         if item is _END:
@@ -49,15 +108,7 @@ class Subscription:
         if self.closed:
             return
         self.closed = True
-        global _queued_bytes
-        while True:
-            try:
-                item = self.inbox.get_nowait()
-            except queue.Empty:
-                break
-            if isinstance(item, bytes):
-                with _hubs_lock:
-                    _queued_bytes = max(0, _queued_bytes - len(item))
+        self.inbox.close()
         self.hub.unsubscribe(self.inbox)
 
 
@@ -76,7 +127,7 @@ class _Hub:
         self.lock = threading.Lock()
 
     def subscribe(self):
-        inbox = queue.Queue(maxsize=_QUEUE_CHUNKS)
+        inbox = _Inbox()
         with self.lock:
             if self.ended:
                 raise SharedStreamError("Shared stream has ended")
@@ -90,9 +141,11 @@ class _Hub:
                 threading.Thread(target=self._run, daemon=True,
                                  name=f"shared-stream-{self.key[:24]}").start()
         if not self.ready.wait(STARTUP_TIMEOUT):
+            inbox.close()
             self.unsubscribe(inbox)
             raise SharedStreamError("Upstream stream timed out", status=503)
         if self.error:
+            inbox.close()
             self.unsubscribe(inbox)
             status = getattr(self.error, "status", None)
             raise SharedStreamError(str(self.error), status=status)
@@ -114,31 +167,10 @@ class _Hub:
             _remove_hub(self)
 
     def _broadcast(self, value):
-        global _queued_bytes
         with self.lock:
             subscribers = list(self.subscribers)
-            if isinstance(value, bytes):
-                projected = len(value) * len(subscribers)
-                with _hubs_lock:
-                    if _queued_bytes + projected > MAX_QUEUED_BYTES:
-                        return
-                    _queued_bytes += projected
         for inbox in subscribers:
-            try:
-                inbox.put_nowait(value)
-            except queue.Full:
-                try:
-                    dropped = inbox.get_nowait()
-                    if isinstance(dropped, bytes):
-                        with _hubs_lock:
-                            _queued_bytes = max(0, _queued_bytes - len(dropped))
-                except queue.Empty:
-                    pass
-                marker = _DROP if value is not _END else _END
-                try:
-                    inbox.put_nowait(marker)
-                except queue.Full:
-                    pass
+            inbox.put(value)
 
     def _run(self):
         try:
@@ -163,8 +195,11 @@ class _Hub:
                 self._broadcast(chunk)
         except Exception as exc:
             self.error = exc
-            log.warning("Shared stream %s failed: %s", self.key,
-                        type(exc).__name__, extra={"component": "sat"})
+            with self.lock:
+                orphaned = not self.subscribers
+            if not orphaned:
+                log.warning("Shared stream %s failed: %s", self.key,
+                            type(exc).__name__, extra={"component": "sat"})
         finally:
             self.ready.set()
             with self.lock:

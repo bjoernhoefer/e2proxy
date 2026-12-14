@@ -94,6 +94,12 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v8.4</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-14</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Fix: SAT-Sender in Jellyfin/Xtream brachen nach ~1 s ab.</b> Die gemeinsame Rohdaten-Verteilung (ein Upstream pro Sender) puffert jetzt bis zu 8 MiB je Client (insgesamt 32 MiB) statt nur 32 Socket-Lesevorgänge (oft nur ~40 KB). Zusätzlich wurde ein Zählfehler behoben, durch den bei jedem Überlauf Pufferbytes dauerhaft „belegt“ blieben, bis irgendwann gar keine Daten mehr verteilt wurden. Grund: Schon eine kurze Netzwerkpause (Jellyfin über WireGuard) beendete den Stream mit <code>client_too_slow</code>; nur direkt zum Anbieter weitergeleitete IPTV-Sender (z. B. HGTV) liefen noch.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v8.3</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-14</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)">Plex-Senderlogos können über einen separaten lokalen Bildserver und einen konfigurierbaren Cloudflare-Tunnel veröffentlicht werden, damit auch hochgeladene Logos für Plex erreichbar sind. Die IPTV-Platzanzeige und ihre regelmäßigen Anbieterabfragen entfallen auf der Hauptseite.</div>
