@@ -94,6 +94,12 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v8.3</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-14</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)">Plex-Senderlogos können über einen separaten lokalen Bildserver und einen konfigurierbaren Cloudflare-Tunnel veröffentlicht werden, damit auch hochgeladene Logos für Plex erreichbar sind. Die IPTV-Platzanzeige und ihre regelmäßigen Anbieterabfragen entfallen auf der Hauptseite.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v8.2</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-14</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Gesperrter Receiver = Aufnahme-Reserve:</b> Ein unter <b>Einstellungen → Receivers</b> als „Gesperrt“ markierter Receiver wird für Live-Streams (Web, Plex/HDHomeRun, OpenWebif, Jellyfin, Xtream) nicht mehr verwendet – auch nicht durch Anhängen an eine laufende Aufnahme –, steht aber Aufnahmen (inkl. Serien-Recorder) als letzte Reserve zur Verfügung, wenn alle ungesperrten Tuner belegt sind. Ganz ausschließen lässt sich ein Receiver weiterhin über „Aktiviert“. <code>/api/health</code> meldet dafür zusätzlich <code>tuners_free_record</code>; der Recorder wertet es aus. Eine Aufnahme auf dem gesperrten Receiver wird in der Statusanzeige wie jede andere Aufnahme angezeigt. Grund: Der Schlafzimmer-Receiver soll als Backup aufnehmen, wenn der Haupt-Receiver streamt, ohne selbst für Live-TV belegt zu werden.</div>

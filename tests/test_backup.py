@@ -25,6 +25,7 @@ def data(tmp_path, monkeypatch):
     (tmp_path / "config.json").write_text(json.dumps({"receivers": [{"id": "rx1", "default": True}]}))
     (tmp_path / "favorites.json").write_text("[]")
     (tmp_path / "iptv.json").write_text(json.dumps({"providers": [{"password": "secret"}]}))
+    (tmp_path / "logo_server.key").write_bytes(b"synthetic-key")
     (tmp_path / "custom_logos").mkdir()
     (tmp_path / "custom_logos" / "a.png").write_bytes(b"png")
     (tmp_path / "recorder").mkdir()
@@ -51,7 +52,8 @@ def test_backup_contains_configuration_but_not_caches(data):
     assert oct(path.stat().st_mode & 0o777) == "0o600"
     files = _members(path)
     assert {"config.json", "favorites.json", "iptv.json", "custom_logos/a.png",
-            "recorder/series.json", "iptv_plex.sqlite3", backup.MANIFEST} <= set(files)
+            "recorder/series.json", "iptv_plex.sqlite3", "logo_server.key", backup.MANIFEST} <= set(files)
+    assert files["logo_server.key"] == b"synthetic-key"
     assert b"secret" in files["iptv.json"]                       # IPTV passwords in plain text by design
     assert not {"epg_cache.xml", "e2proxy.log"} & set(files)
     assert not any(n.startswith("backups") for n in files)

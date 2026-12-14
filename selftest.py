@@ -23,6 +23,7 @@ import urllib.request
 from unittest.mock import patch
 
 BASE = os.environ.get("E2PROXY_SELFTEST_URL", "http://127.0.0.1:8888")
+LOGO_BASE = os.environ.get("E2PROXY_SELFTEST_LOGO_URL", "http://127.0.0.1:8889")
 
 
 def get(path, timeout=5):
@@ -52,7 +53,7 @@ def check_ui():
             assert "/api/favorites/add" in body and "btn-favorite" in body, "IPTV favorite action missing"
             assert 'href="/iptv"' in body, "IPTV VOD page link missing"
             assert 'href="/settings/senders"' not in body, "duplicate favorites entry still on main page"
-            assert 'id="iptv-slots"' in body and "refreshIptvSlots" in body, "IPTV slots missing"
+            assert 'id="iptv-slots"' not in body and "refreshIptvSlots" not in body, "IPTV slots still shown"
         if path == "/iptv":
             assert "/api/iptv/plex/series" in body and "vod-movies-tab" in body
             assert 'data-i18n="vod.warning"' in body and "remain to be verified" in body, \
@@ -69,6 +70,7 @@ def check_ui():
             assert "/settings/senders" not in body, "legacy favorites link still in /settings"
             assert 'class="log-component"' in body and "logComponentQuery" in body, "log filter missing"
             assert 'id="tab-backup"' in body and "bkpLoad" in body, "backup tab missing"
+            assert 'id="logo-public-url"' in body and "saveLogoServer" in body, "logo settings missing"
         if path == "/iptv?tab=settings":
             assert 'id="tab-iptv"' in body and 'id="iptv-password"' in body, "IPTV settings missing"
             assert "iptv.details" in body and "iptv.details_max" in body, "provider details missing"
@@ -394,13 +396,39 @@ def check_plex_lineup():
 
 def check_plex_logos():
     """Plex >= 1.43.5 refuses XMLTV images on private addresses."""
-    from e2proxy import logos
+    from e2proxy import logo_server, logos
 
     with patch.object(logos, "has_custom_logo", return_value=False), \
-         patch.object(logos, "get_proxy_host", return_value="192.168.1.2"):
+         patch.object(logos, "get_proxy_host", return_value="192.168.1.2"), \
+         patch.object(logo_server, "get_config", return_value={}):
         for name in ("ZDF HD", "Das Erste HD", "RTL HD"):
             assert logos.is_public_url(logos.get_logo_for_xmltv(name)), name
     assert not logos.is_public_url("http://192.168.1.2:8888/logos/ZDF_HD.png")
+    try:
+        urllib.request.urlopen(LOGO_BASE + "/api/config", timeout=5)
+        raise AssertionError("logo server exposed configuration")
+    except urllib.error.HTTPError as error:
+        assert error.code == 404
+    with tempfile.TemporaryDirectory() as tmp, \
+         patch.object(logo_server, "KEY_FILE", os.path.join(tmp, "key")), \
+         patch.object(logo_server, "DATA_DIR", tmp), \
+         patch.object(logos, "LOGO_CACHE_DIR", os.path.join(tmp, "cache")), \
+         patch.object(logos, "CUSTOM_LOGO_DIR", os.path.join(tmp, "custom")), \
+         patch.object(logo_server, "get_config", return_value={"logo_public_url": "https://logos.example.com"}):
+        os.mkdir(logos.LOGO_CACHE_DIR)
+        png = b"\x89PNG\r\n\x1a\n" + b"x" * 200
+        pathlib.Path(logos.LOGO_CACHE_DIR, "ZDF_HD.png").write_bytes(png)
+        path = urllib.parse.urlsplit(logos.get_logo_for_xmltv("ZDF HD")).path
+        server = logo_server.LogoServer(("127.0.0.1", 0), logo_server.LogoHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}{path}", timeout=5) as response:
+                assert response.read() == png and response.headers["Content-Type"] == "image/png"
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
 
 
 def check_transcode():

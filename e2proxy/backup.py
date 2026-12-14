@@ -44,7 +44,7 @@ MIN_FREE_BYTES = 64 * 1024 * 1024   # never fill the SD card with backups
 OPENSSL_ARGS = ["-aes-256-cbc", "-md", "sha256", "-pbkdf2", "-iter", "500000", "-salt"]
 DECRYPT_HINT = "openssl enc -d " + " ".join(OPENSSL_ARGS[:-1]) + " -in <file>.tar.gz.enc -out backup.tar.gz"
 
-FILES = ("config.json", "config_default.json", "favorites.json", "iptv.json", "xtream.json",
+FILES = ("config.json", "config_default.json", "favorites.json", "iptv.json", "xtream.json", "logo_server.key",
          "jellyfin_sync.json", "custom_logos.json", "custom_logo_sources.json",
          "recorder/series.json", "recorder/recordings.json")
 DIRS = ("custom_logos",)

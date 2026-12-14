@@ -19,7 +19,7 @@ Pure-stdlib Python package, runs in Docker on a Raspberry Pi, manages SAT receiv
 - **Usage Report** — Aggregated statistics on which device streams most, which channel is watched most, which programmes are worth recording, and which interfaces are used (only real streaming clients count – pure recordings are not booked)
 - **Tuner Lock** — Temporarily lock a tuner in Settings so e2proxy won't use it (handy in exceptional situations)
 - **Favorites** — Drag & drop channel ordering with group/category assignments
-- **Editable Logos** — Set a custom logo per favorite (upload or URL), auto-converted to PNG via ffmpeg. Plex ≥ 1.43.5 only loads guide images from public addresses, so the XMLTV references public logo URLs (logo database or the public source URL of a custom logo); uploaded/LAN/SVG custom logos are marked "not in Plex" and should be re-set via a public PNG/JPEG URL, then refresh the guide in Plex
+- **Editable Logos** — Set a custom logo per favorite (upload or URL), auto-converted to PNG via ffmpeg. An optional image-only Cloudflare tunnel makes cached and uploaded channel logos publicly reachable for Plex.
 - **Bilingual UI** — English/German with browser language auto-detection
 - **IPTV account setup** — store an Xtream Codes server URL, username, password and optional expiry; test authentication without starting a stream
 - **IPTV VOD for Plex** — choose movies, full series, seasons or individual episodes; Plex sees them as real `.mkv`/`.mp4` files via an rclone HTTP mount of `/iptv/plexfs/`, streamed on demand through e2proxy (no local copies)
@@ -125,6 +125,25 @@ First-time setup via the web UI at `http://your-server:8888/settings`:
 5. **TVDB API Key** — Optional, for series/episode detection in recordings
 6. **Plex Integration** — URL + token for automatic library refresh after recordings, and optional DVR guide reload after each EPG run
 
+### Public channel logos for Plex
+
+Plex 1.43.5 and newer rejects private image addresses. The image-only listener
+binds `127.0.0.1:8889` in the host-networked container. Configure a Cloudflare
+Tunnel running in the same network namespace to proxy a public HTTPS hostname
+to `http://127.0.0.1:8889`, then enter its HTTPS origin (for example
+`https://logos.example.com`) under **Settings → Configuration → Public Plex
+logos**. Refresh the guide in Plex after changing it. The tunnel must permit
+unauthenticated image requests from Plex; anyone with a logo URL can view that
+image. Do not expose the main e2proxy port through this tunnel.
+
+The listener serves only existing cached and custom channel images (PNG, JPEG,
+GIF or WebP), under stable opaque names; it does not proxy arbitrary URLs or
+expose configuration. Missing/failed cache downloads remain unavailable until
+the image is cached or a custom logo is uploaded. The opaque-name key is backed
+up with configuration: protect backups, as changing or losing the key changes
+all logo URLs. Leaving the setting empty retains the previous public-source
+fallback. Actual Cloudflare and Plex reachability depends on their configuration.
+
 ### Backups
 
 **Settings → Backup** lists all configuration backups (automatic and manual) with
@@ -132,7 +151,7 @@ download and delete actions; **Create backup now** writes a manual one.
 
 - **Contents:** everything configuration-relevant in the data directory –
   `config.json` (+ `config_default.json`), `favorites.json`, `iptv.json`, `xtream.json`, `jellyfin_sync.json`,
-  custom logos (`custom_logos/`, `custom_logos.json`, `custom_logo_sources.json`),
+  custom logos (`custom_logos/`, `custom_logos.json`, `custom_logo_sources.json`) and the logo URL key (`logo_server.key`),
   recorder rules/history (`recorder/*.json`) and the VOD selections (`iptv_plex.sqlite3`,
   consistent snapshot via the SQLite backup API), plus a manifest `e2proxy-backup.json`.
   Caches, logs, statistics, the IPTV catalogue and recordings are not included.
@@ -278,12 +297,8 @@ for Jellyfin while another device already uses the account; they commonly return
 HTTP 460/403 with zero bytes. Coordinate use of the shared account or
 optionally use a separate account.
 
-The main page displays provider-reported active/max connection counts and
-refreshes them every two minutes while the page is visible, or on demand.
-These are account-wide snapshots, not a reservation or a guarantee of
-available slots. Providers do not report the identity of each consumer;
-direct clients bypass e2proxy and cannot be identified there. Unavailable or
-incomplete provider responses are shown as unknown.
+The main page no longer displays or periodically polls IPTV connection counts.
+Provider account details remain available in the IPTV workspace.
 
 The migrated `jellyfin` device profile references a raw `pass` transport-stream
 profile. SAT playback starts at a PAT packet where one is immediately available,
@@ -949,6 +964,7 @@ sum by (kind) (count_over_time({container="e2proxy"} |= `DIAG event=ffmpeg_issue
 | `/data/logos/` | Channel logo cache |
 | `/data/custom_logos/` | Manually set favorite logos (uploaded/URL, PNG-converted) |
 | `/data/custom_logo_sources.json` | Public source URL per custom logo (used in XMLTV for Plex) |
+| `/data/logo_server.key` | Private key for stable opaque logo URLs; included in configuration backups |
 | `/data/recorder/` | Recorder series rules + recordings (`series.json`, `recordings.json`) |
 | `/data/backups/` | Configuration backups (`e2proxy-{auto,manual}-<UTC>-<build>.tar.gz[.enc]`), `last_build` marker, optional `settings.json` (backup password) |
 

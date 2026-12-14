@@ -236,6 +236,8 @@ const I18N = {
     "set.transcode": "Transcode Profiles", "set.device_profiles": "Device Profiles",
     "set.api_keys": "API Keys & Tokens", "set.language": "Language",
     "set.lang_hint": "Interface language. Applies immediately.",
+    "set.logo_server": "Public Plex logos", "set.logo_server_url": "Public HTTPS URL",
+    "set.logo_server_hint": "Point your Cloudflare tunnel to http://127.0.0.1:8889 and enter its public HTTPS origin. Only cached channel images are exposed. Leave empty to disable public logo URLs.",
     "set.about": "About e2proxy", "set.general": "General",
     // Settings — Wartung
     "set.maintenance": "Maintenance", "set.update_logos": "🖼 Update logos",
@@ -616,6 +618,8 @@ const I18N = {
     "set.transcode": "Transcode-Profile", "set.device_profiles": "Device-Profile",
     "set.api_keys": "API-Keys & Tokens", "set.language": "Sprache",
     "set.lang_hint": "Sprache der Oberfläche. Wirkt sofort.",
+    "set.logo_server": "Öffentliche Plex-Logos", "set.logo_server_url": "Öffentliche HTTPS-URL",
+    "set.logo_server_hint": "Den Cloudflare-Tunnel auf http://127.0.0.1:8889 richten und seine öffentliche HTTPS-Adresse eintragen. Nur zwischengespeicherte Senderbilder werden freigegeben. Leer lassen deaktiviert öffentliche Logo-URLs.",
     "set.about": "Über e2proxy", "set.general": "Allgemein",
     "set.maintenance": "Wartung", "set.update_logos": "🖼 Logos aktualisieren",
     "set.live_logs": "Live Logs", "set.log_level": "Log-Level",

@@ -263,6 +263,11 @@ def get_logo_for_xmltv(name):
     Plex >= 1.43.5 only loads images from public addresses, so local proxy
     URLs are avoided: custom logo with a public source URL > logo database
     URL > local custom logo (visible to other XMLTV clients, not to Plex)."""
+    from e2proxy.logo_server import public_logo_url
+
+    public = public_logo_url(name)
+    if public:
+        return public
     if has_custom_logo(name):
         return custom_logo_public_url(name) or custom_logo_local_url(name)
     urls = get_channel_logo_urls(name)
