@@ -29,7 +29,9 @@ class _Jellyfin(BaseHTTPRequestHandler):
             return
         body = json.dumps([{"Name": "Other", "Key": "Other", "Id": "aaa"},
                            {"Name": "Sync Xtream Library", "Key": "XtreamLibrarySync",
-                            "Id": "207fc741e284bd103bba9790292f0ca8"}]).encode()
+                            "Id": "207fc741e284bd103bba9790292f0ca8"},
+                           {"Name": "Refresh Guide", "Key": "RefreshGuide",
+                            "Id": "bea9b218c97bbf98c5dc1303bdb9a0ca"}]).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -108,6 +110,47 @@ def test_notify_debounces_and_only_syncs_real_changes(monkeypatch, jellyfin):
     jellyfin_sync.notify()
     settle()
     assert sum(call[0] == "POST" for call in _Jellyfin.calls) == 2
+
+
+GUIDE_POST = "/ScheduledTasks/Running/bea9b218c97bbf98c5dc1303bdb9a0ca"
+
+
+def test_live_channel_change_refreshes_guide_with_one_follow_up(monkeypatch, jellyfin):
+    jellyfin_sync._write({"enabled": True, "url": jellyfin, "api_key": KEY})
+    live = ["sat+iptv"]
+    monkeypatch.setattr(jellyfin_sync, "DEBOUNCE_SECONDS", 0.1)
+    monkeypatch.setattr(jellyfin_sync, "GUIDE_RECHECK_SECONDS", 0.4)
+    monkeypatch.setattr(jellyfin_sync, "_fingerprint", lambda: None)
+    monkeypatch.setattr(jellyfin_sync, "_live_fingerprint", lambda: live[0])
+    monkeypatch.setitem(jellyfin_sync._state, "live_fingerprint", None)
+
+    def guide_posts():
+        return sum(call[:2] == ("POST", GUIDE_POST) for call in _Jellyfin.calls)
+
+    jellyfin_sync.notify()
+    time.sleep(0.3)
+    assert guide_posts() == 1
+    assert not any(call[1].endswith("207fc741e284bd103bba9790292f0ca8") for call in _Jellyfin.calls)
+    jellyfin_sync.notify()  # unchanged export: no further refresh
+    time.sleep(0.6)
+    assert guide_posts() == 2  # only the delayed follow-up for the plugin's channel cache
+    live[0] = "iptv only"
+    jellyfin_sync.notify()
+    time.sleep(0.3)
+    live[0] = "iptv only, renamed"
+    jellyfin_sync.notify()
+    time.sleep(0.7)
+    assert guide_posts() == 5  # two changes + one follow-up for the newest only
+
+
+def test_favorite_and_folder_saves_notify(monkeypatch, tmp_path):
+    from e2proxy import favorites
+
+    notified = []
+    monkeypatch.setattr(jellyfin_sync, "notify", lambda: notified.append(True))
+    monkeypatch.setattr(favorites, "FAVORITES_FILE", str(tmp_path / "favorites.json"))
+    assert favorites.save_favorites([])
+    assert notified == [True]
 
 
 def test_notify_is_silent_when_disabled(monkeypatch, jellyfin):

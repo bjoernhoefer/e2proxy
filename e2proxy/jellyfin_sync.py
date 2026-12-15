@@ -1,4 +1,5 @@
-"""Trigger the Jellyfin "Sync Xtream Library" task when the gateway's VOD selection changes.
+"""Trigger the Jellyfin "Sync Xtream Library" task when the gateway's VOD selection changes,
+and Jellyfin's "Refresh Guide" task when its live TV channel export changes.
 
 Settings live in DATA_DIR/jellyfin_sync.json (0600). The API key (sent as `Authorization: MediaBrowser Token=…`) is write-only: it is
 never returned to clients or logged. notify() is cheap and debounced; the worker compares
@@ -38,6 +39,10 @@ POLL_SECONDS = 5
 CLEANUP_DELAYS = (10, 30, 60, 120)
 MAX_CLEANUP_DELETES = 20
 MAX_CLEANUP_EPISODES = 200
+GUIDE_TASK_KEY = "RefreshGuide"
+# The Xtream plugin caches the live channel list (M3UCacheMinutes, default 15); one follow-up
+# guide refresh after that window makes sure Jellyfin also sees a change the cache hid.
+GUIDE_RECHECK_SECONDS = 16 * 60
 MAX_LIBRARY_ITEMS = 20000
 PAGE_SIZE = 500
 _STREAM_URL = re.compile(r"^https?://[^/]+/(movie|series)/([^/]+)/[^/]+/(\d+)\.\w+$")
@@ -45,7 +50,8 @@ _FILE = "jellyfin_sync.json"
 _DEFAULT = {"enabled": False, "url": "", "api_key": ""}
 _lock = threading.Lock()
 _wake = threading.Condition()
-_state = {"due": 0.0, "running": False, "fingerprint": None,
+_state = {"due": 0.0, "running": False, "fingerprint": None, "live_fingerprint": None,
+          "guide_generation": 0,
           "last": {"time": 0, "ok": None, "message": ""}}
 
 
@@ -118,9 +124,9 @@ def _call(settings, method, path, limit=1 << 20):
         return response.status, response.read(limit)
 
 
-def _task_id(settings):
+def _task_id(settings, key=TASK_KEY):
     _status, body = _call(settings, "GET", "/ScheduledTasks?isHidden=false")
-    task = next((t for t in json.loads(body) if isinstance(t, dict) and t.get("Key") == TASK_KEY), None)
+    task = next((t for t in json.loads(body) if isinstance(t, dict) and t.get("Key") == key), None)
     if not task or not isinstance(task.get("Id"), str) or not task["Id"].isalnum():
         return None
     return task["Id"]
@@ -132,11 +138,11 @@ def trigger(settings):
     return ok, message
 
 
-def _start(settings):
+def _start(settings, key=TASK_KEY, label="Sync Xtream Library"):
     try:
-        task_id = _task_id(settings)
+        task_id = _task_id(settings, key)
         if not task_id:
-            return False, "Jellyfin task 'Sync Xtream Library' not found", None
+            return False, f"Jellyfin task '{label}' not found", None
         status, _body = _call(settings, "POST", "/ScheduledTasks/Running/" + task_id)
         return status in (200, 204), f"HTTP {status}", task_id
     except urllib.error.HTTPError as exc:
@@ -336,6 +342,49 @@ def _fingerprint():
     return hashlib.sha256(content.encode("ascii")).hexdigest()
 
 
+def _live_fingerprint():
+    from e2proxy import xtream_config, xtream_gateway
+
+    settings = xtream_config.get_settings()
+    if not settings.get("enabled"):
+        return None
+    snapshot = xtream_gateway._live_snapshot(xtream_gateway._provider(settings))
+    content = json.dumps(snapshot, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    return hashlib.sha256(content.encode("ascii")).hexdigest()
+
+
+def _refresh_guide(settings, generation=None):
+    """Start Jellyfin's "Refresh Guide" task, which rebuilds the live TV channel list."""
+    if generation is not None:
+        if generation != _state["guide_generation"]:
+            return False  # superseded by a newer live change
+        settings = _read()
+        if not settings["enabled"] or not settings["url"] or not settings["api_key"]:
+            return False
+    ok, message, _task = _start(settings, GUIDE_TASK_KEY, "Refresh Guide")
+    _record(ok, f"live TV guide refresh {message}")
+    return ok
+
+
+def _guide_recheck(generation):
+    try:
+        _refresh_guide(None, generation)
+    except Exception as exc:  # background thread: report, never crash
+        _record(False, f"live TV guide refresh {type(exc).__name__}")
+
+
+def _sync_live(settings):
+    fingerprint = _live_fingerprint()
+    if fingerprint is None or fingerprint == _state["live_fingerprint"]:
+        return
+    if _refresh_guide(settings):
+        _state["live_fingerprint"] = fingerprint
+        _state["guide_generation"] += 1
+        timer = threading.Timer(GUIDE_RECHECK_SECONDS, _guide_recheck, (_state["guide_generation"],))
+        timer.name, timer.daemon = "jellyfin-guide", True
+        timer.start()
+
+
 def _worker():
     with _wake:
         while (wait := _state["due"] - time.monotonic()) > 0:
@@ -345,18 +394,25 @@ def _worker():
         settings = _read()
         if not settings["enabled"] or not settings["url"] or not settings["api_key"]:
             return
-        fingerprint = _fingerprint()
-        if fingerprint is None or fingerprint == _state["fingerprint"]:
-            return
-        ok, _message = _start_and_follow(settings)
-        if ok:
-            _state["fingerprint"] = fingerprint
     except Exception as exc:  # never let a background notification crash anything
         _record(False, type(exc).__name__)
+        return
+    try:
+        fingerprint = _fingerprint()
+        if fingerprint is not None and fingerprint != _state["fingerprint"]:
+            ok, _message = _start_and_follow(settings)
+            if ok:
+                _state["fingerprint"] = fingerprint
+    except Exception as exc:
+        _record(False, type(exc).__name__)
+    try:
+        _sync_live(settings)
+    except Exception as exc:
+        _record(False, f"live TV {type(exc).__name__}")
 
 
 def notify():
-    """Schedule a debounced check after a VOD selection or folder change."""
+    """Schedule a debounced check after a VOD selection, live favorite or folder change."""
     with _wake:
         _state["due"] = time.monotonic() + DEBOUNCE_SECONDS
         _wake.notify_all()

@@ -179,6 +179,9 @@ def save_settings_api(req):
             if data["enabled"]:
                 _provider(data)
             _write(data)
+            from e2proxy import jellyfin_sync  # lazy: avoids an import cycle via iptv_vod
+
+            jellyfin_sync.notify()
             return {"ok": True, "settings": _public(data)}
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}, 400

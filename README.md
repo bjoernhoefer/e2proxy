@@ -281,7 +281,8 @@ channels** has two areas:
 Channel numbers and EPG identities stay stable. Favorites that existed before
 v8.0 start selected, so nothing disappears on update; newly added favorites
 start unselected. Excluded channels stay available everywhere else (WebUI,
-Plex, M3U). Jellyfin picks up changes on its next live-TV/guide refresh. The
+Plex, M3U). Jellyfin picks up changes on its next live-TV/guide refresh; with
+Jellyfin auto-sync enabled (see below) e2proxy starts that refresh itself. The
 API still stores multiple memberships and per-folder sources
 (`folders`, `folder_sources`); the UI manages one folder per channel.
 
@@ -364,6 +365,14 @@ protect that connection. Use an HTTPS provider URL where available.**
    `XtreamLibrarySync`), which also triggers the plugin's library scan.
    Repeated changes are coalesced, and only a real change of the gateway's VOD
    selection triggers a sync, so hourly refreshes without new episodes do not.
+   **Live TV:** about 30 s after favorites, channel folders or the gateway
+   settings are saved, e2proxy compares a fingerprint of the exported live
+   channel list and, only if it changed, starts Jellyfin's **Refresh Guide**
+   task (key `RefreshGuide`), which rebuilds Jellyfin's channel list (removed
+   SAT/IPTV channels disappear). Because the Xtream Library plugin caches the
+   channel list (`M3UCacheMinutes`, default 15), one follow-up refresh runs
+   16 min later; a newer change supersedes it. Without auto-sync, run
+   Dashboard → Scheduled tasks → *Refresh Guide* manually.
    **Sync now** starts the task immediately. After each triggered run e2proxy
    waits until the task reports *Completed* (polled every 5 s, ≤ 10 min), then
    checks the library 10, 30, 60 and 120 s later and deletes (`DELETE /Items/{id}`)
