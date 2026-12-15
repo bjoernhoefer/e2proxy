@@ -9,6 +9,24 @@ import pytest
 from e2proxy.webui.selfcheck import webui_selfcheck
 
 
+def test_main_page_keeps_named_bouquet_separate_from_favorites(monkeypatch):
+    from e2proxy.webui import page_main
+
+    channels = [{"ref": "sat:1", "name": "SAT channel"}, {"ref": "iptv:p:2", "name": "IPTV channel"}]
+    monkeypatch.setattr(page_main, "get_channel_folders", lambda: [
+        {"id": "favorites", "name": "Favoriten"},
+        {"id": "custom", "name": "<IPTV & Sport>", "plex": False, "enigma": False}])
+    monkeypatch.setattr(page_main, "get_favorites", lambda: [
+        {**channels[0], "folders": ["favorites"]},
+        {**channels[1], "folders": ["favorites", "custom"], "name": "My IPTV", "jellyfin": False}])
+    html = page_main.build_web_ui(channels)
+    default = re.search(r'id="group-favorites">(.*?)</div></div>', html, re.S)[1]
+    custom = re.search(r'id="group-custom">(.*?)</div></div>', html, re.S)[1]
+    assert "SAT channel" in default and "My IPTV" not in default
+    assert "My IPTV" in custom and "SAT channel" not in custom
+    assert "&lt;IPTV &amp; Sport&gt;" in custom
+
+
 def _pages():
     from e2proxy.webui.page_main import build_web_ui
     from e2proxy.webui.page_help import build_help_ui
@@ -182,7 +200,11 @@ document.body.dataset.layoutResult = results.join(',');
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
                     reason="headless Chrome/Chromium not installed")
-def test_favorite_jellyfin_toggle_saves_opt_in(monkeypatch, tmp_path):
+@pytest.mark.parametrize("scope, initial_flags, saved_flags", [
+    ("selected", "true/false", "false/true/false"),
+    ("all", "true/true", "false/false/false"),
+])
+def test_favorite_jellyfin_toggle_saves_opt_in(monkeypatch, tmp_path, scope, initial_flags, saved_flags):
     from e2proxy.webui import page_favorites
 
     monkeypatch.setattr(page_favorites, "get_favorites", lambda: [
@@ -190,7 +212,7 @@ def test_favorite_jellyfin_toggle_saves_opt_in(monkeypatch, tmp_path):
         {"ref": "sat:2", "name": "Off", "jellyfin": False}])
     monkeypatch.setattr(page_favorites, "get_channel_folders", lambda: [
         {"id": "favorites", "name": "Favoriten", "position": 0, "jellyfin": True,
-         "jellyfin_scope": "selected"}])
+         "jellyfin_scope": scope}])
     html = page_favorites.build_favorites_ui([{"ref": "sat:1", "name": "On"},
                                               {"ref": "sat:3", "name": "New"}])
     stub = """
@@ -208,10 +230,13 @@ window.fetch = async (url, options) => {
 <script>
 window.onerror = message => { document.body.dataset.uiError = message; };
 (async () => {
-  const toggles = [...document.querySelectorAll('.fav-jellyfin')];
+  const toggles = [...document.querySelectorAll('#fav-list .fav-jellyfin:not(.fav-plex):not(.fav-enigma)')];
   const initial = toggles.map(el => el.getAttribute('aria-pressed')).join('/');
   const clean = document.getElementById('unsaved').hidden;
-  toggles[0].click(); toggles[1].click();
+  toggles[0].click();
+  document.querySelectorAll('#fav-list .fav-jellyfin:not(.fav-plex):not(.fav-enigma)')[1].click();
+  document.querySelector('#fav-list .fav-plex').click();
+  document.querySelector('#fav-list .fav-enigma').click();
   addFav('sat:3', 'New');
   document.getElementById('new-folder').value = 'Sport';
   addFolder();
@@ -220,9 +245,15 @@ window.onerror = message => { document.body.dataset.uiError = message; };
   folderSelect.dispatchEvent(new Event('change'));
   const name = document.querySelectorAll('.fav-name')[0];
   name.value = 'Mein Sender'; name.dispatchEvent(new Event('change'));
-  const scope = document.querySelector('#folder-editor select');
-  scope.value = 'all'; scope.dispatchEvent(new Event('change'));
-  const disabled = document.querySelector('.fav-jellyfin').disabled;
+  const noDropdown = document.querySelector('#folder-editor select') === null;
+  document.querySelector('#folder-editor .bouquet-jellyfin').click();
+  const disabled = document.querySelector('#fav-list .fav-jellyfin').disabled;
+  document.querySelector('#folder-editor .bouquet-jellyfin').click();
+  const enabled = !document.querySelector('#fav-list .fav-jellyfin').disabled;
+  const customRow = document.querySelectorAll('.folder-row')[1];
+  customRow.querySelector('.bouquet-plex').click();
+  document.querySelectorAll('.folder-row')[1].querySelector('.bouquet-enigma').click();
+  const grouped = [...document.querySelectorAll('.fav-group-head')].map(el => el.textContent).join('/');
   const dirty = !document.getElementById('unsaved').hidden;
   saveFavorites();
   await new Promise(resolve => setTimeout(resolve, 100));
@@ -232,10 +263,13 @@ window.onerror = message => { document.body.dataset.uiError = message; };
   document.body.dataset.uiResult = [initial, clean, dirty, disabled,
     window.saved.map(fav => fav.jellyfin).join('/'),
     window.saved[0].name + '/' + window.saved[0].custom_name,
-    fresh.folders.length === 2 && fresh.folders[0] === 'favorites',
+    fresh.folders.length === 1 && fresh.folders[0] !== 'favorites',
     window.folders.map(f => f.name + ':' + f.jellyfin + ':' + (f.jellyfin_scope || '')).join('/'),
     reset.value + '/' + favs[0].custom_name,
-    document.getElementById('unsaved').hidden].join(',');
+    document.getElementById('unsaved').hidden,
+    window.saved[0].plex === false && window.saved[0].enigma === false,
+    window.folders[1].plex === true && window.folders[1].enigma === true,
+    grouped, noDropdown, enabled].join(',');
 })();
 </script>
 """
@@ -251,8 +285,9 @@ window.onerror = message => { document.body.dataset.uiError = message; };
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr[-1500:]
-    assert ('data-ui-result="true/false,true,true,true,false/true/false,Mein Sender/true,true,'
-            'Favoriten:true:all/Sport:false:,On/false,false"') in result.stdout, result.stdout[-3000:]
+    assert (f'data-ui-result="{initial_flags},true,true,true,{saved_flags},Mein Sender/true,true,'
+            'Favoriten:true:selected/Sport:false:selected,On/false,false,true,true,'
+            'Favoriten (2)/Sport (1),true,true"') in result.stdout, result.stdout[-3000:]
 
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),

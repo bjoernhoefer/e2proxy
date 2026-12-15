@@ -13,7 +13,7 @@ from e2proxy import probe as e2probe
 
 from e2proxy.logs import log
 from e2proxy.config import get_owif_config, get_receivers, get_transcode_profile, is_receiver_usable
-from e2proxy.favorites import load_favorites
+from e2proxy.favorites import DEFAULT_FOLDER_ID, bouquet_memberships, get_channel_folders, load_favorites
 from e2proxy.channels import BOUQUETS, get_channels
 from e2proxy.switching import get_switch_settings
 from e2proxy.receivers import (
@@ -97,18 +97,48 @@ def _owif_xml_escape(s):
 
 
 def _owif_is_fav_bref(value):
-    return "e2proxy_favoriten" in (value or "")
+    return bool(_owif_bouquet_id(value))
 
 
-def _owif_fav_list():
-    """Arrangierte e2proxy-Favoriten als [(ref, name), …] in Reihenfolge."""
+def _owif_bouquet_ref(ident):
+    if ident == DEFAULT_FOLDER_ID:
+        return _OWIF_FAV_BREF
+    return ('1:7:1:0:0:0:0:0:0:0:FROM BOUQUET '
+            f'"userbouquet.e2proxy_bouquet_{ident}.tv" ORDER BY bouquet')
+
+
+def _owif_bouquet_id(value):
+    match = re.search(
+        r'(?:^|")userbouquet\.e2proxy_(favoriten|bouquet_[A-Za-z0-9_-]{1,64})\.tv(?:"|$)',
+        value or "")
+    if not match:
+        return None
+    if match[1] == "favoriten":
+        return DEFAULT_FOLDER_ID
+    return match[1].removeprefix("bouquet_")
+
+
+def _owif_fav_list(folder_id=DEFAULT_FOLDER_ID):
+    """Return one exported bouquet in favorite order."""
+    return next((channels for folder, channels in _owif_bouquets()
+                 if folder["id"] == folder_id), [])
+
+
+def _owif_bouquets():
+    """Resolve sources once per request, including full DreamPlayer syncs."""
     from e2proxy.favorites import source_refs
     from e2proxy import iptv, iptv_catalog
 
+    folders = {folder["id"]: (folder, []) for folder in get_channel_folders()
+               if folder.get("enigma") is not False}
+    if not folders:
+        return []
     preferred = {p["id"] for p in iptv.get_providers() if p.get("stream")}
     available = {channel["ref"] for channel in iptv_catalog.get_live_channels()}
-    out = []
     for f in load_favorites():
+        memberships = [ident for ident in bouquet_memberships(f) if ident in folders]
+        if not memberships or f.get("enigma") is False:
+            continue
         refs = source_refs(f, preferred)
         ref = next((candidate for candidate in refs
                     if not candidate.startswith("iptv:") or candidate in available), "")
@@ -116,8 +146,9 @@ def _owif_fav_list():
             if ref.startswith("iptv:"):
                 _, provider_id, stream_id = ref.split(":", 2)
                 ref = f"1:0:1:IPTV:{provider_id}:{stream_id}:0:0:0:0:"
-            out.append((ref, f.get("name") or ""))
-    return out
+            for ident in memberships:
+                folders[ident][1].append((ref, f.get("name") or ""))
+    return [(folder, channels) for folder, channels in folders.values() if channels]
 
 
 def _owif_sref_to_iptv(sref):
@@ -143,18 +174,18 @@ def _owif_fetch_upstream(path):
         return None
 
 
-def _owif_fav_channel_objs(favs=None):
+def _owif_fav_channel_objs(folder_id=DEFAULT_FOLDER_ID, channels=None):
     """Favoriten als getservices-Kanalobjekte (JSON) in Reihenfolge."""
-    if favs is None:
-        favs = _owif_fav_list()
+    if channels is None:
+        channels = _owif_fav_list(folder_id)
     return [{"servicereference": ref, "program": 0, "servicename": name,
-             "pos": i + 1} for i, (ref, name) in enumerate(favs)]
+             "pos": i + 1} for i, (ref, name) in enumerate(channels)]
 
 
-def _owif_fav_channels_payload(is_json):
-    favs = _owif_fav_list()
+def _owif_fav_channels_payload(is_json, folder_id=DEFAULT_FOLDER_ID):
+    favs = _owif_fav_list(folder_id)
     if is_json:
-        return (json.dumps({"services": _owif_fav_channel_objs(favs)}).encode("utf-8"),
+        return (json.dumps({"services": _owif_fav_channel_objs(folder_id, favs)}).encode("utf-8"),
                 "application/json; charset=utf-8", len(favs))
     parts = ['<?xml version="1.0" encoding="UTF-8"?>', "<e2servicelist>"]
     for ref, name in favs:
@@ -166,30 +197,35 @@ def _owif_fav_channels_payload(is_json):
     return ("".join(parts).encode("utf-8"), "text/xml; charset=utf-8", len(favs))
 
 
-def _owif_fav_bouquet_json(nested, favs=None):
+def _owif_fav_bouquet_json(nested, folder=None, channels=None):
     """Favoriten-Bouquet-Eintrag für getservices (flach) bzw. getallservices."""
-    obj = {"servicereference": _OWIF_FAV_BREF, "program": 0,
-           "servicename": _OWIF_FAV_BNAME, "pos": 0}
+    folder = folder or {"id": DEFAULT_FOLDER_ID, "name": _OWIF_FAV_BNAME}
+    bref = _owif_bouquet_ref(folder["id"])
+    obj = {"servicereference": bref, "program": 0,
+           "servicename": folder["name"], "pos": 0}
     if nested:
-        obj = {"servicereference": _OWIF_FAV_BREF,
-               "subservices": _owif_fav_channel_objs(favs),
-               "servicename": _OWIF_FAV_BNAME}
+        obj = {"servicereference": bref,
+               "subservices": _owif_fav_channel_objs(folder["id"], channels),
+               "servicename": folder["name"]}
     return obj
 
 
-def _owif_fav_bouquet_xml_element(nested, favs=None):
+def _owif_fav_bouquet_xml_element(nested, folder=None, channels=None):
     import xml.etree.ElementTree as ET
+    folder = folder or {"id": DEFAULT_FOLDER_ID, "name": _OWIF_FAV_BNAME}
     if nested:
         el = ET.Element("e2bouquet")
     else:
         el = ET.Element("e2service")
     ref = ET.SubElement(el, "e2servicereference")
-    ref.text = _OWIF_FAV_BREF
+    ref.text = _owif_bouquet_ref(folder["id"])
     nm = ET.SubElement(el, "e2servicename")
-    nm.text = _OWIF_FAV_BNAME
+    nm.text = folder["name"]
     if nested:
         lst = ET.SubElement(el, "e2servicelist")
-        for cref, cname in (_owif_fav_list() if favs is None else favs):
+        if channels is None:
+            channels = _owif_fav_list(folder["id"])
+        for cref, cname in channels:
             svc = ET.SubElement(lst, "e2service")
             r = ET.SubElement(svc, "e2servicereference")
             r.text = cref
@@ -198,11 +234,11 @@ def _owif_fav_bouquet_xml_element(nested, favs=None):
     return el
 
 
-def _owif_fav_epg_payload(kind, is_json):
+def _owif_fav_epg_payload(kind, is_json, folder_id=DEFAULT_FOLDER_ID):
     """EPG (now/next) für die Favoriten zusammensetzen.
     kind: 'nownext' | 'now' | 'next'."""
     import concurrent.futures as _cf
-    favs = _owif_fav_list()
+    favs = _owif_fav_list(folder_id)
     want_now = kind in ("nownext", "now")
     want_next = kind in ("nownext", "next")
     api = "api" if is_json else "web"
@@ -755,7 +791,7 @@ class OpenWebifHandler(http.server.BaseHTTPRequestHandler):
 
     def _serve_fav_channels(self):
         is_json = urllib.parse.urlparse(self.path).path.lower().startswith("/api")
-        body, ctype, n = _owif_fav_channels_payload(is_json)
+        body, ctype, n = _owif_fav_channels_payload(is_json, self._requested_bouquet_id())
         log.info(f"OpenWebif FAV Kanalliste ({n} Favoriten) "
                  f"[{(self.headers.get('User-Agent','') or '')[:30]}]")
         self._send_bytes(200, ctype, body)
@@ -763,7 +799,7 @@ class OpenWebifHandler(http.server.BaseHTTPRequestHandler):
     def _serve_fav_epg(self, kind):
         is_json = urllib.parse.urlparse(self.path).path.lower().startswith("/api")
         try:
-            body, ctype, n = _owif_fav_epg_payload(kind, is_json)
+            body, ctype, n = _owif_fav_epg_payload(kind, is_json, self._requested_bouquet_id())
         except Exception as e:
             log.warning(f"OpenWebif FAV-EPG Fehler: {e}")
             self._reverse_proxy(b"")
@@ -771,6 +807,12 @@ class OpenWebifHandler(http.server.BaseHTTPRequestHandler):
         log.info(f"OpenWebif FAV EPG {kind} ({n} Events) "
                  f"[{(self.headers.get('User-Agent','') or '')[:30]}]")
         self._send_bytes(200, ctype, body)
+
+    def _requested_bouquet_id(self):
+        query = self._query()
+        ref = (query.get("sRef") or query.get("sref") or
+               query.get("bRef") or query.get("bref") or [""])[0]
+        return _owif_bouquet_id(ref)
 
     def _send_bytes(self, status, ctype, body):
         path = urllib.parse.urlparse(self.path).path.lower().rstrip("/")
@@ -820,8 +862,7 @@ class OpenWebifHandler(http.server.BaseHTTPRequestHandler):
         rx = re.compile(r'"(userbouquet\.[^"]+?\.(?:tv|radio))"')
         order = {name: i for i, name in enumerate(BOUQUETS)}
         # Favoriten-Bouquet nur der TV-Liste voranstellen (nicht bei Radio)
-        favs = _owif_fav_list()
-        add_fav = bool(favs)
+        bouquets = _owif_bouquets()
         if is_json:
             d = json.loads(raw.decode("utf-8", "replace"))
             keep = []
@@ -831,8 +872,13 @@ class OpenWebifHandler(http.server.BaseHTTPRequestHandler):
                     keep.append((order[m.group(1)], s))
             keep.sort(key=lambda t: t[0])
             services = [s for _, s in keep]
-            if add_fav:
-                services.insert(0, _owif_fav_bouquet_json(is_all, favs))
+            exported = []
+            for position, (folder, channels) in enumerate(bouquets):
+                entry = _owif_fav_bouquet_json(is_all, folder, channels)
+                if not is_all:
+                    entry["pos"] = position
+                exported.append(entry)
+            services = exported + services
             d["services"] = services
             return (json.dumps(d).encode("utf-8"),
                     ctype or "application/json; charset=utf-8", len(services))
@@ -851,12 +897,12 @@ class OpenWebifHandler(http.server.BaseHTTPRequestHandler):
         for el in services:
             root.remove(el)
         ordered = [el for _, el in sorted(keep, key=lambda t: t[0])]
-        if add_fav:
-            root.append(_owif_fav_bouquet_xml_element(is_all, favs))
+        for folder, channels in bouquets:
+            root.append(_owif_fav_bouquet_xml_element(tag == "e2bouquet", folder, channels))
         for el in ordered:
             root.append(el)
         body = ET.tostring(root, encoding="utf-8", xml_declaration=True)
-        return body, ctype or "text/xml; charset=utf-8", len(ordered) + (1 if add_fav else 0)
+        return body, ctype or "text/xml; charset=utf-8", len(ordered) + len(bouquets)
 
     def _serve_bouquet_list(self):
         r = _owif_metadata_receiver()

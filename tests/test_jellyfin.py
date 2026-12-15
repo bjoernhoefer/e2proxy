@@ -50,15 +50,17 @@ def test_folder_crud_and_removed_jellyfin_playlist(server, monkeypatch, tmp_path
             assert http(server + "/playlist.m3u?" + query)[0] == 410
         listed = json.loads(http(server + "/api/folders")[1])
         assert listed == [
-            {"id": "favorites", "name": "Favoriten", "position": 0, "channel_count": 1,
-             "jellyfin": True, "jellyfin_scope": "selected"},
-            {"id": "news", "name": "News", "position": 1, "channel_count": 1, "jellyfin": True},
+            {"id": "favorites", "name": "Favoriten", "position": 0, "channel_count": 0,
+             "jellyfin": True, "jellyfin_scope": "selected", "plex": True, "enigma": True},
+            {"id": "news", "name": "News", "position": 1, "channel_count": 1,
+             "jellyfin": True, "jellyfin_scope": "all", "plex": True, "enigma": True},
         ]
         status, body = http(
             server + "/api/folders", "POST",
             {"id": "sport", "name": "Sport", "position": 2})
         assert status == 200 and json.loads(body)["folders"][-1] == {
-            "id": "sport", "name": "Sport", "position": 2, "channel_count": 0, "jellyfin": False}
+            "id": "sport", "name": "Sport", "position": 2, "channel_count": 0,
+            "jellyfin": False, "plex": False, "enigma": False, "jellyfin_scope": "selected"}
         assert http(server + "/api/folders", "POST",
                     {"id": "sport", "name": "Sport", "jellyfin": "yes"})[0] == 400
         changed = [{**item, "jellyfin": item["id"] != "news"} for item in listed]
@@ -99,15 +101,17 @@ def test_legacy_favorites_migrate_to_jellyfin_fields(monkeypatch, tmp_path):
         {"ref": "iptv:p:2", "name": "Sport"},
     ]))
     monkeypatch.setattr(favorites, "FAVORITES_FILE", str(path))
-    monkeypatch.setattr(favorites, "get_config", lambda: {"channel_folders": []})
+    settings = {"channel_folders": []}
+    monkeypatch.setattr(favorites, "get_config", lambda: settings)
     monkeypatch.setattr(favorites, "update_config", lambda cfg: True)
     migrated = favorites.get_favorites()
     assert [item["channel_number"] for item in migrated] == [1, 2]
-    assert migrated[0]["folders"][0] == "favorites"
-    assert len(migrated[0]["folders"]) == 2
+    assert migrated[0]["folders"] == ["folder-b6c785073a0b"]
     assert migrated[1]["folders"] == ["favorites"]
     assert [item["jellyfin"] for item in migrated] == [True, True]
+    assert all(item["plex"] and item["enigma"] for item in migrated)
     assert json.loads(path.read_text()) == migrated
+    assert favorites.migrate_favorite_data(migrated) is False
 
 
 def test_legacy_jellyfin_settings_are_dropped(monkeypatch, tmp_path):
@@ -124,6 +128,122 @@ def test_legacy_jellyfin_settings_are_dropped(monkeypatch, tmp_path):
     assert "jellyfin_mode" not in (tmp_path / "iptv.json").read_text()
     assert iptv.get_providers()[0]["url"] == "http://x.invalid"
     assert iptv.drop_legacy_settings() is False
+
+
+def test_bouquet_exports_are_independent_and_survive_rename_and_delete(server, monkeypatch, tmp_path):
+    from e2proxy import config, favorites, hdhr, iptv_catalog, openwebif, xtream_gateway
+
+    monkeypatch.setattr(favorites, "FAVORITES_FILE", str(tmp_path / "favorites.json"))
+    _restore_config(monkeypatch, [
+        {"id": "favorites", "name": "Favoriten"},
+        {"id": "tv", "name": "Meine Sender", "jellyfin": True, "jellyfin_scope": "selected",
+         "plex": True, "enigma": True}])
+    monkeypatch.setattr(config, "save_config", lambda: True)
+    monkeypatch.setattr(favorites, "_notify_jellyfin", lambda: None)
+    channels = [
+        {"ref": f"1:0:1:{index}:1:1:1:0:0:0:", "name": name, "folders": ["favorites", "tv"],
+         "jellyfin": name == "Jellyfin", "plex": name == "Plex", "enigma": name == "Enigma"}
+        for index, name in enumerate(("Jellyfin", "Plex", "Enigma"), 1)]
+    monkeypatch.setattr(hdhr, "get_channels", lambda: channels)
+    monkeypatch.setattr(iptv_catalog, "get_live_channels", lambda: [])
+    for target in ("plex", "enigma"):
+        assert http(server + "/api/folders", "POST", {"id": "tv", "name": "TV", target: 1})[0] == 400
+        assert http(server + "/api/favorites", "POST", [{**channels[0], target: "yes"}])[0] == 400
+    assert http(server + "/api/favorites", "POST", channels)[0] == 200
+    saved = json.loads(http(server + "/api/favorites")[1])
+    assert all(favorite["folders"] == ["tv"] for favorite in saved)
+    assert [row["GuideName"] for row in hdhr.build_hdhr_lineup()] == ["Plex"]
+    assert [name for _, name in openwebif._owif_fav_list("tv")] == ["Enigma"]
+    assert openwebif._owif_fav_list() == []
+    assert [row["name"] for row in xtream_gateway._live_snapshot(None)[1]] == ["Jellyfin"]
+    before = hdhr.build_hdhr_lineup()
+    before_ref = openwebif._owif_bouquet_ref("tv")
+    assert http(server + "/api/folders", "POST", {"id": "tv", "name": "Neu & TV"})[0] == 200
+    assert hdhr.build_hdhr_lineup() == before
+    assert openwebif._owif_bouquet_ref("tv") == before_ref
+    folder = next(item for item in favorites.get_channel_folders() if item["id"] == "tv")
+    assert folder["plex"] and folder["enigma"] and folder["jellyfin_scope"] == "selected"
+    assert http(server + "/api/folders", "POST",
+                {"id": "tv", "name": "Neu & TV", "plex": False, "enigma": False})[0] == 200
+    assert hdhr.build_hdhr_lineup() == [] and openwebif._owif_fav_list("tv") == []
+    assert [row["name"] for row in xtream_gateway._live_snapshot(None)[1]] == ["Jellyfin"]
+    assert http(server + "/api/folders", "DELETE", {"id": "tv"})[0] == 200
+    assert all(favorite["folders"] == ["favorites"] for favorite in favorites.get_favorites())
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_enigma_named_bouquets_json_xml_and_channel_routing(monkeypatch, nested):
+    import http.server as http_server
+    import urllib.parse
+
+    from e2proxy import iptv, iptv_catalog, openwebif
+
+    bouquets = [{"id": "favorites", "name": "Favoriten"},
+                {"id": "favoriten", "name": "IPTV & Sport"},
+                {"id": "hidden", "name": "Hidden", "enigma": False}]
+    channels = [{"ref": "1:0:1:1:1:1:1:0:0:0:", "name": "SAT", "folders": ["favorites"]},
+                {"ref": "iptv:p:2", "name": "Sport & TV", "folders": ["favoriten"]},
+                {"ref": "iptv:p:3", "name": "Off", "folders": ["favoriten"], "enigma": False},
+                {"ref": "iptv:p:4", "name": "Hidden", "folders": ["hidden"]}]
+    monkeypatch.setattr(openwebif, "get_channel_folders", lambda: bouquets)
+    monkeypatch.setattr(openwebif, "load_favorites", lambda: channels)
+    monkeypatch.setattr(iptv_catalog, "get_live_channels", lambda: [
+        {"ref": f"iptv:p:{i}"} for i in (2, 3, 4)])
+    monkeypatch.setattr(iptv, "get_providers", lambda: [])
+    handler = object.__new__(openwebif.OpenWebifHandler)
+    body, _, count = handler._filter_bouquet_payload(b'{"services":[]}', True, "", nested)
+    listed = json.loads(body)["services"]
+    assert count == 2 and [item["servicename"] for item in listed] == ["Favoriten", "IPTV & Sport"]
+    if nested:
+        assert [row["servicename"] for row in listed[1]["subservices"]] == ["Sport & TV"]
+    else:
+        assert [row["pos"] for row in listed] == [0, 1]
+    ref = listed[1]["servicereference"]
+    assert ref != openwebif._OWIF_FAV_BREF
+    body, _, count = handler._filter_bouquet_payload(b"<e2servicelist/>", False, "", nested)
+    assert count == 2
+    assert [item.findtext("e2servicename") for item in ET.fromstring(body)] == ["Favoriten", "IPTV & Sport"]
+    if nested:
+        assert ET.fromstring(body)[1].find("e2servicelist/e2service/e2servicename").text == "Sport & TV"
+    epg_refs = []
+
+    def upstream_epg(path):
+        epg_refs.extend(urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)["sRef"])
+        if path.startswith("/api"):
+            return b'{"events":[{"title":"Sport now"}]}'
+        return b"<e2eventlist><e2event><e2eventtitle>Sport now</e2eventtitle></e2event></e2eventlist>"
+
+    monkeypatch.setattr(openwebif, "_owif_fetch_upstream", upstream_epg)
+    srv = http_server.ThreadingHTTPServer(("127.0.0.1", 0), openwebif.OpenWebifHandler)
+    worker = threading.Thread(target=srv.serve_forever, daemon=True)
+    worker.start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        query = urllib.parse.urlencode({"sRef": ref})
+        status, body = http(base + "/api/getservices?" + query)
+        assert status == 200
+        services = json.loads(body)["services"]
+        assert [item["servicename"] for item in services] == ["Sport & TV"]
+        assert services[0]["servicereference"] == "1:0:1:IPTV:p:2:0:0:0:0:"
+        bare = ref.split('"')[1]
+        assert json.loads(http(base + "/api/getservices?" +
+                               urllib.parse.urlencode({"sRef": bare}))[1])["services"] == services
+        assert json.loads(http(base + "/api/getservices?" + urllib.parse.urlencode({
+            "sRef": "userbouquet.e2proxy_favoriten.tv"}))[1])["services"][0]["servicename"] == "SAT"
+        status, body = http(base + "/web/getservices?" + query)
+        assert status == 200
+        assert [item.findtext("e2servicename") for item in ET.fromstring(body)] == ["Sport & TV"]
+        status, body = http(base + "/api/epgnow?" + urllib.parse.urlencode({"bRef": ref}))
+        assert status == 200 and json.loads(body)["events"] == [{"title": "Sport now"}]
+        status, body = http(base + "/web/epgnow?" + query)
+        assert status == 200 and ET.fromstring(body).findtext("e2event/e2eventtitle") == "Sport now"
+        assert epg_refs == ["1:0:1:IPTV:p:2:0:0:0:0:"] * 2
+        bouquets[1]["enigma"] = False
+        assert json.loads(http(base + "/api/getservices?" + query)[1])["services"] == []
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        worker.join(timeout=5)
 
 
 def test_config_save_failure_restores_previous_in_memory_value(monkeypatch, tmp_path):

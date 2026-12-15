@@ -17,17 +17,37 @@ DEFAULT_FOLDER_ID = "favorites"
 DEFAULT_FOLDER_NAME = "Favoriten"
 _FOLDER_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 JELLYFIN_SCOPES = ("all", "selected")
+EXPORT_TARGETS = ("jellyfin", "plex", "enigma")
 
 
 def _folder_export(ident, item, previous=None):
-    """Jellyfin export settings of a folder; legacy folders (pre v8.0) stay exported."""
+    """Keep legacy exports; new bouquet defaults are supplied by the save path."""
     previous = previous or {}
-    enabled = item.get("jellyfin", previous.get("jellyfin", True))
-    result = {"jellyfin": enabled if type(enabled) is bool else True}
-    if ident == DEFAULT_FOLDER_ID:
-        scope = item.get("jellyfin_scope", previous.get("jellyfin_scope", "selected"))
-        result["jellyfin_scope"] = scope if scope in JELLYFIN_SCOPES else "selected"
+    result = {}
+    for target in EXPORT_TARGETS:
+        enabled = item.get(target, previous.get(target, True))
+        result[target] = enabled if type(enabled) is bool else True
+    default_scope = "selected" if ident == DEFAULT_FOLDER_ID else "all"
+    scope = item.get("jellyfin_scope", previous.get("jellyfin_scope", default_scope))
+    result["jellyfin_scope"] = scope if scope in JELLYFIN_SCOPES else default_scope
     return result
+
+
+def bouquet_memberships(favorite):
+    """Custom bouquets replace the implicit legacy Favorites membership."""
+    memberships = favorite.get("folders") or [DEFAULT_FOLDER_ID]
+    custom = [ident for ident in memberships if ident != DEFAULT_FOLDER_ID]
+    return custom or [DEFAULT_FOLDER_ID]
+
+
+def exports_favorite(favorite, bouquet, target):
+    if bouquet["id"] not in bouquet_memberships(favorite) or bouquet.get(target) is False:
+        return False
+    if target == "jellyfin":
+        scope = bouquet.get("jellyfin_scope", "selected" if bouquet["id"] == DEFAULT_FOLDER_ID else "all")
+        if scope == "all":
+            return True
+    return favorite.get(target) is not False
 
 
 def normalize_ref(ref):
@@ -103,20 +123,20 @@ def _migrate_favorites(raw):
                 name = group.strip()[:100]
                 folder = by_name.get(name.casefold())
                 if folder is None:
-                    folder = {"id": _folder_id_for_name(name), "name": name,
-                              "position": len(folders), "jellyfin": True}
+                    ident = _folder_id_for_name(name)
+                    folder = {"id": ident, "name": name, "position": len(folders),
+                              **_folder_export(ident, {})}
                     folders.append(folder)
                     by_name[name.casefold()] = folder
                     changed = True
                 memberships.append(folder["id"])
-            favorite["folders"] = list(dict.fromkeys(memberships))
+            favorite["folders"] = list(dict.fromkeys(bouquet_memberships({"folders": memberships})))
             changed = True
         else:
             valid = list(dict.fromkeys(
                 ident for ident in memberships
                 if isinstance(ident, str) and any(f["id"] == ident for f in folders)))
-            if DEFAULT_FOLDER_ID not in valid:
-                valid.insert(0, DEFAULT_FOLDER_ID)
+            valid = bouquet_memberships({"folders": valid})
             if valid != memberships:
                 favorite["folders"] = valid
                 changed = True
@@ -132,6 +152,10 @@ def _migrate_favorites(raw):
         if type(favorite.get("jellyfin")) is not bool:
             favorite["jellyfin"] = True
             changed = True
+        for target in ("plex", "enigma"):
+            if type(favorite.get(target)) is not bool:
+                favorite[target] = True
+                changed = True
         if "custom_name" in favorite and type(favorite["custom_name"]) is not bool:
             favorite["custom_name"] = bool(favorite["custom_name"])
             changed = True
@@ -248,14 +272,16 @@ def save_channel_folders(data):
                 or isinstance(requested_position, bool)
                 or not 0 <= requested_position <= 9999):
             raise ValueError("Invalid channel folder position")
-        if "jellyfin" in item and type(item["jellyfin"]) is not bool:
-            raise ValueError("Invalid channel folder Jellyfin flag")
+        for target in EXPORT_TARGETS:
+            if target in item and type(item[target]) is not bool:
+                raise ValueError(f"Invalid channel bouquet {target} flag")
         if "jellyfin_scope" in item and item["jellyfin_scope"] not in JELLYFIN_SCOPES:
             raise ValueError("Invalid channel folder Jellyfin scope")
         ids.add(ident)
         names.add(name.strip().casefold())
-        # New folders are only exported to Jellyfin once switched on.
-        previous = current.get(ident, {"jellyfin": False})
+        # New bouquets require an explicit opt-in for every client.
+        previous = current.get(ident, {**dict.fromkeys(EXPORT_TARGETS, False),
+                                       "jellyfin_scope": "selected"})
         folders.append({"id": ident, "name": name.strip(),
                         "position": requested_position,
                         **_folder_export(ident, item, previous)})
@@ -311,7 +337,8 @@ def add_iptv_favorite(data):
             if next_number > 99999:
                 return {"ok": False, "message": "No channel numbers available"}, 400
         favs.append({"ref": ref, "name": name.strip(), "folders": [DEFAULT_FOLDER_ID],
-                     "folder_sources": {}, "channel_number": next_number, "jellyfin": False})
+                     "folder_sources": {}, "channel_number": next_number,
+                     "jellyfin": False, "plex": True, "enigma": True})
         if not save_favorites(favs):
             return {"ok": False, "message": "Could not save favorite"}, 500
     log.info("IPTV-Favorit hinzugefügt: %s", ref)

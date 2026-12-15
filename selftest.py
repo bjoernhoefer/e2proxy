@@ -85,6 +85,7 @@ def check_ui():
             assert 'class="fav-jellyfin"' in body, "Jellyfin channel toggle missing"
             assert 'id="favorites-editor"' in body and "loadSectionPage(" in body, "bouquet browser missing"
             assert 'id="folder-manager"' in body and 'class="fav-folder"' in body, "folder manager missing"
+            assert "fav-plex" in body and "fav-enigma" in body, "independent export controls missing"
 
 
 def check_iptv_settings():
@@ -141,7 +142,8 @@ def check_openwebif_favorites():
     from e2proxy import openwebif
 
     favorites = [("1:0:1:A:1:1:0:0:0:0:", "Before")]
-    with patch.object(openwebif, "_owif_fav_list", lambda: list(favorites)):
+    with patch.object(openwebif, "_owif_bouquets", lambda: [
+            ({"id": "favorites", "name": openwebif._OWIF_FAV_BNAME}, list(favorites))] if favorites else []):
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), openwebif.OpenWebifHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -275,8 +277,8 @@ def check_xtream_gateway():
               "jellyfin_scope": "selected"},
              {"id": "tv", "name": "TV", "jellyfin": False}]), \
          patch.object(xtream_gateway, "get_favorites", return_value=[
-             {"ref": "iptv:test-provider:42", "name": "News", "folders": ["favorites", "tv"]},
-             {"ref": "iptv:test-provider:43", "name": "Off", "folders": ["favorites", "tv"],
+             {"ref": "iptv:test-provider:42", "name": "News", "folders": ["favorites"]},
+             {"ref": "iptv:test-provider:43", "name": "Off", "folders": ["favorites"],
               "jellyfin": False}]), \
          patch.object(epg, "get_epg_xml", return_value='<tv><channel id="iptv_test-provider_42"/></tv>'):
         request = Request("POST", "", {}, {"enabled": True, "username": "gateway",
@@ -469,11 +471,12 @@ def check_log_filter():
 
 
 def check_plex_lineup():
-    from e2proxy import hdhr
+    from e2proxy import hdhr, openwebif
 
     refs = ["1:0:1:A:1:1:1:0:0:0:", "1:0:1:B:1:1:1:0:0:0:"]
     channels = [{"name": name, "ref": ref} for name, ref in zip(("A", "B"), refs)]
     with patch.object(hdhr, "get_channels", return_value=channels), \
+         patch.object(hdhr, "get_channel_folders", return_value=[{"id": "favorites"}]), \
          patch.object(hdhr, "get_favorites", side_effect=[channels, channels[::-1]]), \
          patch.object(hdhr, "get_proxy_host", return_value="localhost"), \
          patch.object(hdhr, "get_proxy_port", return_value=8888):
@@ -484,6 +487,23 @@ def check_plex_lineup():
         assert urllib.parse.parse_qs(urllib.parse.urlsplit(row["URL"]).query)["ref"] == [ref]
     assert {row["GuideName"]: row["GuideNumber"] for row in first} == {
         row["GuideName"]: row["GuideNumber"] for row in second}
+    favorites = [{**channel, "folders": ["tv"], "plex": index == 0, "enigma": index == 1}
+                 for index, channel in enumerate(channels)]
+    bouquets = [{"id": "favorites", "name": "Favoriten"},
+                {"id": "tv", "name": "My IPTV", "plex": True, "enigma": True}]
+    with patch.object(hdhr, "get_channels", return_value=channels), \
+         patch.object(hdhr, "get_channel_folders", return_value=bouquets), \
+         patch.object(hdhr, "get_favorites", return_value=favorites), \
+         patch.object(openwebif, "get_channel_folders", return_value=bouquets), \
+         patch.object(openwebif, "load_favorites", return_value=favorites), \
+         patch("e2proxy.iptv.get_providers", return_value=[]), \
+         patch("e2proxy.iptv_catalog.get_live_channels", return_value=[]):
+        assert [row["GuideName"] for row in hdhr.build_hdhr_lineup()] == ["A"]
+        assert openwebif._owif_fav_list() == [], "custom bouquet duplicated into Favorites"
+        assert openwebif._owif_fav_list("tv") == [(refs[1], "B")]
+        bouquets[1]["plex"] = False
+        bouquets[1]["enigma"] = False
+        assert hdhr.build_hdhr_lineup() == [] and openwebif._owif_fav_list("tv") == []
 
 
 def check_plex_logos():

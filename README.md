@@ -285,17 +285,23 @@ and save there.
 The existing SAT/IPTV favorites are also the source for Jellyfin. **IPTV → TV
 channels** has two areas:
 
-- **Folders** (top): create, rename, reorder and delete folders. Each folder
-  has a Jellyfin selector and becomes one channel group (category) in the
-  Xtream gateway when exported. The fixed **Favoriten** folder contains every
-  favorite and exports either *all channels* or *selected channels only*
-  (default); other folders export all channels assigned to them. Folders that
-  existed before v8.0 stay exported; new folders start as "Not in Jellyfin".
+- **Favorite bouquets** (top): create, rename, reorder and delete named
+  favorite lists. A channel assigned to a custom bouquet is **not also listed
+  under Favoriten**, including on the main page and in client exports.
+  Separate **Jellyfin**, **Plex** and **Enigma** buttons enable each bouquet
+  for the Xtream gateway, Plex DVR lineup or DreamPlayer/OpenWebif respectively.
+  DreamPlayer sees each exported bouquet under its chosen name. New bouquets
+  start with all three exports off. Existing Jellyfin settings are retained;
+  existing bouquets and channels default to Plex/Enigma on to retain visibility.
+  Deleting a bouquet moves channels without another membership back to Favoriten.
 - **Manage favorites** (below): the channel name is editable (empty = original
   name; custom names are no longer overwritten by the automatic name repair),
-  the dropdown on the right assigns one folder, and the **Jellyfin** button
-  selects the channel for the Favoriten folder (only active while it exports
-  *selected channels only*). Changes are stored with 💾; an "unsaved changes"
+  the dropdown on the right assigns one bouquet. Channel-level **Jellyfin**,
+  **Plex** and **Enigma** buttons filter within enabled bouquets. There is no
+  additional Jellyfin mode dropdown. Legacy all-channel exports stay visible;
+  the first channel edit converts that bouquet to explicit selection while
+  retaining the other channels.
+  Changes are stored with 💾; an "unsaved changes"
   marker shows pending edits.
 
 EPG identities and Jellyfin channel IDs stay stable. Since v8.6 the gateway
@@ -306,8 +312,10 @@ the next guide refresh. Plex and M3U keep the stable per-favorite channel
 numbers. Disable the Xtream Library option "number by category" so the numbers
 are used unchanged. Favorites that existed before
 v8.0 start selected, so nothing disappears on update; newly added favorites
-start unselected. Excluded channels stay available everywhere else (WebUI,
-Plex, M3U). Jellyfin picks up changes on its next live-TV/guide refresh; with
+start unselected for Jellyfin (Plex/Enigma retain their previous on default).
+Jellyfin, Plex and Enigma flags are independent and do not restrict WebUI
+playback, recordings or generic M3U/XMLTV access; they are publication controls,
+not stream authorization. Jellyfin picks up changes on its next live-TV/guide refresh; with
 Jellyfin auto-sync enabled (see below) e2proxy starts that refresh itself. Before
 each guide refresh e2proxy also clears the Xtream Library plugin's live-TV cache
 (`POST /XtreamLibrary/LiveTv/RefreshCache`): the plugin keeps its `Epg.xml` for up to
@@ -320,7 +328,13 @@ programme twice (same title, start a few seconds apart) are deduplicated, and an
 IPTV favorite with a linked SAT EPG gets that guide from the gateway right away,
 before the next EPG run. The
 API still stores multiple memberships and per-folder sources
-(`folders`, `folder_sources`); the UI manages one folder per channel.
+(`folders`, `folder_sources`); the UI manages one bouquet per channel. These
+API/storage keys remain unchanged. Legacy `["favorites", "<custom-id>"]`
+memberships migrate to the custom bouquet only. Channel refs, Plex guide/stream
+identities and custom-bouquet IDs remain stable across renames and reordering;
+the former duplicate Jellyfin entry in Favoriten disappears intentionally.
+Refresh the Plex channel lineup or DreamPlayer bouquet list after changing
+their exports. Movies/series and their VOD folders are unchanged.
 
 The older folder playlists (`/playlist.m3u?folder=…`, `/epg.xml?folder=…`, the
 per-provider "Jellyfin playlist mode" with its "e2proxy (shared proxy)" option
@@ -746,8 +760,8 @@ Static analysis has limits — it finds missing functions and broken syntax, not
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/channels` | GET | All channels (247+) |
-| `/api/favorites` | GET/POST | Favorite channels |
-| `/api/folders` | GET/POST/DELETE | List, replace or delete ordered channel folders (`POST` body is the full list or one folder; `jellyfin` bool, Favoriten also `jellyfin_scope` `all`/`selected`) |
+| `/api/favorites` | GET/POST | Favorite channels with bouquet memberships and independent `jellyfin`/`plex`/`enigma` booleans |
+| `/api/folders` | GET/POST/DELETE | List, replace or delete ordered favorite bouquets (`POST` body is the full list or one bouquet; `jellyfin`/`plex`/`enigma` booleans; `jellyfin_scope` `all`/`selected` retained for compatibility, not a UI control) |
 | `/api/favorites/add` | POST | Add one IPTV favorite without replacing the existing list |
 | `/api/favorites/logos` | GET | Favorite logos overview (name, ref, current + auto URL, custom flag, `plex_ok`) |
 | `/api/favorites/logo` | POST | Set a custom favorite logo (`{name, url}` or `{name, data}` base64) — converted to PNG |
