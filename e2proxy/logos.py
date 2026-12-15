@@ -5,6 +5,7 @@ import re
 import subprocess
 import threading
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 
@@ -137,6 +138,7 @@ def get_channel_logo_urls(name):
 def get_channel_logo(name):
     """Gibt die Logo-URL zurück (für M3U Playlist).
     Ein manuell hinterlegtes Custom-Logo hat Vorrang vor der Logo-Datenbank."""
+    name = resolve_logo_name(name)
     if has_custom_logo(name):
         return custom_logo_local_url(name)
     urls = get_channel_logo_urls(name)
@@ -224,6 +226,7 @@ def get_logo_for_epg(name):
     """Gibt die URL für den EPG zurück.
     Reihenfolge: manuelles Custom-Logo > lokaler Cache > direkte URL.
     """
+    name = resolve_logo_name(name)
     if has_custom_logo(name):
         return custom_logo_local_url(name)
     fname = os.path.join(LOGO_CACHE_DIR, logo_cache_filename(name))
@@ -265,6 +268,7 @@ def get_logo_for_xmltv(name):
     URL > local custom logo (visible to other XMLTV clients, not to Plex)."""
     from e2proxy.logo_server import public_logo_url
 
+    name = resolve_logo_name(name)
     public = public_logo_url(name)
     if public:
         return public
@@ -470,6 +474,7 @@ def convert_and_store_custom_logo(name, img_bytes, source_url=None):
         mapping[name] = logo_cache_filename(name)
         save_custom_logos(mapping)
         _set_custom_logo_source(name, public)
+    invalidate_logo_index()
     log.info(f"Custom-Logo gespeichert: {name} → {out}")
     return True
 
@@ -490,9 +495,143 @@ def delete_custom_logo(name):
             save_custom_logos(mapping)
             removed = True
         _set_custom_logo_source(name, None)
+    invalidate_logo_index()
     if removed:
         log.info(f"Custom-Logo entfernt: {name}")
     return removed
+
+# ── Logo aliases and name matching ────────────────────────────────────
+# A channel without its own logo may reuse an existing logo: explicitly via an
+# alias picked in the WebUI (stored once, no file copies) or automatically when a
+# logo exists under an equivalent name ("PRIME: DAS ERSTE ᴿᴬᵂ" → "Das Erste HD").
+LOGO_ALIASES_FILE = f"{DATA_DIR}/logo_aliases.json"
+_LOGO_NOISE = frozenset(("hd", "uhd", "fhd", "sd", "4k", "8k", "raw", "hevc", "h265",
+                         "fullhd", "50fps", "backup", "tv"))
+_PREFIX_RE = re.compile(r"^\s*[^:]{1,12}:\s*")
+_logo_index = {"built": 0.0, "value": None}
+_logo_index_lock = threading.Lock()
+LOGO_INDEX_TTL = 60
+
+
+def logo_key(name):
+    """Normalised channel name for logo matching; '' when nothing meaningful remains."""
+    text = unicodedata.normalize("NFKD", str(name or "")).casefold()
+    text = _PREFIX_RE.sub("", text)
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    tokens = re.split(r"[^a-z0-9]+", text)
+    return "".join(t for t in tokens if t and t not in _LOGO_NOISE)
+
+
+def load_logo_aliases():
+    try:
+        with open(LOGO_ALIASES_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        log.warning(f"Logo-Aliase laden fehlgeschlagen: {e}")
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items()
+            if isinstance(k, str) and isinstance(v, str) and k and v and k != v}
+
+
+def invalidate_logo_index():
+    with _logo_index_lock:
+        _logo_index["value"] = None
+
+
+def _build_logo_index():
+    custom = [name for name in load_custom_logos() if has_custom_logo(name)]
+    names = list(dict.fromkeys([*custom, *CHANNEL_LOGOS]))
+    by_key = {}
+    for name in names:
+        by_key.setdefault(logo_key(name), name)
+    by_key.pop("", None)
+    return {"names": set(names), "custom": set(custom), "by_key": by_key,
+            "aliases": load_logo_aliases()}
+
+
+def _index():
+    with _logo_index_lock:
+        value = _logo_index["value"]
+        if value is None or time.monotonic() - _logo_index["built"] > LOGO_INDEX_TTL:
+            value = _build_logo_index()
+            _logo_index.update(value=value, built=time.monotonic())
+        return value
+
+
+def resolve_logo_name(name):
+    """Name whose logo represents ``name``: alias > own logo > equivalent name."""
+    if not name:
+        return name
+    index = _index()
+    target = index["aliases"].get(name)
+    if target and target in index["names"]:
+        return target
+    if name in index["names"]:
+        return name
+    return index["by_key"].get(logo_key(name), name)
+
+
+def logo_origin(name):
+    """How ``name`` gets its logo: alias, custom, database, match or none."""
+    index = _index()
+    target = index["aliases"].get(name)
+    if target and target in index["names"]:
+        return "alias"
+    if name in index["custom"]:
+        return "custom"
+    if name in index["names"]:
+        return "database"
+    return "match" if logo_key(name) in index["by_key"] else "none"
+
+
+def set_logo_alias(name, target):
+    """Reuse the logo of ``target`` for ``name``; an empty target removes the alias."""
+    if not isinstance(name, str) or not name.strip() or len(name) > 500:
+        raise ValueError("Invalid channel name")
+    if not isinstance(target, str) or len(target) > 500:
+        raise ValueError("Invalid logo name")
+    if target and (target == name or target not in _index()["names"]):
+        raise ValueError("Unknown logo")
+    with custom_logos_lock:
+        aliases = load_logo_aliases()
+        if target:
+            aliases[name] = target
+        else:
+            aliases.pop(name, None)
+        os.makedirs(os.path.dirname(LOGO_ALIASES_FILE), exist_ok=True)
+        tmp = LOGO_ALIASES_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(aliases, f, indent=2, ensure_ascii=False, sort_keys=True)
+        os.replace(tmp, LOGO_ALIASES_FILE)
+    invalidate_logo_index()
+    log.info(f"Logo-Alias: {name} → {target or '(automatisch)'}")
+
+
+def logo_preview_url(name):
+    """Browser-relative preview URL of the logo stored under exactly ``name``."""
+    if has_custom_logo(name):
+        try:
+            ver = int(os.path.getmtime(custom_logo_path(name)))
+        except OSError:
+            ver = 0
+        return f"/custom_logos/{urllib.parse.quote(logo_cache_filename(name))}?v={ver}"
+    if os.path.exists(os.path.join(LOGO_CACHE_DIR, logo_cache_filename(name))):
+        return f"/logos/{urllib.parse.quote(logo_cache_filename(name))}"
+    urls = get_channel_logo_urls(name)
+    return urls[0] if urls else ""
+
+
+def list_available_logos():
+    """Existing logos (custom first) for the WebUI picker."""
+    index = _index()
+    names = sorted(index["names"], key=lambda n: (n not in index["custom"], n.casefold()))
+    return [{"name": n, "custom": n in index["custom"], "url": logo_preview_url(n)}
+            for n in names]
+
 
 def get_favorite_logo_overview():
     """Liefert für jeden Favoriten Name, Ref, aktuelle Logo-URL, Custom-Status

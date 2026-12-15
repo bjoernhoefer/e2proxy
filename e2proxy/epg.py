@@ -421,6 +421,22 @@ def run_epg_update(triggered_by="manual"):
                             if channel["ref"] not in known_refs)
         ref_to_name = {ch["ref"].rstrip("/"): ch["name"] for ch in all_channels}
         target_refs = {r.rstrip("/") for r in fav_refs}
+        # SAT channels whose EPG is borrowed by other favorites (IPTV mirrors).
+        target_refs.update(normalize_ref(f["epg_ref"]).rstrip("/") for f in favs
+                           if isinstance(f.get("epg_ref"), str) and f["epg_ref"]
+                           and not f["epg_ref"].startswith("iptv:"))
+
+        # The provider guide is a large download: never at start-up, otherwise only
+        # when older than 20 h or when favorites need channels it does not hold.
+        if triggered_by != "startup":
+            with epg_run_lock:
+                epg_run_state["phase"] = "IPTV-Provider-EPG"
+            try:
+                from e2proxy.iptv_catalog import refresh_provider_epg
+                if refresh_provider_epg():
+                    _epg_log("IPTV-Provider-EPG aktualisiert")
+            except Exception as exc:  # optional source; keep the receiver run going
+                _epg_log(f"IPTV-Provider-EPG fehlgeschlagen: {exc}")
 
         receivers = [r for r in get_receivers() if is_receiver_usable(r)]
         if not receivers:
@@ -578,6 +594,15 @@ def build_merged_xmltv(all_channels, merged_events, rytec_progs, ref_to_name, fe
         dt = datetime.fromtimestamp(ts, tz=timezone.utc)
         return dt.strftime("%Y%m%d%H%M%S +0000")
 
+    # Priority per favorite: Xtream provider → (linked) SAT → online source.
+    providers, provider_covered = _provider_epg_channels(all_channels, merged_events)
+    merged_events = apply_epg_links(merged_events, provider_covered)
+    favorite_refs = set()
+    try:
+        favorite_refs = {normalize_ref(f["ref"]).rstrip("/") for f in load_favorites()}
+    except Exception:
+        pass
+
     # Channels
     channel_ref_to_name = {ch["ref"].rstrip("/"): ch["name"] for ch in all_channels}
     for ref_raw, ch_name in channel_ref_to_name.items():
@@ -692,10 +717,12 @@ def build_merged_xmltv(all_channels, merged_events, rytec_progs, ref_to_name, fe
     if rytec_progs:
         import xml.etree.ElementTree as ET
         for ref_raw, ch_name in channel_ref_to_name.items():
-            if ref_raw in merged_events and merged_events[ref_raw]:
+            if merged_events.get(ref_raw) or ref_raw in provider_covered:
                 continue  # hat schon EPG
+            if ref_raw.startswith("iptv:") and ref_raw not in favorite_refs:
+                continue
             rytec_id = RYTEC_CHANNEL_MAP.get(ch_name)
-            if ref_raw.startswith("iptv:") or not rytec_id or rytec_id not in rytec_progs:
+            if not rytec_id or rytec_id not in rytec_progs:
                 continue
             safe_id = ref_raw.replace(":", "_")
             for prog in rytec_progs[rytec_id]:
@@ -710,24 +737,71 @@ def build_merged_xmltv(all_channels, merged_events, rytec_progs, ref_to_name, fe
                     lines.append(f'    <desc lang="de">{esc(desc_el.text)}</desc>')
                 lines.append('  </programme>')
 
-    _append_provider_epg(lines, all_channels, esc)
+    _append_provider_epg(lines, providers)
     lines.append('</tv>')
     return "\n".join(lines)
 
 
-def _provider_epg_channels(channels):
+def _provider_epg_channels(channels, merged_events=None):
+    """Map provider XMLTV channel ids to the favorite refs that show them.
+
+    Priority per favorite: an IPTV favorite takes the provider (Xtream) guide; a
+    SAT favorite keeps its own receiver EPG and only falls back to the provider
+    guide of its IPTV sources. Channels without an ``epg_channel_id`` use the
+    name matches recorded while the provider XMLTV was filtered. Returns the
+    mapping and the favorite refs that actually receive provider programmes."""
     from e2proxy import iptv_catalog
-    providers = {}
-    source_to_favorite = {}
+    from e2proxy.logos import logo_key
+
+    merged_events = merged_events or {}
+    providers, covered, metas, claimed = {}, set(), {}, set()
+    known = {channel["ref"]: channel for channel in channels if channel.get("source") == "iptv"}
+
+    def meta(provider_id):
+        if provider_id not in metas:
+            metas[provider_id] = iptv_catalog.load_epg_meta(provider_id)
+        return metas[provider_id]
+
+    def add(provider_id, epg_id, target):
+        targets = providers.setdefault(provider_id, {}).setdefault(epg_id, [])
+        if target not in targets:
+            targets.append(target)
+        info = meta(provider_id)
+        # Files from before v8.7 have no sidecar: assume they cover the channel.
+        if not info.get("fetched") or epg_id in info.get("programme_ids", ()):
+            covered.add(target)
+
     for favorite in load_favorites():
-        for ref in source_refs(favorite):
-            source_to_favorite[ref] = normalize_ref(favorite.get("ref", ref))
+        target = normalize_ref(favorite.get("ref", "")).rstrip("/")
+        if not target:
+            continue
+        refs = list(dict.fromkeys([target, *source_refs(favorite)]))
+        claimed.update(refs)
+        if not target.startswith("iptv:") and merged_events.get(target):
+            continue
+        for ref in refs:
+            if not ref.startswith("iptv:") or ref.count(":") < 2:
+                continue
+            _, provider_id, item_id = ref.split(":", 2)
+            try:
+                row = iptv_catalog.get_live_item(provider_id, item_id)
+            except Exception:  # catalogue database absent or damaged
+                row = None
+            row = row or known.get(ref)
+            if not row:
+                continue
+            keys = meta(provider_id).get("keys") or {}
+            epg_id = (row.get("epg_id") or keys.get(logo_key(row.get("name")))
+                      or keys.get(logo_key(favorite.get("name"))))
+            if epg_id:
+                add(provider_id, epg_id, target)
+                if target in covered:
+                    break
     for channel in channels:
-        if channel.get("source") == "iptv" and channel.get("epg_id"):
-            target_ref = source_to_favorite.get(channel["ref"], channel["ref"])
-            providers.setdefault(channel["provider_id"], {}).setdefault(
-                channel["epg_id"], []).append(target_ref)
-    return providers, iptv_catalog
+        if (channel.get("source") == "iptv" and channel.get("epg_id")
+                and channel["ref"] not in claimed):
+            add(channel["provider_id"], channel["epg_id"], channel["ref"])
+    return providers, covered
 
 
 def _provider_epg_available(channels):
@@ -738,8 +812,9 @@ def _provider_epg_available(channels):
                for provider_id in providers)
 
 
-def _append_provider_epg(lines, channels, esc):
-    providers, iptv_catalog = _provider_epg_channels(channels)
+def _append_provider_epg(lines, providers):
+    from e2proxy import iptv_catalog
+
     for provider_id, source_ids in providers.items():
         path = iptv_catalog.epg_path(provider_id)
         if not os.path.isfile(path):
@@ -749,12 +824,25 @@ def _append_provider_epg(lines, channels, esc):
                 if element.tag == "programme":
                     refs = source_ids.get(element.get("channel"), ())
                     if refs:
+                        element.tail = None
                         for ref in refs:
                             element.set("channel", ref.replace(":", "_"))
                             lines.append("  " + ET.tostring(element, encoding="unicode"))
                     element.clear()
         except (OSError, ET.ParseError) as exc:
             _epg_log(f"Provider-EPG {provider_id} kann nicht gelesen werden: {exc}")
+
+
+def apply_epg_links(merged_events, covered):
+    """Copy the EPG of a linked SAT channel (``epg_ref``) to favorites without own data."""
+    linked = dict(merged_events)
+    for favorite in load_favorites():
+        target = normalize_ref(favorite.get("ref", "")).rstrip("/")
+        link = normalize_ref(favorite.get("epg_ref") or "").rstrip("/")
+        if (link and target and target not in covered and not linked.get(target)
+                and linked.get(link)):
+            linked[target] = merged_events[link]
+    return linked
 
 
 def check_favorite_logos():

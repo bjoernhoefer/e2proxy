@@ -160,10 +160,12 @@ from e2proxy.webui.page_favorites import build_favorites_ui
 from e2proxy.webui.page_epg import build_epg_browser
 from e2proxy.webui.page_settings import build_settings_ui
 from e2proxy.webui.page_iptv import build_iptv_ui
+from e2proxy.webui.page_channel_media import build_channel_media_ui
 from e2proxy import receivers
 import e2proxy.backup  # noqa: F401  (registers the /api/backups routes)
 from e2proxy import interfaces
 from e2proxy import extensions
+import e2proxy.channel_media  # noqa: F401  registers logo / EPG link routes
 import e2proxy.iptv  # noqa: F401  registers IPTV settings routes
 import e2proxy.iptv_catalog  # noqa: F401  registers catalogue routes
 import e2proxy.iptv_vod  # noqa: F401  registers IPTV VOD routes
@@ -570,6 +572,12 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                     if key in fav and type(fav[key]) is not bool:
                         self.send_json({"ok": False, "message": f"Favorite {key} flag is invalid"}, 400)
                         return
+                if "epg_ref" in fav and (not isinstance(fav["epg_ref"], str)
+                                         or len(fav["epg_ref"]) > 500):
+                    self.send_json({"ok": False, "message": "Favorite EPG link is invalid"}, 400)
+                    return
+                if fav.get("epg_ref") == "":
+                    del fav["epg_ref"]
                 fav["name"] = fav["name"].strip()
                 folders = fav.get("folders")
                 folder_sources = fav.get("folder_sources", {})
@@ -1036,6 +1044,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             tab = params.get("tab", ["vod"])[0]
             if tab == "channels":
                 self.send_html(build_favorites_ui([]))
+            elif tab == "logos":
+                self.send_html(build_channel_media_ui())
             elif tab == "settings":
                 self.send_html(build_settings_ui(iptv_mode=True))
             else:

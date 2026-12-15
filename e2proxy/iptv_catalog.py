@@ -18,6 +18,7 @@ import xml.etree.ElementTree as ET
 import xml.parsers.expat as expat
 import zlib
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPException
 
 from e2proxy import extensions, iptv
@@ -29,6 +30,10 @@ MAX_IMPORT_DB_BYTES = 512 * 1024 * 1024
 MAX_ITEM_CHARS = 1024 * 1024
 STAGED_CATALOG_TTL = 3600
 MAX_EPG = 64 * 1024 * 1024
+MAX_EPG_DOWNLOAD = 256 * 1024 * 1024
+EPG_KEEP_PAST = 12 * 3600
+EPG_SHARED_ID_NAMES = 32   # more distinct channel names per id = provider placeholder
+EPG_MAX_AGE = 20 * 3600
 KINDS = {"live": ("get_live_streams", "stream_id"),
          "movies": ("get_vod_streams", "stream_id"),
          "series": ("get_series", "series_id")}
@@ -241,10 +246,11 @@ def get_live_item(provider_id, item_id):
     """Return a live item by its stable provider-scoped ID."""
     with closing(_db()) as db:
         row = db.execute(
-            """SELECT item_id, name, extension FROM items
+            """SELECT item_id, name, extension, epg_id FROM items
                WHERE provider = ? AND kind = 'live' AND item_id = ?""",
             (provider_id, item_id)).fetchone()
-    return {"id": row[0], "name": row[1], "extension": row[2]} if row else None
+    return ({"id": row[0], "name": row[1], "extension": row[2], "epg_id": row[3] or ""}
+            if row else None)
 
 
 def _catalog_request(provider, kind):
@@ -566,11 +572,78 @@ def _same_account(provider):
     return current and all(current.get(k) == provider.get(k) for k in ("url", "username", "password"))
 
 
-def _fetch_epg(provider):
+def epg_meta_path(provider_id):
+    return epg_path(provider_id) + ".json"
+
+
+def load_epg_meta(provider_id):
+    """Sidecar of the filtered provider XMLTV: kept channel ids and name matches."""
+    try:
+        with open(epg_meta_path(provider_id), encoding="utf-8") as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return {"ids": [], "keys": {}, "wanted_keys": [], "programme_ids": [], "fetched": 0}
+    if not isinstance(meta, dict):
+        return {"ids": [], "keys": {}, "wanted_keys": [], "programme_ids": [], "fetched": 0}
+    return meta
+
+
+def wanted_epg(provider_id):
+    """Provider EPG channel ids and name keys needed by the favorites.
+
+    Channels without an ``epg_channel_id`` in the catalogue are matched by name
+    against the provider XMLTV ``display-name`` (e.g. "PRIME: DAS ERSTE ᴿᴬᵂ")."""
+    from e2proxy.favorites import load_favorites, normalize_ref, source_refs
+    from e2proxy.logos import logo_key
+
+    prefix = f"iptv:{provider_id}:"
+    ids, keys = set(), set()
+    for favorite in load_favorites():
+        refs = [normalize_ref(favorite.get("ref", "")), *source_refs(favorite)]
+        for ref in dict.fromkeys(refs):
+            if not ref.startswith(prefix):
+                continue
+            row = get_live_item(provider_id, ref[len(prefix):])
+            if not row:
+                continue
+            if row.get("epg_id"):
+                ids.add(row["epg_id"])
+            else:
+                keys.update(k for k in (logo_key(row["name"]), logo_key(favorite.get("name")))
+                            if k)
+    return ids, keys
+
+
+def _xmltv_time(value):
+    try:
+        stamp = datetime.strptime(value[:14], "%Y%m%d%H%M%S")
+    except (TypeError, ValueError):
+        return None
+    offset = (value or "")[14:].strip()
+    if re.fullmatch(r"[+-]\d{4}", offset):
+        sign = 1 if offset[0] == "+" else -1
+        stamp -= sign * timedelta(hours=int(offset[1:3]), minutes=int(offset[3:5]))
+    return stamp.replace(tzinfo=timezone.utc).timestamp()
+
+
+def _fetch_epg(provider, wanted=None):
+    """Stream the provider XMLTV and keep only the favorites' channels.
+
+    Up to ``MAX_EPG_DOWNLOAD`` decompressed bytes are validated and parsed
+    incrementally; the stored file holds at most ``MAX_EPG`` bytes of the wanted
+    channels and programmes that have not ended more than 12 h ago."""
+    from e2proxy.logos import logo_key
+
+    ids, keys = wanted if wanted is not None else wanted_epg(provider["id"])
     request = _epg_request(provider)
     target = epg_path(provider["id"])
     os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
     fd, temp = tempfile.mkstemp(prefix=".epg-", dir=os.path.dirname(target))
+    kept_ids, candidates, programme_ids = set(ids), {}, set()
+    # Some providers reuse a placeholder id (e.g. "TS" for 400+ channels); a name
+    # match to it would show a dummy guide. Real ids share only a few variants.
+    names_of, ambiguous = {}, set()
+    cutoff = time.time() - EPG_KEEP_PAST
     try:
         parser = expat.ParserCreate()
         parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
@@ -585,8 +658,57 @@ def _fetch_epg(provider):
         parser.StartDoctypeDeclHandler = doctype
         parser.EntityDeclHandler = reject_entity
         parser.ExternalEntityRefHandler = reject_entity
+        pull = ET.XMLPullParser(events=("start", "end"))
+        state = {"root": None, "programmes": 0, "kept": 0, "written": 0}
+
+        def write(out, text):
+            data = text.encode("utf-8")
+            state["written"] += len(data)
+            if state["written"] > MAX_EPG:
+                raise CatalogueError("epg_too_large", limit_bytes=MAX_EPG)
+            out.write(data)
+
+        def drain(out):
+            for event, elem in pull.read_events():
+                if state["root"] is None:
+                    if event != "start" or elem.tag != "tv":
+                        raise CatalogueError("invalid_xml_root")
+                    state["root"] = elem
+                    continue
+                if event != "end" or elem.tag not in ("channel", "programme"):
+                    continue
+                if elem.tag == "channel":
+                    ident = elem.get("id", "")
+                    names = [logo_key(name.text) for name in elem.iterfind("display-name")]
+                    seen = names_of.setdefault(ident, set())
+                    if ident not in ambiguous:
+                        seen.update(hash(key) for key in names)
+                    if len(seen) > EPG_SHARED_ID_NAMES and ident not in ambiguous:
+                        ambiguous.add(ident)
+                        seen.clear()
+                        if ident not in ids:
+                            kept_ids.discard(ident)
+                    if keys and ident not in ambiguous:
+                        for key in names:
+                            if key in keys:
+                                candidates.setdefault(key, []).append(ident)
+                                kept_ids.add(ident)
+                    if ident in kept_ids:
+                        elem.tail = None
+                        write(out, "  " + ET.tostring(elem, encoding="unicode") + "\n")
+                else:
+                    state["programmes"] += 1
+                    stop = _xmltv_time(elem.get("stop") or elem.get("start"))
+                    if elem.get("channel") in kept_ids and (stop is None or stop >= cutoff):
+                        state["kept"] += 1
+                        programme_ids.add(elem.get("channel"))
+                        elem.tail = None
+                        write(out, "  " + ET.tostring(elem, encoding="unicode") + "\n")
+                state["root"].clear()
+
         with os.fdopen(fd, "wb") as out, \
-             urllib.request.build_opener(iptv.NoRedirect).open(request, timeout=15) as response:
+             urllib.request.build_opener(iptv.NoRedirect).open(request, timeout=30) as response:
+            out.write(b'<?xml version="1.0" encoding="UTF-8"?>\n<tv>\n')
             stream = gzip.GzipFile(fileobj=response) if response.headers.get("Content-Encoding", "").lower() == "gzip" else response
             total = 0
             while True:
@@ -594,40 +716,86 @@ def _fetch_epg(provider):
                 if not chunk:
                     break
                 total += len(chunk)
-                if total > MAX_EPG:
-                    raise CatalogueError("epg_too_large", limit_bytes=MAX_EPG)
+                if total > MAX_EPG_DOWNLOAD:
+                    raise CatalogueError("epg_too_large", limit_bytes=MAX_EPG_DOWNLOAD)
                 if b"\x00" in chunk:
                     raise CatalogueError("invalid_encoding")
                 try:
                     parser.Parse(chunk, False)
-                except expat.ExpatError as exc:
-                    raise CatalogueError("invalid_xml", line=exc.lineno, column=exc.offset) from exc
-                out.write(chunk)
+                    pull.feed(chunk)
+                    drain(out)
+                except (expat.ExpatError, ET.ParseError) as exc:
+                    line, column = getattr(exc, "lineno", None), getattr(exc, "offset", None)
+                    if isinstance(exc, ET.ParseError):
+                        line, column = exc.position
+                    raise CatalogueError("invalid_xml", line=line, column=column) from exc
             try:
                 parser.Parse(b"", True)
-            except expat.ExpatError as exc:
-                raise CatalogueError("invalid_xml", line=exc.lineno, column=exc.offset) from exc
-        root = None
-        programmes = 0
-        for event, elem in ET.iterparse(temp, events=("start", "end")):
-            if root is None:
-                if event != "start" or elem.tag != "tv":
-                    raise CatalogueError("invalid_xml_root")
-                root = elem
-            if event == "end" and elem.tag == "programme":
-                programmes += 1
-                root.clear()
-            elif event == "end" and elem.tag == "channel":
-                root.clear()
-        if not programmes:
+                pull.close()
+                drain(out)
+            except (expat.ExpatError, ET.ParseError) as exc:
+                raise CatalogueError("invalid_xml") from exc
+            if state["root"] is None:
+                raise CatalogueError("invalid_xml_root")
+            out.write(b"</tv>\n")
+        if not state["programmes"]:
             raise CatalogueError("empty_epg")
         if not _same_account(provider):
             raise CatalogueError("account_changed")
+        matched = {}
+        for key, idents in candidates.items():
+            usable = [ident for ident in idents if ident not in ambiguous]
+            if usable:
+                matched[key] = usable[0]
+        meta = {"ids": sorted(kept_ids), "keys": matched, "wanted_keys": sorted(keys),
+                "programme_ids": sorted(programme_ids), "fetched": int(time.time())}
+        meta_temp = temp + ".json"
+        with open(meta_temp, "w", encoding="utf-8") as f:
+            json.dump(meta, f)
         os.replace(temp, target)
-        return total, programmes
+        os.replace(meta_temp, epg_meta_path(provider["id"]))
+        return total, state["kept"]
     finally:
-        if os.path.exists(temp):
-            os.unlink(temp)
+        for path in (temp, temp + ".json"):
+            if os.path.exists(path):
+                os.unlink(path)
+
+
+def refresh_provider_epg(force=False):
+    """Refresh the filtered EPG of every provider with IPTV favorites.
+
+    Skipped while the stored file is younger than ``EPG_MAX_AGE`` and already
+    covers all wanted channels; failures keep the previous file."""
+    refreshed = 0
+    for provider in iptv.get_providers():
+        provider_id = provider["id"]
+        try:
+            ids, keys = wanted_epg(provider_id)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            log.warning("IPTV EPG provider=%s skipped: %s", provider_id, exc)
+            continue
+        if not ids and not keys:
+            continue
+        meta = load_epg_meta(provider_id)
+        fresh = (os.path.isfile(epg_path(provider_id))
+                 and time.time() - meta.get("fetched", 0) < EPG_MAX_AGE
+                 and ids <= set(meta.get("ids", []))
+                 and keys <= set(meta.get("wanted_keys", [])))
+        if fresh and not force:
+            continue
+        started = time.monotonic()
+        try:
+            total, kept = _fetch_epg(provider, (ids, keys))
+        except (OSError, ValueError, UnicodeError, HTTPException, ET.ParseError, EOFError,
+                zlib.error) as exc:
+            reason, details = _failure(exc)
+            log.warning("IPTV EPG refresh failed provider=%s reason=%s details=%s",
+                        provider_id, reason, json.dumps(details, sort_keys=True))
+            continue
+        refreshed += 1
+        log.info("IPTV EPG refreshed provider=%s bytes=%d programmes=%d duration_s=%.1f",
+                 provider_id, total, kept, time.monotonic() - started)
+    return refreshed
 
 
 def _inspect(provider):

@@ -902,13 +902,6 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
       <div class="action-grid">
 
         <div class="action-card">
-          <div class="action-card-title">🖼 <span data-i18n="set.update_logos_card">Update logos</span></div>
-          <div class="action-card-desc" data-i18n="set.update_logos_hint">Reloads all channel logos into the local cache.</div>
-          <div class="action-feedback" id="fb-logos"></div>
-          <button class="btn" onclick="doAction('/logos/refresh', 'fb-logos', 'Logos werden geladen…', 'Logos aktualisiert ✓')"><span data-i18n="maint.execute">Execute</span></button>
-        </div>
-
-        <div class="action-card">
           <div class="action-card-title">📋 <span data-i18n="set.reload_channels">Reload channel list</span></div>
           <div class="action-card-desc" data-i18n="set.reload_channels_hint">Reloads all channels and bouquets from the receiver.</div>
           <div class="action-feedback" id="fb-channels"></div>
@@ -1037,23 +1030,7 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
       </details>
       <div class="log-box" id="log-box">Logs werden geladen…</div>
     </div>
-
-    <div class="card">
-      <div class="card-title">🖼 <span data-i18n="set.fav_logos">Favorite logos</span></div>
-      <p class="card-desc" data-i18n="set.fav_logos_hint">Set a custom logo for each favorite — upload an image or enter a URL. The image is converted to the correct format automatically. Reset falls back to the automatic logo.</p>
-      <div class="flex" style="margin-bottom:12px">
-        <button class="btn" onclick="loadFavLogos()">↻ <span data-i18n="common.refresh">Refresh</span></button>
-        <span class="action-feedback" id="fav-logo-fb"></span>
-      </div>
-      <div id="fav-logo-list" style="display:flex;flex-direction:column;gap:8px">
-        <span style="color:var(--muted);font-size:11px;font-family:monospace" data-i18n="common.loading">Loading…</span>
-      </div>
-    </div>
-
-    <div id="logo-modal" onclick="closeLogoModal()" style="display:none;position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.8);align-items:center;justify-content:center;flex-direction:column;gap:12px;cursor:zoom-out">
-      <img id="logo-modal-img" src="" alt="" style="max-width:80vw;max-height:75vh;object-fit:contain;background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:10px;box-shadow:0 8px 40px rgba(0,0,0,0.6)">
-      <div id="logo-modal-name" style="color:#fff;font-family:monospace;font-size:13px"></div>
-    </div>
+    <p class="card-desc"><span data-i18n="set.logos_moved">Channel logos and EPG links are managed on the IPTV page:</span> <a href="/iptv?tab=logos" data-i18n="hub.logos">Logos & EPG</a></p>
 
   </div>
 
@@ -1142,16 +1119,6 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
     <div class="card">
       <div class="card-title">📋 <span data-i18n="set.epg_run_log">EPG Run Log</span></div>
       <div class="log-box" id="epg-log">Noch kein Run ausgeführt.</div>
-    </div>
-
-    <div class="card">
-      <div class="card-title">🖼 <span data-i18n="set.logo_check_card">Logo Check</span></div>
-      <p class="card-desc" data-i18n="set.logo_check_hint">Checks whether the favorite channel logos are reachable.</p>
-      <div class="flex">
-        <button class="btn" onclick="checkLogos()">🔍 Logos prüfen</button>
-        <span class="action-feedback" id="logo-check-fb"></span>
-      </div>
-      <div id="logo-broken" style="margin-top:10px;"></div>
     </div>
 
   </div>
@@ -1432,7 +1399,7 @@ function switchTab(name, btn) {{
   document.getElementById('tab-' + name).classList.add('active');
   const tabBtn = btn || (typeof event !== 'undefined' && event.currentTarget) || null;
   if (tabBtn && tabBtn.closest) tabBtn.closest('.tab-btn').classList.add('active');
-  if (name === 'maintenance') {{ refreshLogs(); initApiLogToggle(); initMaintNotify(); loadFavLogos(); loadStreamInfo(); loadInterfaces(); }}
+  if (name === 'maintenance') {{ refreshLogs(); initApiLogToggle(); initMaintNotify(); loadStreamInfo(); loadInterfaces(); }}
   else {{
     if (_logPollTimer) {{ clearInterval(_logPollTimer); _logPollTimer = null; }}
     if (_apiLogPollTimer) {{ clearInterval(_apiLogPollTimer); _apiLogPollTimer = null; }}
@@ -2498,7 +2465,7 @@ function copyUrl(btn, url) {{
 }}
 
 // Logs beim Start laden wenn Maintenance-Tab aktiv
-if (document.getElementById('tab-maintenance').classList.contains('active')) {{ refreshLogs(); initApiLogToggle(); initMaintNotify(); loadFavLogos(); loadStreamInfo(); loadInterfaces(); }}
+if (document.getElementById('tab-maintenance').classList.contains('active')) {{ refreshLogs(); initApiLogToggle(); initMaintNotify(); loadStreamInfo(); loadInterfaces(); }}
 
 // ── Recording ─────────────────────────────────────────
 let _quickRecId = null;
@@ -3485,115 +3452,6 @@ function testRxAlerts() {{
   }}).catch(() => {{ fb.textContent = '✗ Fehler'; }});
 }}
 
-function checkLogos() {{
-  const fb = document.getElementById('logo-check-fb');
-  fb.textContent = 'Prüfe Logos…';
-  fetch('/api/logos/check').then(r => r.json()).then(d => {{
-    fb.textContent = d.count === 0 ? 'Alle Logos OK ✓' : (d.count + ' Logo(s) mit Problemen');
-    const box = document.getElementById('logo-broken');
-    if (d.broken && d.broken.length) {{
-      box.innerHTML = d.broken.map(b => '<div style="font-size:11px;color:var(--amber);font-family:monospace">⚠ ' + b.name + ' — ' + b.reason + '</div>').join('');
-    }} else {{
-      box.innerHTML = '';
-    }}
-  }}).catch(() => {{ fb.textContent = '✗ Fehler'; }});
-}}
-
-// ── Favoriten-Logos bearbeiten ─────────────────────────────
-function loadFavLogos() {{
-  const box = document.getElementById('fav-logo-list');
-  if (!box) return;
-  const fb = document.getElementById('fav-logo-fb');
-  if (fb) fb.textContent = '';
-  fetch('/api/favorites/logos').then(r => r.json()).then(d => {{
-    if (!d.ok || !d.logos || !d.logos.length) {{
-      box.innerHTML = '<span style="color:var(--muted);font-size:11px;font-family:monospace">' + t('set.fav_logos_empty') + '</span>';
-      return;
-    }}
-    box.innerHTML = d.logos.map(function(l) {{
-      const nm = String(l.name).replace(/"/g, '&quot;');
-      const badge = l.custom ? '<span style="font-size:9px;color:var(--accent);border:1px solid var(--accent);border-radius:3px;padding:1px 4px;margin-left:6px">' + t('set.fav_logos_custom') + '</span>' : '';
-      const noPlex = l.plex_ok === false ? '<span title="' + t('set.fav_logos_no_plex_tip') + '" style="font-size:9px;color:var(--amber);border:1px solid var(--amber);border-radius:3px;padding:1px 4px;margin-left:6px">' + t('set.fav_logos_no_plex') + '</span>' : '';
-      const resetBtn = l.custom ? '<button class="btn" style="font-size:10px" data-name="' + nm + '" onclick="resetFavLogo(this)">↺ ' + t('set.reset') + '</button>' : '';
-      const img = l.logo_url
-        ? '<img src="' + l.logo_url + '" title="' + t('set.fav_logos_zoom') + '" onclick="showLogoModal(this.src, this.dataset.nm)" data-nm="' + nm + '" style="width:52px;height:32px;object-fit:contain;background:var(--surface2);border:1px solid var(--border);border-radius:4px;cursor:zoom-in" onerror="this.style.opacity=0.2">'
-        : '<div style="width:52px;height:32px;background:var(--surface2);border:1px solid var(--border);border-radius:4px"></div>';
-      return '<div class="fav-logo-row" data-name="' + nm + '" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;border:1px solid var(--border);border-radius:6px;padding:6px 8px;background:var(--surface)">' +
-        img +
-        '<div style="min-width:150px;flex:0 0 auto;font-size:12px">' + l.name + badge + noPlex + '</div>' +
-        '<input type="text" class="input logo-url-inp" placeholder="' + t('set.fav_logos_url_ph') + '" style="flex:1;min-width:180px;font-size:11px">' +
-        '<button class="btn" style="font-size:10px" onclick="setFavLogoUrl(this)">' + t('set.fav_logos_save_url') + '</button>' +
-        '<label class="btn" style="font-size:10px;cursor:pointer">📁 ' + t('set.fav_logos_upload') + '<input type="file" accept="image/*" style="display:none" onchange="uploadFavLogo(this)"></label>' +
-        resetBtn +
-      '</div>';
-    }}).join('');
-  }}).catch(() => {{ box.innerHTML = '<span style="color:var(--amber);font-size:11px">✗ Fehler</span>'; }});
-}}
-
-function _favLogoResult(ok, msg) {{
-  const fb = document.getElementById('fav-logo-fb');
-  if (fb) fb.textContent = ok ? ('✓ ' + t('set.fav_logos_done')) : ('✗ ' + (msg || 'Fehler'));
-  try {{ showToast(ok ? t('set.fav_logos_done') : (msg || 'Fehler'), ok ? 'success' : 'error'); }} catch(e) {{}}
-}}
-
-function showLogoModal(src, name) {{
-  const m = document.getElementById('logo-modal');
-  if (!m || !src) return;
-  document.getElementById('logo-modal-img').src = src;
-  document.getElementById('logo-modal-name').textContent = name || '';
-  m.style.display = 'flex';
-}}
-
-function closeLogoModal() {{
-  const m = document.getElementById('logo-modal');
-  if (m) m.style.display = 'none';
-  const img = document.getElementById('logo-modal-img');
-  if (img) img.src = '';
-}}
-
-document.addEventListener('keydown', function(e) {{
-  if (e.key === 'Escape') closeLogoModal();
-}});
-
-function setFavLogoUrl(btn) {{
-  const row = btn.closest('.fav-logo-row');
-  const name = row.getAttribute('data-name');
-  const inp = row.querySelector('.logo-url-inp');
-  const url = (inp.value || '').trim();
-  if (!url) {{ _favLogoResult(false, t('set.fav_logos_need_url')); return; }}
-  const fb = document.getElementById('fav-logo-fb');
-  if (fb) fb.textContent = t('set.fav_logos_working');
-  fetch('/api/favorites/logo', {{method:'POST', headers:{{'Content-Type':'application/json'}}, body: JSON.stringify({{name: name, url: url}})}})
-    .then(r => r.json()).then(d => {{ _favLogoResult(d.ok, d.message); loadFavLogos(); }})
-    .catch(() => _favLogoResult(false));
-}}
-
-function uploadFavLogo(input) {{
-  const row = input.closest('.fav-logo-row');
-  const name = row.getAttribute('data-name');
-  const file = input.files && input.files[0];
-  if (!file) return;
-  if (file.size > 8 * 1024 * 1024) {{ _favLogoResult(false, t('set.fav_logos_too_big')); input.value = ''; return; }}
-  const fb = document.getElementById('fav-logo-fb');
-  if (fb) fb.textContent = t('set.fav_logos_working');
-  const reader = new FileReader();
-  reader.onload = function() {{
-    fetch('/api/favorites/logo', {{method:'POST', headers:{{'Content-Type':'application/json'}}, body: JSON.stringify({{name: name, data: reader.result}})}})
-      .then(r => r.json()).then(d => {{ _favLogoResult(d.ok, d.message); loadFavLogos(); }})
-      .catch(() => _favLogoResult(false));
-    input.value = '';
-  }};
-  reader.readAsDataURL(file);
-}}
-
-function resetFavLogo(btn) {{
-  const name = btn.getAttribute('data-name');
-  const fb = document.getElementById('fav-logo-fb');
-  if (fb) fb.textContent = t('set.fav_logos_working');
-  fetch('/api/favorites/logo/reset', {{method:'POST', headers:{{'Content-Type':'application/json'}}, body: JSON.stringify({{name: name}})}})
-    .then(r => r.json()).then(d => {{ _favLogoResult(d.ok, d.message); loadFavLogos(); }})
-    .catch(() => _favLogoResult(false));
-}}
 </script>
 """ 
     if iptv_mode:

@@ -194,6 +194,26 @@ favorites, folders and alternative sources. Settings no longer contains IPTV
 controls; the old URLs `/favorites` and `/settings/senders` redirect (302) to
 `/iptv?tab=channels`. The e2proxy logo on every page links back to the main page.
 
+### Logos & EPG for IPTV channels (v8.7)
+
+**/iptv?tab=logos** lists every favorite with its logo and EPG status (the
+logo tools formerly under Settings → Maintenance live here now).
+
+- **Logos:** click a logo to pick one of the existing logos (cache, database or
+  uploads). The choice is stored as an alias in `/data/logo_aliases.json`, so an
+  image exists only once. Without an alias, e2proxy matches names
+  automatically (provider prefixes, `HD`/`RAW` suffixes and punctuation are
+  ignored, e.g. `PRIME: DAS ERSTE ᴿᴬᵂ` → `Das Erste HD`), falling back to the
+  favorite's display name. Upload/URL/reset still work per channel. The Xtream
+  gateway now sends these logos as `stream_icon` to Jellyfin.
+- **EPG:** **EPG source…** links an IPTV favorite to the guide of a SAT channel
+  (stored as `epg_ref` on the favorite). Priority for IPTV channels:
+  provider XMLTV (Xtream) → linked SAT guide → online EPG. The provider XMLTV is
+  downloaded during the EPG run (streamed, ≤ 256 MiB, at most every 20 h, never at
+  start-up) and filtered to the favorites' channels and to programmes not yet
+  ended (stored in `/data/iptv_epg/`). The online EPG is only used if an online
+  XMLTV URL is configured.
+
 **▶ Preview** (catalogue movies, selected movies and individual episodes) plays a
 title in the browser through `/iptv/preview?provider=…&kind=movie|episode&id=…&ext=…`.
 It uses one provider connection under the same limit as Plex (busy → HTTP 503 within
@@ -722,6 +742,11 @@ Static analysis has limits — it finds missing functions and broken syntax, not
 | `/api/favorites/logos` | GET | Favorite logos overview (name, ref, current + auto URL, custom flag, `plex_ok`) |
 | `/api/favorites/logo` | POST | Set a custom favorite logo (`{name, url}` or `{name, data}` base64) — converted to PNG |
 | `/api/favorites/logo/reset` | POST | Remove custom logo, fall back to automatic (`{name}`) |
+| `/api/channel-media` | GET | Favorites with logo origin (alias/db/match/none) and EPG status |
+| `/api/channel-media/logos` | GET | All available logos for the picker |
+| `/api/channel-media/logo-alias` | POST | Assign an existing logo (`{name, target}`; empty target = automatic) |
+| `/api/channel-media/epg-candidates` | GET | SAT channels with EPG (`?q=&for=`), suggestions first |
+| `/api/channel-media/epg-link` | POST | Link an IPTV favorite to a SAT guide (`{ref, epg_ref}`; empty = remove) |
 | `/api/epg/data` | GET | EPG data (28h window, JSON) |
 | `/api/epg/status` | GET | EPG update status |
 | `/epg.xml` | GET | XMLTV for Plex/Kodi |
@@ -986,6 +1011,8 @@ sum by (kind) (count_over_time({container="e2proxy"} |= `DIAG event=ffmpeg_issue
 | `/data/tvdb_cache.json` | TVDB series cache |
 | `/data/logos/` | Channel logo cache |
 | `/data/custom_logos/` | Manually set favorite logos (uploaded/URL, PNG-converted) |
+| `/data/logo_aliases.json` | Logo assignments chosen in IPTV → Logos & EPG (channel → existing logo) |
+| `/data/iptv_epg/` | Filtered provider XMLTV per IPTV provider plus `.json` metadata |
 | `/data/custom_logo_sources.json` | Public source URL per custom logo (used in XMLTV for Plex) |
 | `/data/logo_server.key` | Private key for stable opaque logo URLs; included in configuration backups |
 | `/data/recorder/` | Recorder series rules + recordings (`series.json`, `recordings.json`) |

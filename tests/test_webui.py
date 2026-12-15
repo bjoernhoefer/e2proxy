@@ -16,20 +16,22 @@ def _pages():
     from e2proxy.webui.page_epg import build_epg_browser
     from e2proxy.webui.page_settings import build_settings_ui
     from e2proxy.webui.page_iptv import build_iptv_ui
+    from e2proxy.webui.page_channel_media import build_channel_media_ui
     return {"main": lambda: build_web_ui([]), "help": build_help_ui,
             "favorites": lambda: build_favorites_ui([]),
             "epg": build_epg_browser,
             "settings": build_settings_ui, "iptv": build_iptv_ui,
-            "iptv-settings": lambda: build_settings_ui(iptv_mode=True)}
+            "iptv-settings": lambda: build_settings_ui(iptv_mode=True),
+            "iptv-logos": build_channel_media_ui}
 
 
 def test_iptv_workspace_routes_keep_shared_navigation_and_settings_isolated(server):
     from conftest import http
     for tab, control in (("vod", "vod-provider"), ("channels", "favorites-editor"),
-                         ("settings", "iptv-providers")):
+                         ("logos", "cm-list"), ("settings", "iptv-providers")):
         status, body = http(server + "/iptv?tab=" + tab)
         assert status == 200 and f'id="{control}"' in body
-        for name in ("vod", "channels", "settings"):
+        for name in ("vod", "channels", "logos", "settings"):
             assert f'href="/iptv?tab={name}"' in body
         assert 'aria-current="page"' in body
         if tab == "settings":
@@ -971,6 +973,75 @@ window.onerror = message => { document.body.dataset.uiError = message; };
     )
     assert result.returncode == 0, result.stderr[-1500:]
     assert 'data-ui-result="true,true,true,true,true"' in result.stdout, result.stdout[-3000:]
+
+
+def test_settings_maintenance_no_longer_hosts_favorite_logos():
+    html = _pages()["settings"]()
+    assert 'id="fav-logo-list"' not in html and "loadFavLogos" not in html
+    assert 'href="/iptv?tab=logos"' in html
+
+
+@pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
+                    reason="headless Chrome/Chromium not installed")
+def test_channel_media_logo_picker_and_epg_link_in_browser(tmp_path):
+    from e2proxy.webui.page_channel_media import build_channel_media_ui
+    stub = """
+<script>
+window.posts = [];
+localStorage.setItem('e2proxy-lang', 'en');
+window.fetch = async (url, options) => {
+  let data = {ok:true};
+  if (options && options.method === 'POST') window.posts.push([url, JSON.parse(options.body)]);
+  else if (url === '/api/channel-media') data.channels = [
+    {ref:'iptv:p:1', name:'DAS ERSTE <b>', channel_name:'PRIME: DAS ERSTE', iptv:true,
+     provider_epg_id:'', logo_url:'', logo_origin:'none', logo_name:'PRIME: DAS ERSTE',
+     custom:false, plex_ok:false, epg_ref:'', epg_ref_name:'', has_epg:false},
+    {ref:'1:0:1:A', name:'Das Erste HD', channel_name:'Das Erste HD', iptv:false,
+     provider_epg_id:'', logo_url:'/logos/x.png', logo_origin:'database', logo_name:'Das Erste HD',
+     custom:false, plex_ok:true, epg_ref:'', epg_ref_name:'', has_epg:true}];
+  else if (url === '/api/channel-media/logos') data.logos = [
+    {name:'Das Erste HD', custom:false, url:'data:image/gif;base64,R0lGODlhAQABAAAAACw='}];
+  else if (url.startsWith('/api/channel-media/epg-candidates')) data.channels = [
+    {ref:'1:0:1:A', name:'Das Erste HD', has_epg:true, favorite:true, suggested:true}];
+  return {ok:true, json:async () => data};
+};
+</script>
+"""
+    probe = """
+<script>
+(async () => {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  await wait(100);
+  const rows = document.querySelectorAll('.cm-row');
+  const safe = rows.length === 2 && !document.querySelector('#cm-list b');
+  rows[0].querySelector('.cm-logo').click();
+  await wait(100);
+  document.querySelector('#cm-logo-grid .tile').click();
+  await wait(100);
+  rows[0].querySelector('.cm-epg').click();
+  await wait(100);
+  const suggested = document.querySelector('#cm-epg-list .cm-candidate');
+  suggested.click();
+  await wait(100);
+  document.getElementById('cm-missing-only').click();
+  const filtered = document.querySelectorAll('.cm-row').length === 1;
+  document.body.dataset.uiResult = [safe, JSON.stringify(window.posts), filtered].join('|');
+})();
+</script>
+"""
+    page = tmp_path / "channel-media.html"
+    page.write_text(build_channel_media_ui().replace("</head>", stub + "</head>")
+                    .replace("</body>", probe + "</body>"), encoding="utf-8")
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    result = subprocess.run(
+        [browser, "--headless", "--no-sandbox", "--disable-gpu",
+         f"--user-data-dir={tmp_path / 'chrome'}", "--virtual-time-budget=3000",
+         "--dump-dom", page.as_uri()], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr[-1500:]
+    expected = ('true|[[&quot;/api/channel-media/logo-alias&quot;,{&quot;name&quot;:&quot;PRIME: DAS ERSTE'
+                '&quot;,&quot;target&quot;:&quot;Das Erste HD&quot;}],[&quot;/api/channel-media/epg-link'
+                '&quot;,{&quot;ref&quot;:&quot;iptv:p:1&quot;,&quot;epg_ref&quot;:&quot;1:0:1:A&quot;}]]|true')
+    assert f'data-ui-result="{expected}"' in result.stdout, result.stdout[-3000:]
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node not installed")

@@ -46,7 +46,7 @@ def check_health():
 
 def check_ui():
     for path in ("/", "/settings", "/epg-browser", "/iptv",
-                 "/iptv?tab=channels", "/iptv?tab=settings"):
+                 "/iptv?tab=channels", "/iptv?tab=logos", "/iptv?tab=settings"):
         status, body = get(path, timeout=15)
         assert status == 200 and "</html>" in body.lower(), f"{path}: {status}"
         if path == "/":
@@ -60,8 +60,10 @@ def check_ui():
                 "Plex compatibility warning missing"
         assert '<a class="logo" href="/"' in body, f"{path}: logo does not link home"
         if path.startswith("/iptv"):
-            for tab in ("vod", "channels", "settings"):
+            for tab in ("vod", "channels", "logos", "settings"):
                 assert f'href="/iptv?tab={tab}"' in body, "IPTV workspace navigation missing"
+        if path == "/iptv?tab=logos":
+            assert 'id="cm-logo-dialog"' in body and 'id="cm-epg-dialog"' in body, "logo/EPG picker missing"
         if path == "/settings":   # v5.2/5.3: only receiver roles Stream / Record
             assert "applyReceiverRoles" in body and ">Record</th>" in body, "receiver roles missing"
             assert "<th>Default</th>" not in body, "legacy Default column still shown"
@@ -356,22 +358,48 @@ def check_iptv_xmltv():
             return Response(self.payload)
 
     provider = {"id": "test", "url": "https://example.invalid", "username": "u", "password": "p"}
-    safe = b'<!DOCTYPE tv SYSTEM "xmltv.dtd"><tv><programme><title>News</title></programme></tv>'
+    safe = (b'<!DOCTYPE tv SYSTEM "xmltv.dtd"><tv>'
+            b'<channel id="ard.de"><display-name>Das Erste HD</display-name></channel>'
+            b'<channel id="other"><display-name>Other</display-name></channel>'
+            b'<programme channel="other" stop="20991231000000 +0000"><title>X</title></programme>'
+            b'<programme channel="ard.de" stop="20991231000000 +0000"><title>News</title>'
+            b'</programme><programme channel="ard.de" stop="20000101000000 +0000">'
+            b'<title>Old</title></programme></tv>')
     unsafe = b'<!DOCTYPE tv [<!ENTITY x "x">]><tv><programme>&x;</programme></tv>'
     with tempfile.TemporaryDirectory() as d, \
          patch.object(iptv, "DATA_DIR", d), \
          patch.object(iptv_catalog, "_same_account", return_value=True):
+        # Name matching: catalogue channel without epg id, display name with prefix/suffix.
+        wanted = (set(), {"daserste"})
         with patch.object(iptv_catalog.urllib.request, "build_opener", return_value=Opener(safe)):
-            assert iptv_catalog._fetch_epg(provider)[1] == 1
+            assert iptv_catalog._fetch_epg(provider, wanted)[1] == 1
         with patch.object(iptv_catalog.urllib.request, "build_opener", return_value=Opener(unsafe)):
             try:
-                iptv_catalog._fetch_epg(provider)
+                iptv_catalog._fetch_epg(provider, wanted)
             except iptv_catalog.CatalogueError as exc:
                 assert exc.reason == "xml_dtd"
             else:
                 raise AssertionError("Internal DTD was accepted")
         with open(iptv_catalog.epg_path(provider["id"]), "rb") as cached:
-            assert cached.read() == safe
+            stored = cached.read()
+        assert b"News" in stored and b">X<" not in stored and b"Old" not in stored, stored
+        assert iptv_catalog.load_epg_meta("test")["keys"] == {"daserste": "ard.de"}
+
+
+def check_channel_media():
+    """Synthetic: name matching and the IPTV EPG priority, no persistent data."""
+    from e2proxy import epg
+    from e2proxy.logos import logo_key
+
+    assert logo_key("PRIME: DAS ERSTE ᴿᴬᵂ") == logo_key("Das Erste HD") == "daserste"
+    favorites = [{"ref": "iptv:p:1", "name": "A", "epg_ref": "1:0:1:A:"},
+                 {"ref": "iptv:p:2", "name": "B", "epg_ref": "1:0:1:A:"}]
+    events = {"1:0:1:A:": [{"begin_timestamp": 1, "duration_sec": 60, "title": "SAT"}]}
+    with patch.object(epg, "load_favorites", return_value=favorites):
+        linked = epg.apply_epg_links(events, covered={"iptv:p:2"})
+    assert linked.get("iptv:p:1") == events["1:0:1:A:"] and "iptv:p:2" not in linked
+    status, body = get("/api/channel-media", timeout=15)
+    assert status == 200 and json.loads(body)["ok"], f"channel-media API: {status}"
 
 
 def check_webui_selfcheck():
@@ -692,6 +720,7 @@ def run_checks():
               ("iptv-favorite", check_iptv_favorite), ("jellyfin", check_jellyfin_contract),
               ("xtream", check_xtream_gateway), ("jellyfin-sync", check_jellyfin_sync),
               ("iptv-catalog", check_iptv_catalog), ("iptv-xmltv", check_iptv_xmltv),
+              ("channel-media", check_channel_media),
               ("plex-lineup", check_plex_lineup), ("plex-logos", check_plex_logos),
               ("log-filter", check_log_filter),
               ("webui-selfcheck", check_webui_selfcheck), ("transcode", check_transcode),
