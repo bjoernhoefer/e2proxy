@@ -14,7 +14,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
-from e2proxy import epg, iptv, iptv_catalog, iptv_vod
+from e2proxy import channel_media, epg, iptv, iptv_catalog, iptv_vod
 from e2proxy.config import get_config
 from e2proxy.favorites import DEFAULT_FOLDER_ID, get_channel_folders, get_favorites, normalize_ref, source_refs
 from e2proxy.playlist import ref_to_tvg_id
@@ -68,6 +68,7 @@ def _live_snapshot(provider):
     favorites = get_favorites()
     categories, streams, seen, folder_ids = [], [], {}, {}
     provider_id = provider["id"] if provider else None
+    sat_names, icons = channel_media.sat_channel_names(), {}
     for folder in folders:
         if folder.get("jellyfin") is False:
             continue
@@ -108,11 +109,13 @@ def _live_snapshot(provider):
             if ident in seen and seen[ident] != key:
                 raise ValueError("Live stream identifier collision")
             seen[ident] = key
+            if favorite["ref"] not in icons:
+                icons[favorite["ref"]] = channel_media.favorite_logo_url(favorite, sat_names)
             streams.append({"stream_id": ident, "category_id": str(category_id),
                             "name": favorite.get("name") or ref,
                             # Jellyfin sorts live TV by number: export e2proxy's order, unique.
                             "num": len(streams) + 1, "stream_type": "live",
-                            "stream_icon": "", "epg_channel_id": f"e2x-{ident}",
+                            "stream_icon": icons[favorite["ref"]], "epg_channel_id": f"e2x-{ident}",
                             "tv_archive": 0, "tv_archive_duration": 0,
                             "_epg_id": ref_to_tvg_id(favorite["ref"]),
                             "_ref": ref, "_extension": extension})

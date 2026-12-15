@@ -505,9 +505,11 @@ def test_catalogue_import_search_and_failed_refresh_preserves_cache(server, iptv
             action = query.get("action", [""])[0]
             if parsed.path == "/xmltv.php":
                 payload = epg_override[0] if epg_override[0] is not None else (
-                    b'<tv><channel id="at.news"/><programme channel="at.news" '
-                    b'start="20261205120000 +0000" stop="20261205130000 +0000">'
-                    b"<title>News</title></programme></tv>")
+                    b'<tv><channel id="at.news"/><channel id="other"/>'
+                    b'<programme channel="other" start="20991205120000 +0000" '
+                    b'stop="20991205130000 +0000"><title>Other</title></programme>'
+                    b'<programme channel="at.news" start="20991205120000 +0000" '
+                    b'stop="20991205130000 +0000"><title>News</title></programme></tv>')
                 if compressed.is_set():
                     payload = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff\xff" if bad_gzip.is_set() else gzip.compress(payload)
             elif failing.is_set():
@@ -538,6 +540,7 @@ def test_catalogue_import_search_and_failed_refresh_preserves_cache(server, iptv
         _, body = http(server + "/api/iptv/providers", "POST", account)
         provider_id = json.loads(body)["provider"]["id"]
         monkeypatch.setitem(channels.channel_cache, "last_update", time.time())
+        monkeypatch.setattr(iptv_catalog, "wanted_epg", lambda pid: ({"at.news"}, set()))
 
         def refresh():
             assert http(server + "/api/iptv/catalog/inspect", "POST", {"id": provider_id})[0] == 200
@@ -573,7 +576,8 @@ def test_catalogue_import_search_and_failed_refresh_preserves_cache(server, iptv
         epg_file = iptv_catalog.epg_path(provider_id)
         with open(epg_file, "rb") as f:
             epg = f.read()
-        assert b"<title>News</title>" in epg
+        assert b"<title>News</title>" in epg and b"Other" not in epg
+        assert iptv_catalog.load_epg_meta(provider_id)["programme_ids"] == ["at.news"]
         compressed.set()
         assert refresh()["result"] is True
         external_dtd = f"http://127.0.0.1:{provider.server_port}/external.dtd".encode()
@@ -582,7 +586,8 @@ def test_catalogue_import_search_and_failed_refresh_preserves_cache(server, iptv
                 b'<!DOCTYPE tv SYSTEM "' + external_dtd + b'">',
                 b'<!DOCTYPE tv PUBLIC "-//XMLTV//DTD XMLTV 1.0//EN" "' + external_dtd + b'">'):
             epg_override[0] = (b'<?xml version="1.0"?>' + declaration +
-                               b'<tv><programme><title>News</title></programme></tv>')
+                               b'<tv><programme channel="at.news"><title>News</title>'
+                               b'</programme></tv>')
             state = refresh()
             assert state["result"] is True, state
             with open(epg_file, "rb") as f:
@@ -661,7 +666,7 @@ def test_catalogue_size_check_reuses_staged_files_after_limit_change(
         return len(payload)
 
     monkeypatch.setattr(iptv_catalog, "_download_catalogue", fake_download)
-    monkeypatch.setattr(iptv_catalog, "_fetch_epg", lambda provider: (0, 0))
+    monkeypatch.setattr(iptv_catalog, "_fetch_epg", lambda provider, wanted=None: (0, 0))
     import_kind = iptv_catalog._import_catalogue_kind
 
     def track_import(provider, kind, path):

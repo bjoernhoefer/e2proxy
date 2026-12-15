@@ -5,6 +5,7 @@ def iptv_nav(active):
     tabs = (
         ("vod", "hub.vod", "Movies & series"),
         ("channels", "hub.channels", "TV channels & favorites"),
+        ("logos", "hub.logos", "Logos & EPG"),
         ("settings", "hub.settings", "Providers & settings"),
     )
     links = "".join(

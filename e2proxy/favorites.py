@@ -135,6 +135,14 @@ def _migrate_favorites(raw):
         if "custom_name" in favorite and type(favorite["custom_name"]) is not bool:
             favorite["custom_name"] = bool(favorite["custom_name"])
             changed = True
+        if "epg_ref" in favorite:
+            epg_ref = favorite["epg_ref"]
+            if not isinstance(epg_ref, str) or not epg_ref or len(epg_ref) > 500:
+                del favorite["epg_ref"]
+                changed = True
+            elif normalize_ref(epg_ref) != epg_ref:
+                favorite["epg_ref"] = normalize_ref(epg_ref)
+                changed = True
         number = favorite.get("channel_number")
         if (not isinstance(number, int) or isinstance(number, bool)
                 or not 1 <= number <= 99999 or number in assigned_numbers):
