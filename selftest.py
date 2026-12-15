@@ -247,6 +247,7 @@ def check_xtream_gateway():
         query = "?username=gateway&password=gateway-test&action="
         live_streams = call("/player_api.php" + query + "get_live_streams").data
         assert [item["name"] for item in live_streams] == ["News"], "disabled favorite/folder exposed"
+        assert live_streams[0]["num"] == 1, "live number does not follow e2proxy order"
         live = live_streams[0]
         movie = call("/player_api.php" + query + "get_vod_streams").data[0]
         show = call("/player_api.php" + query + "get_series").data[0]

@@ -120,6 +120,22 @@ def test_xtream_exports_enabled_folders_and_selected_favorites(server, gateway):
     assert len(_api(server, "get_live_streams")[1]) == 2
 
 
+def test_xtream_live_numbers_follow_e2proxy_order(server, gateway):
+    folders, favorites = gateway[2], gateway[3]
+    favorites[:] = [
+        {"ref": f"1:0:1:{name}:", "name": name, "channel_number": number, "folders": ["sat"]}
+        for name, number in [("ZDF", 34), ("PULS 4", 35), ("FOX", 29), ("News", 7)]]
+    favorites[-1]["folders"].append("iptv")
+    status, streams = _api(server, "get_live_streams")
+    assert status == 200
+    assert [(s["name"], s["num"]) for s in streams] == [
+        ("ZDF", 1), ("PULS 4", 2), ("FOX", 3), ("News", 4), ("News", 5)]
+    favorites.insert(0, favorites.pop(2))
+    folders.reverse()
+    assert [(s["name"], s["num"]) for s in _api(server, "get_live_streams")[1]] == [
+        ("News", 1), ("FOX", 2), ("ZDF", 3), ("PULS 4", 4), ("News", 5)]
+
+
 def test_xtream_live_redirects_sat_and_iptv_without_media_proxy(server, gateway):
     _, categories = _api(server, "get_live_categories")
     for category in categories:

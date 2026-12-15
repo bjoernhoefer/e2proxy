@@ -278,7 +278,13 @@ channels** has two areas:
   *selected channels only*). Changes are stored with 💾; an "unsaved changes"
   marker shows pending edits.
 
-Channel numbers and EPG identities stay stable. Favorites that existed before
+EPG identities and Jellyfin channel IDs stay stable. Since v8.6 the gateway
+numbers live channels 1, 2, 3, … in e2proxy order (folder order, then the
+favorite order within each folder); Jellyfin sorts its channel list and guide
+by that number, so drag-and-drop order in e2proxy becomes Jellyfin's order after
+the next guide refresh. Plex and M3U keep the stable per-favorite channel
+numbers. Disable the Xtream Library option "number by category" so the numbers
+are used unchanged. Favorites that existed before
 v8.0 start selected, so nothing disappears on update; newly added favorites
 start unselected. Excluded channels stay available everywhere else (WebUI,
 Plex, M3U). Jellyfin picks up changes on its next live-TV/guide refresh; with
