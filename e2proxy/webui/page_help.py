@@ -94,6 +94,12 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v8.9</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-15</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Favoriten-Aktualisierung nachvollziehbar:</b> XML-/JSON-Sender- und Bouquetlisten dürfen nicht mehr per HTTP zwischengespeichert werden. „OpenWebif LIST“ protokolliert Geräte-IP, Port und Listenkennung, damit fehlende Abrufe eines zweiten Players sichtbar werden. Jede Antwort verwendet einen Favoriten-Snapshot; der XML-Vollabgleich enthält die Favoriten auch bei leerer Receiver-Bouquetliste im richtigen verschachtelten Format. Regressionstests und der isolierte Container-Selftest prüfen die Aktualisierung für zwei Clients. Hintergrund: Der zweite Player zeigte direkt auf den SAT-Receiver statt auf e2proxy. Nach der IP-Korrektur kam ein neuer Abruf der 35 Favoriten an. Dream Player verwaltet seine Senderdaten lokal: Dort Sender/Bouquets aktualisieren (nicht nur EPG) und automatische Senderaktualisierung aktivieren, soweit unterstützt. Ein Server kann eine App ohne neuen Listenabruf nicht aktualisieren.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v8.8</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-15</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Jellyfin: kein doppelter Sender und kein doppeltes EPG mehr.</b> Vor jedem „Refresh Guide“ leert e2proxy jetzt den Live-TV-Cache des Xtream-Library-Plugins, und der zweite Lauf wartet, bis Jellyfins eigene Kopie des EPGs (1 Stunde zwischengespeichert) abgelaufen ist – nach einer Senderänderung also bis zu ~1 Stunde. Grund: Plugin (30 min) und Jellyfin (60 min) lieferten beim Refresh noch das alte EPG; nach dem Einfügen von HGTV ordnete Jellyfin den neuen Sender Nr. 4 über die alte Nummer Kabel 1 zu (Logo und EPG von Kabel 1 doppelt). Doppelt gelistete Sendungen des Anbieter-EPGs (gleicher Titel, Start wenige Sekunden versetzt) werden verworfen. Ein neu hinzugefügter IPTV-Sender mit verknüpftem SAT-EPG bekommt dessen Programm im Gateway sofort, nicht erst nach dem nächsten EPG-Lauf.</div>
