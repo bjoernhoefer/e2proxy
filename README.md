@@ -308,7 +308,17 @@ are used unchanged. Favorites that existed before
 v8.0 start selected, so nothing disappears on update; newly added favorites
 start unselected. Excluded channels stay available everywhere else (WebUI,
 Plex, M3U). Jellyfin picks up changes on its next live-TV/guide refresh; with
-Jellyfin auto-sync enabled (see below) e2proxy starts that refresh itself. The
+Jellyfin auto-sync enabled (see below) e2proxy starts that refresh itself. Before
+each guide refresh e2proxy also clears the Xtream Library plugin's live-TV cache
+(`POST /XtreamLibrary/LiveTv/RefreshCache`): the plugin keeps its `Epg.xml` for up to
+30 min, and Jellyfin would otherwise match a renumbered channel to the old channel
+with the same number (wrong logo and guide). Jellyfin itself also keeps the downloaded
+guide for one hour, so the follow-up refresh runs 16 min after the change or, if Jellyfin
+fetched the guide shortly before the change, once that copy is an hour old. A new or
+renumbered channel can therefore take up to about an hour to show its correct guide. Provider guides that list the same
+programme twice (same title, start a few seconds apart) are deduplicated, and an
+IPTV favorite with a linked SAT EPG gets that guide from the gateway right away,
+before the next EPG run. The
 API still stores multiple memberships and per-folder sources
 (`folders`, `folder_sources`); the UI manages one folder per channel.
 

@@ -149,6 +149,13 @@ def check_jellyfin_contract():
         '<tv><channel id="a"/><channel id="b"/><programme channel="a"/><programme channel="b"/></tv>',
         {"a"},
     ).count("<channel") == 1
+    deduped = epg.filter_epg_xml(
+        '<tv><programme channel="a" start="20260101100000 +0000"><title>T</title></programme>'
+        '<programme channel="a" start="20260101100002 +0000"><title>T</title></programme>'
+        '<programme channel="s" start="20260101100000 +0000"><title>S</title></programme></tv>',
+        {"a", "b"}, {"b": "s"})
+    assert deduped.count(">T<") == 1, "duplicate provider programmes kept"
+    assert 'channel="b"' in deduped, "linked SAT guide missing for new favorite"
     cfg["jellyfin_token"] = "legacy"
     assert config.migrate_jellyfin_profile(cfg) and "jellyfin_token" not in cfg
     check_shared_stream_stall()
@@ -696,6 +703,7 @@ def check_jellyfin_sync():
         assert calls[-1] == ("POST", "/ScheduledTasks/Running/abc123", f'MediaBrowser Token="{key}"'), calls
         assert jellyfin_sync._refresh_guide({"url": url, "api_key": key}), "guide refresh failed"
         assert calls[-1][:2] == ("POST", "/ScheduledTasks/Running/def456"), calls
+        assert ("POST", jellyfin_sync.PLUGIN_CACHE_PATH) in [c[:2] for c in calls], "stale plugin guide cache kept"
     finally:
         server.shutdown()
 

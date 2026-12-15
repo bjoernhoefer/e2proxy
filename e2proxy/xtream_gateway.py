@@ -118,6 +118,8 @@ def _live_snapshot(provider):
                             "stream_icon": icons[favorite["ref"]], "epg_channel_id": f"e2x-{ident}",
                             "tv_archive": 0, "tv_archive_duration": 0,
                             "_epg_id": ref_to_tvg_id(favorite["ref"]),
+                            "_epg_link": (ref_to_tvg_id(favorite["epg_ref"])
+                                          if favorite.get("epg_ref") else ""),
                             "_ref": ref, "_extension": extension})
             if len(streams) > MAX_ITEMS:
                 raise ValueError("Too many selected live channels")
@@ -324,7 +326,9 @@ def _query_guide(handler, settings):
         if not xml:
             handler.send_text("EPG unavailable", 503)
             return
-        filtered = epg.filter_epg_xml(xml, {stream["_epg_id"] for stream in streams})
+        filtered = epg.filter_epg_xml(
+            xml, {stream["_epg_id"] for stream in streams},
+            {stream["_epg_id"]: stream["_epg_link"] for stream in streams if stream["_epg_link"]})
         root = ET.fromstring(filtered)
         aliases = {}
         for stream in streams:
@@ -342,6 +346,9 @@ def _query_guide(handler, settings):
                     raise ValueError("Filtered guide exceeds size limit")
                 lines.append(entry)
         lines.append("</tv>")
+        from e2proxy import jellyfin_sync
+
+        jellyfin_sync.guide_fetched()
     finally:
         _epg_slot.release()
     _send_xml(handler, "".join(lines))
