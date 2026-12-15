@@ -123,6 +123,7 @@ def test_live_channel_change_refreshes_guide_with_one_follow_up(monkeypatch, jel
     monkeypatch.setattr(jellyfin_sync, "_fingerprint", lambda: None)
     monkeypatch.setattr(jellyfin_sync, "_live_fingerprint", lambda: live[0])
     monkeypatch.setitem(jellyfin_sync._state, "live_fingerprint", None)
+    monkeypatch.setitem(jellyfin_sync._state, "guide_fetch", -1e9)  # Jellyfin's copy expired
 
     def guide_posts():
         return sum(call[:2] == ("POST", GUIDE_POST) for call in _Jellyfin.calls)
@@ -130,6 +131,9 @@ def test_live_channel_change_refreshes_guide_with_one_follow_up(monkeypatch, jel
     jellyfin_sync.notify()
     time.sleep(0.3)
     assert guide_posts() == 1
+    # The plugin's cached Epg.xml must be dropped before the guide is rebuilt.
+    assert [call[1] for call in _Jellyfin.calls if call[0] == "POST"] == [
+        jellyfin_sync.PLUGIN_CACHE_PATH, GUIDE_POST]
     assert not any(call[1].endswith("207fc741e284bd103bba9790292f0ca8") for call in _Jellyfin.calls)
     jellyfin_sync.notify()  # unchanged export: no further refresh
     time.sleep(0.6)
@@ -141,6 +145,30 @@ def test_live_channel_change_refreshes_guide_with_one_follow_up(monkeypatch, jel
     jellyfin_sync.notify()
     time.sleep(0.7)
     assert guide_posts() == 5  # two changes + one follow-up for the newest only
+
+
+def test_guide_follow_up_waits_for_jellyfins_cached_guide_to_expire(monkeypatch, jellyfin):
+    # Jellyfin keeps a downloaded Epg.xml for an hour: a follow-up before that would map a new
+    # channel to the stale guide's channel with the same number (HGTV showing Kabel 1).
+    jellyfin_sync._write({"enabled": True, "url": jellyfin, "api_key": KEY})
+    monkeypatch.setattr(jellyfin_sync, "DEBOUNCE_SECONDS", 0.05)
+    monkeypatch.setattr(jellyfin_sync, "GUIDE_RECHECK_SECONDS", 0.2)
+    monkeypatch.setattr(jellyfin_sync, "JELLYFIN_XMLTV_CACHE_SECONDS", 0.8)
+    monkeypatch.setattr(jellyfin_sync, "_fingerprint", lambda: None)
+    monkeypatch.setattr(jellyfin_sync, "_live_fingerprint", lambda: "hgtv added")
+    monkeypatch.setitem(jellyfin_sync._state, "live_fingerprint", None)
+    jellyfin_sync.guide_fetched()  # Jellyfin just cached the guide before the change
+
+    def guide_posts():
+        return sum(call[:2] == ("POST", GUIDE_POST) for call in _Jellyfin.calls)
+
+    jellyfin_sync.notify()
+    time.sleep(0.5)
+    assert guide_posts() == 1  # immediate refresh only; the 0.2 s follow-up is postponed
+    time.sleep(0.6)
+    assert guide_posts() == 2  # follow-up once the cached copy expired
+    time.sleep(0.5)
+    assert guide_posts() == 2
 
 
 def test_favorite_and_folder_saves_notify(monkeypatch, tmp_path):

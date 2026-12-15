@@ -129,3 +129,37 @@ def test_provider_epg_name_match_skips_shared_placeholder_ids(monkeypatch, tmp_p
     meta = iptv_catalog.load_epg_meta("p")
     assert meta["keys"] == {"cnn": "cnn.us", "daserste": "ard.de"}
     assert meta["programme_ids"] == ["ard.de", "cnn.us"]
+
+
+def _programme(channel, start, title):
+    return (f'<programme start="{start} +0000" stop="20991231000000 +0000" channel="{channel}">'
+            f'<title>{title}</title></programme>')
+
+
+def test_provider_epg_drops_shifted_duplicate_programmes(monkeypatch, tmp_path):
+    from e2proxy import epg, iptv_catalog
+    path = tmp_path / "p.xml"
+    path.write_text("<tv>" + _programme("Kabel1.de", "20261215054413", "Magnum")
+                    + _programme("Kabel1.de", "20261215063700", "MacGyver")
+                    + _programme("Kabel1.de", "20261215054416", "Magnum")
+                    + _programme("Kabel1.de", "20261215063702", "MacGyver")
+                    + _programme("Kabel1.de", "20261216054413", "Magnum") + "</tv>")
+    monkeypatch.setattr(iptv_catalog, "epg_path", lambda provider_id: str(path))
+    lines = []
+    epg._append_provider_epg(lines, {"p": {"Kabel1.de": ["iptv:p:1", "iptv:p:2"]}})
+    assert sum("Magnum" in line for line in lines) == 4  # next day's rerun stays, per target
+    assert sum("MacGyver" in line for line in lines) == 2
+
+
+def test_guide_filter_dedupes_and_uses_linked_sat_guide_for_new_favorite():
+    from e2proxy import epg
+    xml = ("<tv>" + _programme("iptv_p_1", "20261215054413", "Magnum")
+           + _programme("iptv_p_1", "20261215054414", "Magnum")
+           + _programme("1_0_19_A", "20261215060000", "SAT A")
+           + _programme("1_0_19_B", "20261215060000", "SAT B")
+           + _programme("other", "20261215060000", "Other") + "</tv>")
+    links = {"iptv_p_1": "1_0_19_B", "iptv_p_2": "1_0_19_A"}
+    filtered = epg.filter_epg_xml(xml, {"iptv_p_1", "iptv_p_2"}, links)
+    assert filtered.count("Magnum") == 1  # own programmes win and are not doubled
+    assert "SAT B" not in filtered and "Other" not in filtered
+    assert 'channel="iptv_p_2"' in filtered and filtered.count("SAT A") == 1

@@ -94,6 +94,12 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v8.8</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-15</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Jellyfin: kein doppelter Sender und kein doppeltes EPG mehr.</b> Vor jedem „Refresh Guide“ leert e2proxy jetzt den Live-TV-Cache des Xtream-Library-Plugins, und der zweite Lauf wartet, bis Jellyfins eigene Kopie des EPGs (1 Stunde zwischengespeichert) abgelaufen ist – nach einer Senderänderung also bis zu ~1 Stunde. Grund: Plugin (30 min) und Jellyfin (60 min) lieferten beim Refresh noch das alte EPG; nach dem Einfügen von HGTV ordnete Jellyfin den neuen Sender Nr. 4 über die alte Nummer Kabel 1 zu (Logo und EPG von Kabel 1 doppelt). Doppelt gelistete Sendungen des Anbieter-EPGs (gleicher Titel, Start wenige Sekunden versetzt) werden verworfen. Ein neu hinzugefügter IPTV-Sender mit verknüpftem SAT-EPG bekommt dessen Programm im Gateway sofort, nicht erst nach dem nächsten EPG-Lauf.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v8.7</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-15</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>SAT-Logos und SAT-EPG für IPTV-Sender.</b> Neuer Reiter <b>IPTV → Logos &amp; EPG</b> (ersetzt die Logo-Verwaltung unter Einstellungen → Wartung): Ein Klick auf ein (leeres) Logo öffnet eine Auswahl aller vorhandenen Logos – die Zuordnung wird als Alias gespeichert, das Bild also nur einmal abgelegt. Ohne Zuordnung sucht e2proxy automatisch nach einem Logo mit ähnlichem Namen (z. B. „PRIME: DAS ERSTE ᴿᴬᵂ“ → „Das Erste HD“), auch über den Anzeigenamen. „EPG-Quelle…“ verknüpft einen IPTV-Sender mit dem EPG eines SAT-Senders. Das Xtream-Gateway liefert jetzt Senderlogos an Jellyfin (bisher leer). Das EPG des IPTV-Anbieters wird beim EPG-Lauf (höchstens alle 20 h) gestreamt geladen und auf die Favoriten gefiltert; Priorität für IPTV-Sender: Xtream → SAT → Online. Grund: IPTV spiegelt die SAT-Sender, Logos und EPG fehlten aber, und die Anbieter-XMLTV (~80 MB) überschritt das alte 64-MiB-Limit.</div>

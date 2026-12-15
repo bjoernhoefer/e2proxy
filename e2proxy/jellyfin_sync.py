@@ -43,6 +43,13 @@ GUIDE_TASK_KEY = "RefreshGuide"
 # The Xtream plugin caches the live channel list (M3UCacheMinutes, default 15); one follow-up
 # guide refresh after that window makes sure Jellyfin also sees a change the cache hid.
 GUIDE_RECHECK_SECONDS = 16 * 60
+# The plugin also caches its Epg.xml (EpgCacheMinutes, default 30). A guide refresh served from
+# that stale copy maps a renumbered channel to the old channel with the same number (logo + EPG
+# of the wrong channel), so both plugin caches are invalidated before every guide refresh.
+PLUGIN_CACHE_PATH = "/XtreamLibrary/LiveTv/RefreshCache"
+# Jellyfin's XMLTV listings provider keeps the downloaded Epg.xml for one hour and ignores
+# guide refreshes meanwhile, so the follow-up waits until a pre-change copy has expired.
+JELLYFIN_XMLTV_CACHE_SECONDS = 3600 + 60  # plus a margin
 MAX_LIBRARY_ITEMS = 20000
 PAGE_SIZE = 500
 _STREAM_URL = re.compile(r"^https?://[^/]+/(movie|series)/([^/]+)/[^/]+/(\d+)\.\w+$")
@@ -51,7 +58,9 @@ _DEFAULT = {"enabled": False, "url": "", "api_key": ""}
 _lock = threading.Lock()
 _wake = threading.Condition()
 _state = {"due": 0.0, "running": False, "fingerprint": None, "live_fingerprint": None,
-          "guide_generation": 0,
+          "guide_generation": 0, "live_changed": 0.0,
+          # unknown before the first fetch: assume Jellyfin cached a copy just before start-up
+          "guide_fetch": time.monotonic(),
           "last": {"time": 0, "ok": None, "message": ""}}
 
 
@@ -361,13 +370,42 @@ def _refresh_guide(settings, generation=None):
         settings = _read()
         if not settings["enabled"] or not settings["url"] or not settings["api_key"]:
             return False
+    try:
+        _call(settings, "POST", PLUGIN_CACHE_PATH)
+    except (OSError, ValueError):
+        pass  # older plugin without the endpoint: the follow-up refresh still applies
     ok, message, _task = _start(settings, GUIDE_TASK_KEY, "Refresh Guide")
     _record(ok, f"live TV guide refresh {message}")
     return ok
 
 
+def guide_fetched():
+    """Record that Jellyfin (through the plugin) just downloaded the gateway guide."""
+    _state["guide_fetch"] = time.monotonic()
+
+
+def _guide_delay(now):
+    """Seconds until Jellyfin's cached guide reflects the last live change (0 = refresh now)."""
+    fetched = _state["guide_fetch"]
+    if fetched >= _state["live_changed"] + GUIDE_RECHECK_SECONDS:
+        return 0.0  # fetched after the plugin's channel cache expired
+    return max(0.0, fetched + JELLYFIN_XMLTV_CACHE_SECONDS - now)
+
+
+def _schedule_recheck(generation, delay):
+    timer = threading.Timer(delay, _guide_recheck, (generation,))
+    timer.name, timer.daemon = "jellyfin-guide", True
+    timer.start()
+
+
 def _guide_recheck(generation):
     try:
+        if generation != _state["guide_generation"]:
+            return
+        delay = _guide_delay(time.monotonic())
+        if delay > 0:
+            _schedule_recheck(generation, delay)
+            return
         _refresh_guide(None, generation)
     except Exception as exc:  # background thread: report, never crash
         _record(False, f"live TV guide refresh {type(exc).__name__}")
@@ -377,12 +415,12 @@ def _sync_live(settings):
     fingerprint = _live_fingerprint()
     if fingerprint is None or fingerprint == _state["live_fingerprint"]:
         return
+    changed = time.monotonic()
     if _refresh_guide(settings):
         _state["live_fingerprint"] = fingerprint
+        _state["live_changed"] = changed
         _state["guide_generation"] += 1
-        timer = threading.Timer(GUIDE_RECHECK_SECONDS, _guide_recheck, (_state["guide_generation"],))
-        timer.name, timer.daemon = "jellyfin-guide", True
-        timer.start()
+        _schedule_recheck(_state["guide_generation"], GUIDE_RECHECK_SECONDS)
 
 
 def _worker():

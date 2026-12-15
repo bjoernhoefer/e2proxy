@@ -4,6 +4,7 @@ import http.server as http_server
 import shutil
 import subprocess
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -12,6 +13,8 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from conftest import http
+
+from e2proxy import jellyfin_sync
 
 
 @pytest.fixture
@@ -82,9 +85,11 @@ def test_xtream_live_tv_selection_auth_and_xmltv(server, gateway):
     sat = next(category for category in categories if category["category_name"] == "Satellite")
     status, selected = _api(server, "get_live_streams", category_id=sat["category_id"])
     assert status == 200 and len(selected) == 1
+    before = time.monotonic()
     status, guide = http(server + "/xmltv.php?username=gateway&password=gateway-pass")
     root = ET.fromstring(guide)
     assert status == 200 and "hidden" not in guide
+    assert jellyfin_sync._state["guide_fetch"] >= before  # Jellyfin's cache age is tracked
     assert {node.get("id") for node in root.findall("channel")} == {
         stream["epg_channel_id"] for stream in streams}
     assert {node.get("channel") for node in root.findall("programme")} == {

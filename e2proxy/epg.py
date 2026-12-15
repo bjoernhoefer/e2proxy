@@ -45,6 +45,8 @@ DVB_GENRE_MAP = {
 }
 
 EPG_RUNS_FILE  = f"{DATA_DIR}/epg_runs.json"
+# Same title on the same channel starting within this window counts as one programme.
+DUPLICATE_PROGRAMME_SECONDS = 300
 
 epg_cache = {"xml": None, "last_update": 0}
 epg_cache_lock = threading.Lock()
@@ -812,9 +814,32 @@ def _provider_epg_available(channels):
                for provider_id in providers)
 
 
+def _xmltv_epoch(value):
+    try:
+        return datetime.strptime((value or "").strip(), "%Y%m%d%H%M%S %z").timestamp()
+    except ValueError:
+        return None
+
+
+def _duplicate_programme(seen, channel, element):
+    """True when ``channel`` already has this title starting within a few minutes.
+
+    Some providers list a channel twice with slightly shifted copies of the same
+    programmes (seconds apart); Jellyfin then shows every programme twice."""
+    start = _xmltv_epoch(element.get("start"))
+    if start is None:
+        return False
+    starts = seen.setdefault((channel, element.findtext("title") or ""), [])
+    if any(abs(start - other) <= DUPLICATE_PROGRAMME_SECONDS for other in starts):
+        return True
+    starts.append(start)
+    return False
+
+
 def _append_provider_epg(lines, providers):
     from e2proxy import iptv_catalog
 
+    seen = {}
     for provider_id, source_ids in providers.items():
         path = iptv_catalog.epg_path(provider_id)
         if not os.path.isfile(path):
@@ -826,7 +851,10 @@ def _append_provider_epg(lines, providers):
                     if refs:
                         element.tail = None
                         for ref in refs:
-                            element.set("channel", ref.replace(":", "_"))
+                            channel = ref.replace(":", "_")
+                            if _duplicate_programme(seen, channel, element):
+                                continue
+                            element.set("channel", channel)
                             lines.append("  " + ET.tostring(element, encoding="unicode"))
                     element.clear()
         except (OSError, ET.ParseError) as exc:
@@ -916,9 +944,17 @@ def get_epg_xml(force_refresh=False):
         return epg_cache["xml"]
 
 
-def filter_epg_xml(xml, channel_ids):
-    """Return XMLTV containing only selected stable channel IDs."""
+def filter_epg_xml(xml, channel_ids, links=None):
+    """Return XMLTV containing only selected stable channel IDs, without duplicates.
+
+    ``links`` maps a selected ID to the ID of its linked SAT channel (``epg_ref``);
+    a selected channel without own programmes receives the linked ones, so a
+    favorite added after the last EPG run already has a guide."""
     wanted = set(channel_ids)
+    links = {target: link for target, link in (links or {}).items()
+             if target in wanted and link and link != target}
+    linked_ids = set(links.values())
+    held, covered, seen = {}, set(), {}
     lines = ['<?xml version="1.0" encoding="UTF-8"?>',
              '<tv generator-info-name="e2proxy" generator-info-url="http://github.com">']
     try:
@@ -928,10 +964,24 @@ def filter_epg_xml(xml, channel_ids):
                     lines.append("  " + ET.tostring(element, encoding="unicode"))
                 element.clear()
             elif element.tag == "programme":
-                if element.get("channel") in wanted:
-                    lines.append("  " + ET.tostring(element, encoding="unicode"))
+                channel = element.get("channel")
+                if ((channel in wanted or channel in linked_ids)
+                        and not _duplicate_programme(seen, channel, element)):
+                    element.tail = None
+                    if channel in wanted:
+                        covered.add(channel)
+                        lines.append("  " + ET.tostring(element, encoding="unicode"))
+                    if channel in linked_ids:
+                        held.setdefault(channel, []).append(ET.tostring(element, encoding="unicode"))
                 element.clear()
     except ET.ParseError as exc:
         raise ValueError("Invalid cached XMLTV") from exc
+    for target, link in links.items():
+        if target in covered:
+            continue
+        for programme in held.get(link, ()):
+            node = ET.fromstring(programme)
+            node.set("channel", target)
+            lines.append("  " + ET.tostring(node, encoding="unicode"))
     lines.append("</tv>")
     return "\n".join(lines)
