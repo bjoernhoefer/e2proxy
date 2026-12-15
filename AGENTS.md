@@ -83,7 +83,7 @@ Read it via `gh api repos/bjoernhoefer/raspberrypi_management/contents/docs/stan
 | Tuner sharing | a tuner is freed only by its last user; stale epochs ignored | `tests/test_core.py` |
 | Receiver roles | Stream/Record receiver preferred for its task, one per role, fallback → rest; legacy `default` flag migrated + removed; locked receiver never streams live, only records as last resort | `tests/test_core.py`, `tests/test_http.py`, `tests/test_webui.py` (node click test) |
 | Bouquet browser | SAT/IPTV bouquets are listed without loading their IPTV channels; the favorites page expands bouquets inline; channel pages are bounded; provider memberships and favorites remain distinct | `tests/test_iptv.py`, `tests/test_webui.py`, selftest `ui`/`iptv-catalog` |
-| OpenWebif | `e2length` is `MIN:SS` | `tests/test_core.py` |
+| OpenWebif | `e2length` is `MIN:SS`; XML/JSON channel/bouquet lists prohibit HTTP caching, reflect changes independently for each client and log client IP + response revision; one favorite snapshot per response; full XML sync preserves nested favorites with empty receiver bouquets | `tests/test_core.py`, `tests/test_openwebif.py`, selftest `openwebif-favorites` |
 | Plex lineup | service identifiers, stream URLs and XMLTV associations remain stable across favorite changes | `tests/test_core.py`, `tests/test_plex_contract.py`, selftest `plex-lineup` |
 | Plex logos | XMLTV uses public URLs; optional loopback-only port 8889 serves cached/custom images under stable opaque names for a public HTTPS tunnel, with no config/API access | `tests/test_core.py`, `tests/test_logo_server.py`, selftest `plex-logos` |
 | IPTV account | multiple separate provider credentials; legacy account preserved; up to 16 saved URLs with one manually selected active server; new URLs require password confirmation; expiry warns without blocking; optional provider details exclude secrets | `tests/test_iptv.py`, `tests/test_webui.py`, selftest `iptv-settings` |
@@ -108,6 +108,7 @@ Read it via `gh api repos/bjoernhoefer/raspberrypi_management/contents/docs/stan
 
 ### Resource profile
 - Idle: ~110 MB RSS · Peak: + ~80–150 MB per transcoding ffmpeg (estimate – ⚠️ OFFEN: measure on the Pi) (passthrough: ~5 MB + ≤ 24 MB jitter buffer per stream)
+- OpenWebif list diagnostics hash the already-buffered response once and add one log line per client list request; no per-client cache, persistent state or background thread (health probes log at DEBUG).
 - Heavy operations: transcoding (one IPTV WebUI transcode, independent of SAT tuners), EPG refresh, compression of recordings, IPTV catalogue staging (SAT bounded by tuner count; compression by scheduled window; 256 MiB total temporary catalogue data; JSON parsing is incremental), provider EPG download during the EPG run (streamed, filtered on the fly, ≤ 64 MiB on disk per provider)
 - Backups: one small `.tar.gz` (config, custom logos, VOD-selection SQLite snapshot) per new build at start-up and per manual click, ≤ 10 auto + ≤ 10 manual on disk; encryption runs `openssl enc` (PBKDF2 500 000 iterations, ~1 s CPU on a Pi).
 - The first bouquet browse creates a persistent SQLite index; provider bouquet-name refresh is bounded to 4 MiB per provider.

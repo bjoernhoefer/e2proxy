@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # APP-SPECIFIC: lint, logo-server/HTTP regressions, embedded-JS parse check (node), WebUI self-check
+      # APP-SPECIFIC: lint, OpenWebif multi-client refresh + HTTP regressions, JS parse, WebUI self-check
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"

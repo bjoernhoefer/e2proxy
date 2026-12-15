@@ -1,5 +1,6 @@
 """OpenWebif emulation: e2proxy impersonates an Enigma2 box for native apps."""
 import http.server
+import hashlib
 import json
 import os
 import re
@@ -142,16 +143,18 @@ def _owif_fetch_upstream(path):
         return None
 
 
-def _owif_fav_channel_objs():
+def _owif_fav_channel_objs(favs=None):
     """Favoriten als getservices-Kanalobjekte (JSON) in Reihenfolge."""
+    if favs is None:
+        favs = _owif_fav_list()
     return [{"servicereference": ref, "program": 0, "servicename": name,
-             "pos": i + 1} for i, (ref, name) in enumerate(_owif_fav_list())]
+             "pos": i + 1} for i, (ref, name) in enumerate(favs)]
 
 
 def _owif_fav_channels_payload(is_json):
     favs = _owif_fav_list()
     if is_json:
-        return (json.dumps({"services": _owif_fav_channel_objs()}).encode("utf-8"),
+        return (json.dumps({"services": _owif_fav_channel_objs(favs)}).encode("utf-8"),
                 "application/json; charset=utf-8", len(favs))
     parts = ['<?xml version="1.0" encoding="UTF-8"?>', "<e2servicelist>"]
     for ref, name in favs:
@@ -163,18 +166,18 @@ def _owif_fav_channels_payload(is_json):
     return ("".join(parts).encode("utf-8"), "text/xml; charset=utf-8", len(favs))
 
 
-def _owif_fav_bouquet_json(nested):
+def _owif_fav_bouquet_json(nested, favs=None):
     """Favoriten-Bouquet-Eintrag für getservices (flach) bzw. getallservices."""
     obj = {"servicereference": _OWIF_FAV_BREF, "program": 0,
            "servicename": _OWIF_FAV_BNAME, "pos": 0}
     if nested:
         obj = {"servicereference": _OWIF_FAV_BREF,
-               "subservices": _owif_fav_channel_objs(),
+               "subservices": _owif_fav_channel_objs(favs),
                "servicename": _OWIF_FAV_BNAME}
     return obj
 
 
-def _owif_fav_bouquet_xml_element(nested):
+def _owif_fav_bouquet_xml_element(nested, favs=None):
     import xml.etree.ElementTree as ET
     if nested:
         el = ET.Element("e2bouquet")
@@ -186,7 +189,7 @@ def _owif_fav_bouquet_xml_element(nested):
     nm.text = _OWIF_FAV_BNAME
     if nested:
         lst = ET.SubElement(el, "e2servicelist")
-        for cref, cname in _owif_fav_list():
+        for cref, cname in (_owif_fav_list() if favs is None else favs):
             svc = ET.SubElement(lst, "e2service")
             r = ET.SubElement(svc, "e2servicereference")
             r.text = cref
@@ -723,15 +726,7 @@ class OpenWebifHandler(http.server.BaseHTTPRequestHandler):
         (log.debug if noisy else log.info)(
             f"OpenWebif PROXY [{status}] {self.command} {self.path[:100]} "
             f"→ {r['id']} [{(self.headers.get('User-Agent', '') or '')[:36]}]")
-        try:
-            self.send_response(status)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.wfile.write(data)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        self._send_bytes(status, ctype, data)
 
     # ── Synthetisches Favoriten-Bouquet ─────────────────
     def _is_fav_channel_request(self):
@@ -778,10 +773,24 @@ class OpenWebifHandler(http.server.BaseHTTPRequestHandler):
         self._send_bytes(200, ctype, body)
 
     def _send_bytes(self, status, ctype, body):
+        path = urllib.parse.urlparse(self.path).path.lower().rstrip("/")
+        service_list = path in ("/web/getservices", "/api/getservices",
+                                "/web/getallservices", "/api/getallservices")
+        if service_list:
+            revision = hashlib.sha256(body).hexdigest()[:12]
+            writer = log.debug if e2probe.is_probe_request(self.headers) else log.info
+            writer(f"OpenWebif LIST [{status}] from={self.client_address[0]} "
+                   f"port={self._port()} revision={revision} bytes={len(body)} "
+                   f"GET {self.path[:180]} [{self.headers.get('User-Agent', '')[:40]}]")
         try:
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
+            if service_list:
+                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+                self.send_header("Pragma", "no-cache")
+                self.send_header("Expires", "0")
+                self.send_header("X-E2proxy-List-Revision", revision)
             self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(body)
@@ -811,7 +820,8 @@ class OpenWebifHandler(http.server.BaseHTTPRequestHandler):
         rx = re.compile(r'"(userbouquet\.[^"]+?\.(?:tv|radio))"')
         order = {name: i for i, name in enumerate(BOUQUETS)}
         # Favoriten-Bouquet nur der TV-Liste voranstellen (nicht bei Radio)
-        add_fav = bool(_owif_fav_list())
+        favs = _owif_fav_list()
+        add_fav = bool(favs)
         if is_json:
             d = json.loads(raw.decode("utf-8", "replace"))
             keep = []
@@ -822,14 +832,14 @@ class OpenWebifHandler(http.server.BaseHTTPRequestHandler):
             keep.sort(key=lambda t: t[0])
             services = [s for _, s in keep]
             if add_fav:
-                services.insert(0, _owif_fav_bouquet_json(is_all))
+                services.insert(0, _owif_fav_bouquet_json(is_all, favs))
             d["services"] = services
             return (json.dumps(d).encode("utf-8"),
                     ctype or "application/json; charset=utf-8", len(services))
         import xml.etree.ElementTree as ET
         root = ET.fromstring(raw)
         # getservices → <e2service>, getallservices → <e2bouquet> (mit Kanälen)
-        tag = "e2bouquet" if root.find("e2bouquet") is not None else "e2service"
+        tag = "e2bouquet" if is_all else "e2service"
         services = root.findall(tag)
         keep = []
         for el in services:
@@ -842,7 +852,7 @@ class OpenWebifHandler(http.server.BaseHTTPRequestHandler):
             root.remove(el)
         ordered = [el for _, el in sorted(keep, key=lambda t: t[0])]
         if add_fav:
-            root.append(_owif_fav_bouquet_xml_element(tag == "e2bouquet"))
+            root.append(_owif_fav_bouquet_xml_element(is_all, favs))
         for el in ordered:
             root.append(el)
         body = ET.tostring(root, encoding="utf-8", xml_declaration=True)
@@ -878,15 +888,7 @@ class OpenWebifHandler(http.server.BaseHTTPRequestHandler):
         (log.debug if (ua or "").startswith("e2proxy-probe") else log.info)(
             f"OpenWebif PROXY [{status}] GET {self.path[:60]} → {r['id']} "
             f"(Bouquets kuratiert: {n}) [{(ua or '')[:30]}]")
-        try:
-            self.send_response(200)
-            self.send_header("Content-Type", out_ctype)
-            self.send_header("Content-Length", str(len(out)))
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.wfile.write(out)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        self._send_bytes(status, out_ctype, out)
 
     # ── Aufnahmen: Movielist + Datei-Streaming ───────────
     def _serve_movielist(self, is_json):

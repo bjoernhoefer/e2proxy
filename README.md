@@ -895,6 +895,26 @@ e2proxy can impersonate an Enigma2 receiver on its **standard ports** so any nat
 
 **Dream Player setup:** add a device pointing at the e2proxy host IP, OpenWebif port `80`, streaming port `8001`, recordings/second web port `81`, no username/password. EPG, channels and recordings are pulled automatically.
 
+**Favorites out of date on one player:** each Dream Player keeps its own channel
+database. Run a channel/bouquet data refresh on the affected player (not just an EPG
+refresh), select the synthetic **Favoriten** bouquet and check that its receiver
+profile points at e2proxy, not directly at a SAT receiver. Configure automatic
+channel/bouquet updates in that player where supported; e2proxy cannot push changes
+into an app that does not request the list.
+
+Channel and bouquet responses (`/web/` XML and `/api/` JSON, including full sync and
+receiver passthrough) prohibit HTTP caching. Each `OpenWebif LIST` log line includes
+the requesting IP, listener port, path, User-Agent and a `revision` matching the
+`X-E2proxy-List-Revision` response header (SHA-256 prefix of that response body).
+Use Settings → Maintenance logs to check whether **each** player actually fetches
+the list after a change. EPG requests alone do not refresh its channel database.
+Revisions compare identical endpoints/formats, not XML against JSON; they identify
+the server response, not confirmation that the app applied it. Probes log at DEBUG.
+One favorite snapshot is used per response; full XML sync keeps the nested
+favorite channels even when the receiver's own bouquet list is empty.
+The isolated `openwebif-favorites` selftest checks fresh responses for two clients
+without contacting a receiver or changing persistent configuration.
+
 ## Series Recorder (integrated e2recorder)
 
 The former standalone [e2recorder](https://github.com/bjoernhoefer/e2recorder) is built in as an

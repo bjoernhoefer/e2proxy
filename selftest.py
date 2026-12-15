@@ -137,6 +137,35 @@ def check_iptv_favorite():
         assert saved[0]["jellyfin"] is False, "new favorites must be opt-in for Jellyfin"
 
 
+def check_openwebif_favorites():
+    from e2proxy import openwebif
+
+    favorites = [("1:0:1:A:1:1:0:0:0:0:", "Before")]
+    with patch.object(openwebif, "_owif_fav_list", lambda: list(favorites)):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), openwebif.OpenWebifHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            query = urllib.parse.urlencode({"sRef": openwebif._OWIF_FAV_BREF})
+            previous = ""
+            for client, name in (("one", "Before"), ("two", "After")):
+                favorites[0] = (favorites[0][0], name)
+                request = urllib.request.Request(
+                    f"http://127.0.0.1:{server.server_port}/api/getservices?{query}",
+                    headers={"User-Agent": f"e2proxy-probe-{client}", "If-None-Match": previous})
+                with urllib.request.urlopen(request, timeout=3) as response:
+                    assert response.status == 200
+                    assert "no-store" in response.headers.get("Cache-Control", ""), "cacheable favorites"
+                    revision = response.headers.get("X-E2proxy-List-Revision")
+                    assert revision and revision != previous, "unchanged list revision"
+                    previous = revision
+                    assert json.load(response)["services"][0]["servicename"] == name, "stale favorites"
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+
 def check_jellyfin_contract():
     from e2proxy import config, epg
 
@@ -725,7 +754,8 @@ def main():
 
 def run_checks():
     checks = [("health", check_health), ("ui", check_ui), ("iptv-settings", check_iptv_settings),
-              ("iptv-favorite", check_iptv_favorite), ("jellyfin", check_jellyfin_contract),
+              ("iptv-favorite", check_iptv_favorite), ("openwebif-favorites", check_openwebif_favorites),
+              ("jellyfin", check_jellyfin_contract),
               ("xtream", check_xtream_gateway), ("jellyfin-sync", check_jellyfin_sync),
               ("iptv-catalog", check_iptv_catalog), ("iptv-xmltv", check_iptv_xmltv),
               ("channel-media", check_channel_media),
