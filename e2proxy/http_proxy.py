@@ -519,7 +519,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                         "name": data.get("name", ""),
                         "position": data.get("position", len(current)),
                     }
-                    item.update({key: data[key] for key in ("jellyfin", "jellyfin_scope")
+                    item.update({key: data[key] for key in ("jellyfin", "plex", "enigma", "jellyfin_scope")
                                  if key in data})
                     replaced = False
                     payload = []
@@ -568,7 +568,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                     if key in fav and (not isinstance(fav[key], str) or len(fav[key]) > 100):
                         self.send_json({"ok": False, "message": f"Favorite {key} is invalid"}, 400)
                         return
-                for key in ("jellyfin", "custom_name"):
+                for key in ("jellyfin", "plex", "enigma", "custom_name"):
                     if key in fav and type(fav[key]) is not bool:
                         self.send_json({"ok": False, "message": f"Favorite {key} flag is invalid"}, 400)
                         return

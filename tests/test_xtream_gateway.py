@@ -114,6 +114,9 @@ def test_xtream_exports_enabled_folders_and_selected_favorites(server, gateway):
     assert _response(server + f"/live/gateway/gateway-pass/{stream_id}.ts")[0] == 404
     folders.append({"id": "favorites", "name": "Favoriten", "jellyfin": True,
                     "jellyfin_scope": "selected"})
+    # A custom bouquet is not implicitly duplicated into Favorites anymore.
+    assert _api(server, "get_live_streams")[1] == []
+    favorites[0]["folders"] = ["favorites"]
     favorites[0]["jellyfin"] = False
     assert _api(server, "get_live_streams")[1] == []
     folders[-1]["jellyfin_scope"] = "all"
@@ -122,6 +125,10 @@ def test_xtream_exports_enabled_folders_and_selected_favorites(server, gateway):
     favorites[0]["jellyfin"] = True
     assert [s["name"] for s in _api(server, "get_live_streams")[1]] == ["News"]
     folders[0]["jellyfin"] = True
+    favorites[0]["folders"] = ["sat"]
+    assert len(_api(server, "get_live_streams")[1]) == 1
+    favorites[0]["folders"].append("iptv")
+    folders[1]["jellyfin"] = True
     assert len(_api(server, "get_live_streams")[1]) == 2
 
 

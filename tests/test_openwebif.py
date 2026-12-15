@@ -16,7 +16,8 @@ from e2proxy import openwebif
 def owif_server(monkeypatch):
     favorite_list = [("1:0:1:A:1:1:0:0:0:0:", "First"),
                      ("1:0:1:B:1:1:0:0:0:0:", "Second")]
-    monkeypatch.setattr(openwebif, "_owif_fav_list", lambda: list(favorite_list))
+    monkeypatch.setattr(openwebif, "_owif_bouquets", lambda: [
+        ({"id": "favorites", "name": openwebif._OWIF_FAV_BNAME}, list(favorite_list))] if favorite_list else [])
     monkeypatch.setattr(openwebif, "BOUQUETS", ["userbouquet.test.tv"])
     upstream_ref = '1:7:1:0:0:0:0:0:0:0:FROM BOUQUET "userbouquet.test.tv" ORDER BY bouquet'
 
@@ -148,7 +149,7 @@ def test_full_xml_sync_keeps_nested_favorites_with_empty_receiver(owif_server):
 def test_json_favorites_use_one_snapshot(monkeypatch):
     calls = []
 
-    def changing_favorites():
+    def changing_favorites(folder_id="favorites"):
         calls.append(True)
         return [("1:0:1:A:1:1:0:0:0:0:", "First")] if len(calls) == 1 else []
 

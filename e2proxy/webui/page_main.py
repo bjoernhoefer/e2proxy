@@ -1,11 +1,12 @@
 """WebUI: main page (channel list, player, tuner status)."""
 import json
+import html
 import urllib.parse
 import urllib.request
 from datetime import datetime
 
 from e2proxy.config import get_config, get_receivers, is_receiver_locked
-from e2proxy.favorites import get_favorites, resolve_favorite_channel, source_refs
+from e2proxy.favorites import bouquet_memberships, get_channel_folders, get_favorites, resolve_favorite_channel, source_refs
 from e2proxy.receivers import is_receiver_online, receiver_health_snapshot
 from e2proxy.recordings import _active_recordings, _active_recordings_lock
 from e2proxy.webui.base import html_page
@@ -103,11 +104,18 @@ def build_web_ui(channels):
                 f'</div></div>')
 
     channels_html = ""
-    fav_channels = [channel for fav in favs
-                    if (channel := resolve_favorite_channel(fav, channels, preferred_providers))]
-    if fav_channels:
-        rows = "\n".join(ch_row(ch) for ch in fav_channels)
-        channels_html += f'<div class="group-section open" id="group-favorites"><div class="group-label" onclick="toggleGroup(\'group-favorites\')"><span>⭐ Favoriten</span><span class="group-arrow">▾</span><span class="group-count">{len(fav_channels)}</span></div><div class="group-rows">{rows}</div></div>\n'
+    bouquets = get_channel_folders()
+    default_bouquet_name = json.dumps(next(
+        (bouquet["name"] for bouquet in bouquets if bouquet["id"] == "favorites"),
+        "Favoriten")).replace("<", "\\u003c")
+    for bouquet in bouquets:
+        fav_channels = [dict(channel, name=fav.get("name") or channel["name"]) for fav in favs
+                        if bouquet["id"] in bouquet_memberships(fav)
+                        and (channel := resolve_favorite_channel(fav, channels, preferred_providers))]
+        if fav_channels:
+            rows = "\n".join(ch_row(ch) for ch in fav_channels)
+            ident = "group-" + bouquet["id"]
+            channels_html += f'<div class="group-section open" id="{ident}"><div class="group-label" onclick="toggleGroup(\'{ident}\')"><span>⭐ {html.escape(bouquet["name"])}</span><span class="group-arrow">▾</span><span class="group-count">{len(fav_channels)}</span></div><div class="group-rows">{rows}</div></div>\n'
 
     now = datetime.now().strftime("%d.%m.%Y %H:%M")
     total = len(channels)
@@ -424,7 +432,7 @@ async function addFavorite(ch, button) {{
         if (document.getElementById('search').value.trim()) section.style.display = 'none';
         const label = document.createElement('div');
         label.className = 'group-label';
-        const title = document.createElement('span'); title.textContent = '⭐ ' + t('fav.title');
+        const title = document.createElement('span'); title.textContent = '⭐ ' + {default_bouquet_name};
         const arrow = document.createElement('span'); arrow.className = 'group-arrow'; arrow.textContent = '▾';
         const count = document.createElement('span'); count.className = 'group-count'; count.textContent = '0';
         label.append(title, arrow, count);

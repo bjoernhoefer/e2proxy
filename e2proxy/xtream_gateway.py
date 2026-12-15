@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 
 from e2proxy import channel_media, epg, iptv, iptv_catalog, iptv_vod
 from e2proxy.config import get_config
-from e2proxy.favorites import DEFAULT_FOLDER_ID, get_channel_folders, get_favorites, normalize_ref, source_refs
+from e2proxy.favorites import exports_favorite, get_channel_folders, get_favorites, normalize_ref, source_refs
 from e2proxy.playlist import ref_to_tvg_id
 
 MAX_ITEMS = 50000
@@ -72,7 +72,6 @@ def _live_snapshot(provider):
     for folder in folders:
         if folder.get("jellyfin") is False:
             continue
-        everything = folder["id"] != DEFAULT_FOLDER_ID or folder.get("jellyfin_scope") == "all"
         category_id = _stable_id("tv-folder", folder["id"])
         if category_id in folder_ids and folder_ids[category_id] != folder["id"]:
             raise ValueError("Live folder identifier collision")
@@ -80,10 +79,7 @@ def _live_snapshot(provider):
         categories.append({"category_id": str(category_id),
                            "category_name": folder["name"], "parent_id": 0})
         for favorite in favorites:
-            if folder["id"] == DEFAULT_FOLDER_ID:
-                if not everything and favorite.get("jellyfin") is False:
-                    continue
-            elif folder["id"] not in favorite.get("folders", []):
+            if not exports_favorite(favorite, folder, "jellyfin"):
                 continue
             refs = source_refs(favorite)
             override = (favorite.get("folder_sources") or {}).get(folder["id"])

@@ -3,7 +3,9 @@ import urllib.parse
 import urllib.request
 
 from e2proxy.config import get_proxy_host, get_proxy_port, get_receivers, is_receiver_usable
-from e2proxy.favorites import get_favorites, normalize_ref, resolve_favorite_channel
+from e2proxy.favorites import (
+    exports_favorite, get_channel_folders, get_favorites, normalize_ref, resolve_favorite_channel,
+)
 from e2proxy.channels import get_channels
 
 # ── HDHomeRun Emulation ───────────────────────────────────
@@ -78,12 +80,15 @@ def build_hdhr_lineup_plex():
     port = get_proxy_port()
     # Nur Favoriten
     favs = get_favorites()
+    bouquets = get_channel_folders()
     all_channels = get_channels()
     from e2proxy import iptv
     preferred_providers = {provider["id"] for provider in iptv.get_providers()
                            if provider.get("stream")}
     lineup = []
     for fav in favs:
+        if not any(exports_favorite(fav, bouquet, "plex") for bouquet in bouquets):
+            continue
         ch = resolve_favorite_channel(fav, all_channels, preferred_providers)
         if not ch:
             continue

@@ -79,7 +79,7 @@ summary{cursor:pointer;padding:10px 12px;color:var(--text);font-size:12px;}
 .unsaved{color:var(--yellow,#e0a800);font-size:11px;font-family:'JetBrains Mono',monospace;}
 .folder-hint{padding:4px 8px;font-size:11px;color:var(--muted);}
 .folder-row .folder-count{font-family:'JetBrains Mono',monospace;font-size:10px;color:var(--muted);min-width:60px;}
-.folder-row select{max-width:190px;}
+.bouquet-exports{display:flex;gap:4px;flex-wrap:wrap;}
 .folder-new{display:flex;gap:5px;padding:4px;}
 .folder-new input{flex:1;min-width:100px;}
 .fav-jellyfin{flex-shrink:0;font-size:10px;padding:2px 6px;border:1px solid var(--border);border-radius:4px;background:transparent;color:var(--muted);cursor:pointer;}
@@ -91,7 +91,7 @@ summary{cursor:pointer;padding:10px 12px;color:var(--text);font-size:12px;}
 .folder-editor{padding:6px;display:flex;flex-direction:column;gap:4px;}
 .folder-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap;padding:4px;background:var(--surface2);border-radius:4px;}
 .folder-row input{flex:1 1 140px;min-width:100px;}
-.folder-row input,.folder-row select,.folder-new input{background:var(--surface);border:1px solid var(--border);color:var(--text);padding:4px 6px;border-radius:3px;font-size:12px;}
+.folder-row input,.folder-new input{background:var(--surface);border:1px solid var(--border);color:var(--text);padding:4px 6px;border-radius:3px;font-size:12px;}
 .btn-remove:hover{background:var(--red);color:white;border-color:var(--red);}
 .empty-fav{padding:30px 16px;text-align:center;color:var(--muted);font-size:12px;font-family:'JetBrains Mono',monospace;}
 @media(max-width:700px){.main{padding:8px;}}
@@ -110,17 +110,17 @@ summary{cursor:pointer;padding:10px 12px;color:var(--text);font-size:12px;}
 <div class="main">
   {iptv_nav("channels")}
   <details class="fav-panel" id="folder-manager" open>
-    <summary>📁 <span data-i18n="folders.title">Folders</span> (<span id="folder-count">0</span>)</summary>
-    <div class="folder-hint" data-i18n="folders.hint">Folders become channel groups in Jellyfin. "Favorites" contains every favorite; other folders only the channels assigned to them below.</div>
+    <summary>📁 <span data-i18n="folders.title">Bouquets</span> (<span id="folder-count">0</span>)</summary>
+    <div class="folder-hint" data-i18n="folders.hint">Custom bouquets are separate favorite lists. Choose their names and exports independently.</div>
     <div class="folder-editor" id="folder-editor"></div>
     <div class="folder-new">
-      <input class="input" id="new-folder" maxlength="100" data-i18n-ph="folders.new_ph" placeholder="New folder name" aria-label="New folder name" data-i18n-aria="folders.new_ph">
-      <button class="btn" onclick="addFolder()" data-i18n="jellyfin.add_folder">Add folder</button>
+      <input class="input" id="new-folder" maxlength="100" data-i18n-ph="folders.new_ph" placeholder="New bouquet name" aria-label="New bouquet name" data-i18n-aria="folders.new_ph">
+      <button class="btn" onclick="addFolder()" data-i18n="jellyfin.add_folder">Add bouquet</button>
     </div>
   </details>
   <details class="fav-panel" id="favorites-editor" open>
     <summary>⭐ <span data-i18n="browse.manage_favorites">Favoriten verwalten</span> (<span id="fav-count">0</span>)</summary>
-    <div class="folder-hint" data-i18n="fav.list_hint">Name: click to rename (empty = original name). Folder: choose on the right. Jellyfin button: only applies to the "Favorites" folder when it exports "selected channels only".</div>
+    <div class="folder-hint" data-i18n="fav.list_hint">Choose a bouquet and separate Jellyfin, Plex and Enigma exports. Save at the top.</div>
     <div class="fav-list" id="fav-list">
       <div class="empty-fav" id="fav-empty">Noch keine Favoriten.<br>+ drücken zum Hinzufügen.</div>
     </div>
@@ -297,16 +297,21 @@ function renderFavs() {{
   const empty = document.getElementById('fav-empty');
   if (favs.length === 0) {{ empty.style.display = 'block'; return; }}
   empty.style.display = 'none';
-  const main = favoritesFolder();
-  const perChannel = main.jellyfin !== false && main.jellyfin_scope !== 'all';
-  favs.forEach((fav, idx) => {{
+  channelFolders.forEach(bouquet => {{
+  const members = favs.map((fav, idx) => ({{fav, idx}})).filter(({{fav}}) =>
+    bouquet.id === 'favorites' ? !customFolder(fav) : (fav.folders || []).includes(bouquet.id));
+  if (!members.length) return;
+  const heading = document.createElement('div'); heading.className = 'fav-group-head';
+  heading.textContent = bouquet.name + ' (' + members.length + ')'; list.appendChild(heading);
+  const perChannel = bouquet.jellyfin !== false;
+  members.forEach(({{fav, idx}}) => {{
     const div = document.createElement('div');
     div.className = 'fav-item';
     const sourceCount = (fav.sources || []).length;
     const sourceOptions = (fav.sources || []).map(ref => {{
       return `<option value="${{escapeHtml(ref)}}">${{escapeHtml(knownChannels.get(ref) || ref)}}</option>`;
     }}).join('');
-    div.innerHTML = `<span class="drag-handle">\u2837</span><span class="fav-num">${{idx+1}}</span><input class="fav-name" maxlength="100"><select class="fav-folder"></select><button type="button" class="fav-jellyfin"></button>${{sourceCount ? `<select class="fav-group-sel fav-source-sel" id="fav-source-${{idx}}" title="Alternative Quelle">${{sourceOptions}}</select><button class="btn" data-unlink>−</button>` : ''}}<button class="btn-remove">\u2715</button>`;
+    div.innerHTML = `<span class="drag-handle">\u2837</span><span class="fav-num">${{idx+1}}</span><input class="fav-name" maxlength="100"><select class="fav-folder"></select><button type="button" class="fav-jellyfin"></button><button type="button" class="fav-jellyfin fav-plex"></button><button type="button" class="fav-jellyfin fav-enigma"></button>${{sourceCount ? `<select class="fav-group-sel fav-source-sel" id="fav-source-${{idx}}" title="Alternative Quelle">${{sourceOptions}}</select><button class="btn" data-unlink>−</button>` : ''}}<button class="btn-remove">\u2715</button>`;
     const nameInput = div.querySelector('.fav-name');
     nameInput.value = fav.name;
     nameInput.classList.toggle('custom', !!fav.custom_name);
@@ -322,22 +327,22 @@ function renderFavs() {{
       markDirty();
     }});
     const folderSelect = div.querySelector('.fav-folder');
-    addOption(folderSelect, t('folders.none'), '');
+    addOption(folderSelect, favoritesFolder().name || t('folders.none'), '');
     channelFolders.filter(folder => folder.id !== 'favorites')
       .forEach(folder => addOption(folderSelect, '📁 ' + folder.name, folder.id));
     folderSelect.value = customFolder(fav);
     folderSelect.setAttribute('aria-label', t('folders.assign') + ': ' + fav.name);
     folderSelect.title = t('folders.assign');
     folderSelect.addEventListener('change', () => {{
-      fav.folders = folderSelect.value ? ['favorites', folderSelect.value] : ['favorites'];
+      fav.folders = [folderSelect.value || 'favorites'];
       if (fav.folder_sources) Object.keys(fav.folder_sources).forEach(id => {{
         if (!fav.folders.includes(id)) delete fav.folder_sources[id];
       }});
-      markDirty(); renderFolderEditor();
+      markDirty(); renderFavs();
     }});
-    const jellyfinToggle = div.querySelector('.fav-jellyfin');
+    const jellyfinToggle = div.querySelector('.fav-jellyfin:not(.fav-plex):not(.fav-enigma)');
     const paintJellyfin = () => {{
-      const on = fav.jellyfin !== false;
+      const on = bouquet.jellyfin_scope === 'all' || fav.jellyfin !== false;
       jellyfinToggle.setAttribute('aria-pressed', on ? 'true' : 'false');
       jellyfinToggle.textContent = (on ? '✓ ' : '+ ') + 'Jellyfin';
       jellyfinToggle.title = perChannel ? t(on ? 'jellyfin.channel_on' : 'jellyfin.channel_off')
@@ -346,7 +351,21 @@ function renderFavs() {{
     }};
     jellyfinToggle.disabled = !perChannel;
     paintJellyfin();
-    jellyfinToggle.addEventListener('click', () => {{ fav.jellyfin = fav.jellyfin === false; paintJellyfin(); markDirty(); renderFolderEditor(); }});
+    jellyfinToggle.addEventListener('click', () => {{
+      if (bouquet.jellyfin_scope === 'all') {{
+        // Preserve the other channels when editing a legacy all-channels bouquet.
+        members.forEach(({{fav:member}}) => {{ member.jellyfin = true; }});
+        bouquet.jellyfin_scope = 'selected';
+      }}
+      fav.jellyfin = fav.jellyfin === false;
+      markDirty(); renderFavs();
+    }});
+    ['plex', 'enigma'].forEach(target => {{
+      const button = div.querySelector('.fav-' + target);
+      exportButton(button, fav, target, () => {{ markDirty(); renderFolderEditor(); }});
+      button.disabled = bouquet[target] === false;
+      if (button.disabled) button.title = t('folders.export_disabled');
+    }});
     const unlink = div.querySelector('[data-unlink]');
     if (unlink) unlink.addEventListener('click', () => removeSource(idx));
     div.querySelector('.btn-remove').addEventListener('click', () => removeFav(idx));
@@ -370,11 +389,25 @@ function renderFavs() {{
     }});
     list.appendChild(div);
   }});
+  }});
 }}
 
 function folderChannelCount(folder) {{
-  if (folder.id !== 'favorites') return favs.filter(fav => (fav.folders || []).includes(folder.id)).length;
-  return folder.jellyfin_scope === 'all' ? favs.length : favs.filter(fav => fav.jellyfin !== false).length;
+  return favs.filter(fav => folder.id === 'favorites' ? !customFolder(fav)
+    : (fav.folders || []).includes(folder.id)).length;
+}}
+
+function exportButton(button, item, target, changed) {{
+  const label = {{jellyfin:'Jellyfin', plex:'Plex', enigma:'Enigma'}}[target];
+  const paint = () => {{
+    const on = item[target] !== false;
+    button.textContent = (on ? '✓ ' : '+ ') + label;
+    button.setAttribute('aria-pressed', String(on));
+    button.setAttribute('aria-label', label + ': ' + item.name);
+    button.title = label + ' – ' + t(on ? 'folders.export_on' : 'folders.export_off');
+  }};
+  paint();
+  button.addEventListener('click', () => {{ item[target] = item[target] === false; paint(); changed(); }});
 }}
 
 function renderFolderEditor() {{
@@ -395,26 +428,14 @@ function renderFolderEditor() {{
       }}
       folder.name = name; markDirty(); renderFavs();
     }});
-    const jellyfin = document.createElement('select');
-    jellyfin.setAttribute('aria-label', 'Jellyfin: ' + folder.name);
-    jellyfin.title = t('folders.jellyfin_title');
-    addOption(jellyfin, '✕ ' + t('folders.jf_off'), 'off');
-    if (folder.id === 'favorites') {{
-      addOption(jellyfin, '✓ Jellyfin: ' + t('folders.jf_selected'), 'selected');
-      addOption(jellyfin, '✓ Jellyfin: ' + t('folders.jf_all'), 'all');
-      jellyfin.value = folder.jellyfin === false ? 'off' : (folder.jellyfin_scope === 'all' ? 'all' : 'selected');
-    }} else {{
-      addOption(jellyfin, '✓ Jellyfin: ' + t('folders.jf_all'), 'all');
-      jellyfin.value = folder.jellyfin === false ? 'off' : 'all';
-    }}
-    jellyfin.addEventListener('change', () => {{
-      folder.jellyfin = jellyfin.value !== 'off';
-      if (folder.id === 'favorites' && folder.jellyfin) folder.jellyfin_scope = jellyfin.value;
-      markDirty(); renderFavs();
+    const buttons = document.createElement('span'); buttons.className = 'bouquet-exports';
+    ['jellyfin', 'plex', 'enigma'].forEach(target => {{
+      const button = document.createElement('button'); button.className = 'fav-jellyfin bouquet-' + target;
+      button.type = 'button'; exportButton(button, folder, target, () => {{ markDirty(); renderFavs(); }});
+      buttons.appendChild(button);
     }});
     const count = document.createElement('span'); count.className = 'folder-count';
-    count.textContent = folder.jellyfin === false ? t('folders.not_exported')
-      : '→ ' + folderChannelCount(folder) + ' ' + t('folders.channels');
+    count.textContent = folderChannelCount(folder) + ' ' + t('folders.channels');
     const up = document.createElement('button'); up.className = 'btn'; up.textContent = '↑'; up.disabled = !index;
     up.setAttribute('aria-label', t('jellyfin.move_up') + ': ' + folder.name);
     up.addEventListener('click', () => moveFolder(index, -1));
@@ -436,7 +457,7 @@ function renderFolderEditor() {{
       }});
       markDirty(); renderFavs();
     }});
-    row.append(position, input, jellyfin, count, up, down, remove); editor.appendChild(row);
+    row.append(position, input, buttons, count, up, down, remove); editor.appendChild(row);
   }});
 }}
 
@@ -454,7 +475,8 @@ function addFolder() {{
     showToast(t('folders.name_invalid'), 'error'); return;
   }}
   const id = 'folder-' + Date.now().toString(36);
-  channelFolders.push({{id, name, position:channelFolders.length, jellyfin:false}});
+  channelFolders.push({{id, name, position:channelFolders.length, jellyfin:false, plex:false,
+    enigma:false, jellyfin_scope:'selected'}});
   input.value = '';
   markDirty(); renderFavs();
 }}
@@ -469,7 +491,8 @@ function addOption(select, label, value) {{
 function addFav(ref, name) {{
   if (getUsedRefs().has(ref)) return;
   const number = Math.max(0, ...favs.map(f => Number(f.channel_number) || 0)) + 1;
-  favs.push({{ref, name, folders:['favorites'], folder_sources:{{}}, channel_number:number, jellyfin:false}});
+  favs.push({{ref, name, folders:['favorites'], folder_sources:{{}}, channel_number:number,
+    jellyfin:false, plex:true, enigma:true}});
   markDirty(); renderFavs(); refreshChannels();
 }}
 function removeFav(idx) {{
@@ -504,15 +527,16 @@ function filterCh(q) {{
 async function saveFavorites() {{
   try {{
     const folderResult = await apiPost('/api/folders', channelFolders.map((folder, position) => {{
-      const item = {{id:folder.id, name:folder.name, position, jellyfin:folder.jellyfin !== false}};
-      if (folder.id === 'favorites') item.jellyfin_scope = folder.jellyfin_scope === 'all' ? 'all' : 'selected';
+      const item = {{id:folder.id, name:folder.name, position, jellyfin:folder.jellyfin !== false,
+        plex:folder.plex !== false, enigma:folder.enigma !== false,
+        jellyfin_scope:folder.jellyfin_scope || (folder.id === 'favorites' ? 'selected' : 'all')}};
       return item;
     }}));
     if (!folderResult.ok) throw new Error(folderResult.error || 'folder error');
     const validFolders = new Set(channelFolders.map(folder => folder.id));
     favs.forEach(fav => {{
       fav.folders = (fav.folders || []).filter(id => validFolders.has(id) && id !== 'favorites');
-      fav.folders.unshift('favorites');
+      if (!fav.folders.length) fav.folders = ['favorites'];
     }});
     const d = await apiPost('/api/favorites', favs);
     if (d.ok) {{ dirty = false; document.getElementById('unsaved').hidden = true; }}

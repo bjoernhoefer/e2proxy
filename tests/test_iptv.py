@@ -1259,7 +1259,7 @@ def test_favorite_api_persists_alternate_sources(server):
     assert status == 200 and json.loads(body)["ok"]
     saved = json.loads(http(server + "/api/favorites")[1])
     assert [{key: saved[0][key] for key in favorite}] == [favorite]
-    assert "favorites" in saved[0]["folders"] and len(saved[0]["folders"]) == 2
+    assert "favorites" not in saved[0]["folders"] and len(saved[0]["folders"]) == 1
     assert saved[0]["channel_number"] == 1
     invalid = {**favorite, "sources": [""]}
     assert http(server + "/api/favorites", "POST", [invalid])[0] == 400
