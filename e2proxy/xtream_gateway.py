@@ -110,7 +110,8 @@ def _live_snapshot(provider):
             seen[ident] = key
             streams.append({"stream_id": ident, "category_id": str(category_id),
                             "name": favorite.get("name") or ref,
-                            "num": favorite.get("channel_number", 0), "stream_type": "live",
+                            # Jellyfin sorts live TV by number: export e2proxy's order, unique.
+                            "num": len(streams) + 1, "stream_type": "live",
                             "stream_icon": "", "epg_channel_id": f"e2x-{ident}",
                             "tv_archive": 0, "tv_archive_duration": 0,
                             "_epg_id": ref_to_tvg_id(favorite["ref"]),
