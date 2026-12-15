@@ -642,7 +642,8 @@ def check_jellyfin_sync():
 
         def do_GET(self):
             calls.append((self.command, self.path, self.headers.get("Authorization")))
-            body = json.dumps([{"Key": "XtreamLibrarySync", "Id": "abc123"}]).encode()
+            body = json.dumps([{"Key": "XtreamLibrarySync", "Id": "abc123"},
+                               {"Key": "RefreshGuide", "Id": "def456"}]).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -664,6 +665,8 @@ def check_jellyfin_sync():
         result, status = jellyfin_sync.run_api(Request("POST", "", {}, {}, "127.0.0.1"))
         assert status == 200 and result["ok"], result
         assert calls[-1] == ("POST", "/ScheduledTasks/Running/abc123", f'MediaBrowser Token="{key}"'), calls
+        assert jellyfin_sync._refresh_guide({"url": url, "api_key": key}), "guide refresh failed"
+        assert calls[-1][:2] == ("POST", "/ScheduledTasks/Running/def456"), calls
     finally:
         server.shutdown()
 

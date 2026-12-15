@@ -171,6 +171,12 @@ def load_favorites(*, strict=False):
             raise
     return []
 
+def _notify_jellyfin():
+    from e2proxy import jellyfin_sync  # lazy: jellyfin_sync imports the gateway, which imports us
+
+    jellyfin_sync.notify()
+
+
 def save_favorites(favs):
     try:
         directory = os.path.dirname(FAVORITES_FILE)
@@ -183,6 +189,7 @@ def save_favorites(favs):
         finally:
             if os.path.exists(path):
                 os.unlink(path)
+        _notify_jellyfin()
         return True
     except Exception as e:
         log.error(f"Favoriten speichern fehlgeschlagen: {e}")
@@ -259,6 +266,7 @@ def save_channel_folders(data):
     cfg["channel_folders"] = folders
     if not update_config(cfg):
         raise OSError("Could not save channel folders")
+    _notify_jellyfin()
     return get_channel_folders()
 
 
