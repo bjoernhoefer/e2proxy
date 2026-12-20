@@ -439,7 +439,7 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
       </div>
     </div>
 
-    <div class="card">
+    <div class="card role-sat">
       <div class="card-title">📡 <span data-i18n="set.tuner_status">Tuner Status</span></div>
       <div id="tuner-status">Lade…</div>
       <button class="btn" onclick="loadTunerStatus()" style="margin-top:10px">↺ <span data-i18n="common.refresh">Refresh</span></button>
@@ -593,7 +593,7 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
       <button class="btn" onclick="saveLogoServer()" data-i18n="common.save">Save</button>
     </div>
 
-    <div class="card">
+    <div class="card role-sat">
       <div class="card-title">📡 <span data-i18n="set.receivers_card">Receivers</span></div>
       <table class="table" id="rx-table">
         <thead><tr><th>ID</th><th>Name</th><th>IP</th><th>Port</th><th>Stream-Port</th><th>Status</th><th title="Bevorzugter Receiver für Live-Streams">Stream</th><th title="Bevorzugter Receiver für Aufnahmen">Record</th><th></th></tr></thead>
@@ -818,7 +818,7 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
       <div id="usage-hours" style="overflow-x:auto">Lade…</div>
     </div>
 
-    <div class="card">
+    <div class="card role-sat">
       <div class="card-title">⚡ <span data-i18n="set.switch_tuning">Umschalt-Tuning</span></div>
       <p class="card-desc" data-i18n="set.switch_hint">Beschleunigt das Umschalten (z.B. Plex). NoLatency startet ffmpeg mit minimalem Probing; die Zap-Wartezeit ist die Pause nach dem Umschalten. Werte gelten global als Default — pro Sender wird automatisch gelernt (siehe Tabelle).</p>
       <table style="font-size:12px;border-collapse:collapse">
@@ -970,7 +970,7 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
       </div>
     </div>
 
-    <div class="card">
+    <div class="card role-sat">
       <div class="card-title">🚨 <span data-i18n="set.rx_alert">Receiver Outage Alert</span></div>
       <p class="card-desc" data-i18n="set.rx_alert_hint">If a receiver is unreachable for longer than the configured minutes, an alert is logged and optionally an HTTP call is sent.</p>
 

@@ -39,15 +39,20 @@ def _read():
             data = json.load(file)
     except FileNotFoundError:
         return dict(_DEFAULT)
-    if (not isinstance(data, dict) or set(data) != set(_DEFAULT)
-            or type(data["enabled"]) is not bool
-            or not isinstance(data["username"], str) or len(data["username"]) > 256
-            or not isinstance(data["provider_id"], str) or len(data["provider_id"]) > 256
-            or type(data["max_connections"]) is not int
-            or not 1 <= data["max_connections"] <= 1000
-            or not (data["password_hash"] == "" or _valid_hash(data["password_hash"]))):
+    if not valid(data):
         raise ValueError("Invalid Xtream settings file")
     return data
+
+
+def valid(data):
+    """True when ``data`` is a complete, well-formed settings record (file or config sync)."""
+    return (isinstance(data, dict) and set(data) == set(_DEFAULT)
+            and type(data["enabled"]) is bool
+            and isinstance(data["username"], str) and len(data["username"]) <= 256
+            and isinstance(data["provider_id"], str) and len(data["provider_id"]) <= 256
+            and type(data["max_connections"]) is int
+            and 1 <= data["max_connections"] <= 1000
+            and (data["password_hash"] == "" or _valid_hash(data["password_hash"])))
 
 
 def get_settings() -> dict:

@@ -1133,11 +1133,17 @@ def test_node_tab_roundtrips_peers_and_sites(tmp_path):
     harness = js + r"""
 const els = {};
 global.document = {getElementById: id => els[id] || (els[id] = {style: {}, value: '', textContent: '', innerHTML: ''})};
+global.fetch = () => new Promise(() => {});
 nodeRender({id: 'wien', site: 'wien', role: 'sat', has_token: true, token_from_env: false, client_site: 'pc',
   peers: [{id: 'vm', site: 'azure', url: 'http://10.203.20.1:8888'}, {id: 'pc', site: '', url: 'http://h'}],
-  sites: {pc: ['192.168.188.0/24', '10.203.10.2/32']}});
+  sites: {pc: ['192.168.188.0/24', '10.203.10.2/32']}, sync: true, sync_mode: 'seed', local_profiles: ['Pi', 'TV']});
+syncRender({configured: true, enabled: true, initialized: true, last_tick: 1, last_error: '', items: {favorites: 3},
+  peers: [{id: 'vm', status: 'error', error: 'timeout'}],
+  conflicts: [{time: 1, domain: 'favorites', item: 'fav/<x>', winner: 'vm', loser: 'wien', value: '<b>'},
+              {time: 2, domain: 'iptv', item: 'provider/p', winner: 'vm', loser: 'wien', value: null}]});
 console.log(JSON.stringify({parsed: nodeParse(), clear: els['node-clear'].style.display,
-                            site: els['node-client-site'].textContent}));
+                            site: els['node-client-site'].textContent, mode: els['sync-mode-row'].style.display,
+                            peers: els['sync-peer-table'].innerHTML, conflicts: els['sync-conflict-table'].innerHTML}));
 """
     script = tmp_path / "node.js"
     script.write_text(harness)
@@ -1147,8 +1153,11 @@ console.log(JSON.stringify({parsed: nodeParse(), clear: els['node-clear'].style.
     out = json.loads(r.stdout)
     assert out["parsed"] == {"id": "wien", "site": "wien", "role": "sat", "peers": [
         {"id": "vm", "site": "azure", "url": "http://10.203.20.1:8888"}, {"id": "pc", "site": "", "url": "http://h"}],
-        "sites": {"pc": ["192.168.188.0/24", "10.203.10.2/32"]}}
+        "sites": {"pc": ["192.168.188.0/24", "10.203.10.2/32"]},
+        "sync": True, "sync_mode": "seed", "local_profiles": ["Pi", "TV"]}
     assert out["clear"] == "" and out["site"] == "pc"
+    assert out["mode"] == "none" and "timeout" in out["peers"]
+    assert "&lt;b&gt;" in out["conflicts"] and "<b>" not in out["conflicts"] and "•••" in out["conflicts"]
 
 
 def test_epg_recorder_controls_hidden_when_disabled(recorder_mode):
