@@ -204,6 +204,45 @@ download and delete actions; **Create backup now** writes a manual one.
 Settings live in `/data/node.json` (mode 0600), are local to the device and are included in backups.
 The settings API answers only direct private-network clients (no proxy headers).
 
+**Role-aware WebUI (v9.3):** every page carries `<body data-role="…">`; sections marked `.role-sat`
+(receivers, tuners, SAT tools) are hidden on `iptv` nodes and `.role-iptv` sections (VOD, providers,
+Xtream gateway) on `sat` nodes. On a SAT-only node **/iptv** opens the favorites/logos tabs instead of VOD.
+
+### Config sync between nodes (v9.3, opt-in)
+
+Leaderless: there is no master, every node can edit at any time (also while peers are offline) and
+the nodes converge later. Sync stays completely inert – no file, no thread, the peer endpoint answers
+404 – until **Settings → Node → Config sync** is ticked **and** a peer token **and** at least one peer
+are configured. Switching it on or off takes effect immediately (no restart).
+
+| Shared | Local (never synced) |
+|--------|----------------------|
+| favorites (incl. order), favorite bouquets, transcode/device profiles + default device profile, custom logos (images + source URL) and logo aliases | receivers, default receiver, zap wait, `node.json`, proxy host/port, public logo URL, logging, recorder/recordings/compression incl. timers, Plex DVR token, TMDB/TVDB keys, Jellyfin auto-sync settings/key, caches, stats, backups |
+| **only to `iptv`/`both` peers:** IPTV providers (incl. passwords, copied exactly) and Xtream gateway settings (password hash) | VOD selections + display names (⚠️ not yet synced, see below) |
+
+- **Local profiles:** profile names listed under *Local profiles* are neither sent nor overwritten.
+- **How it works:** every 30 s a node hashes its shared items; a changed item gets a new version
+  (version vector + hybrid logical clock `[ms, node]`, tolerant to clock skew). It then pulls
+  `GET /api/node/sync` from every peer (Bearer token, 5 s timeout, no redirects, ≤ 8 MiB, ETag →
+  `304` when nothing changed) and applies newer items through the normal save functions (Jellyfin
+  notifications still fire). Changes travel transitively (A → B → C). Logo images are fetched
+  separately (`/api/node/sync/blob`, ≤ 1 MiB, PNG + SHA-256 verified).
+- **Conflicts:** if two nodes change the same item independently, the newer edit wins on all
+  nodes; the overwritten value is listed in the conflict log on the Node tab (last 50, clearable;
+  values of IPTV/Xtream items are never shown or stored).
+- **First enable:** *Join* (default) – the data of the existing peers wins; before the first remote
+  change is applied a manual backup labelled `pre-sync-join` is created (the merge waits if it
+  fails). *Seed* – this node's current data wins. Enable *Seed* on exactly one node, *Join* on the others.
+- **Deletions** are kept as tombstones for 90 days. A node offline for longer than that can
+  re-introduce items deleted elsewhere in the meantime – re-join it (delete
+  `/data/sync_state.json` while sync is off, then enable with *Join*).
+- **Security:** peer data is validated strictly (sizes, types, ids, logo file names) before it is
+  written; a SAT node never receives provider credentials; secrets are never logged. The state file
+  `/data/sync_state.json` (0600) is derivable and therefore not part of backups. Status and conflict
+  log (`/api/node/sync/status`) answer only direct private-network clients.
+- ⚠️ OFFEN: VOD selections and display names live in a SQLite file bound to the local provider
+  catalogue and are not synced yet; memory/CPU of sync on the Pi is not yet measured.
+
 ### IPTV workspace
 
 The main page's **IPTV & channels** button opens the only IPTV page, **/iptv**:

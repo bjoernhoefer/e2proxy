@@ -56,6 +56,14 @@ class Extension:
 
 
 @dataclass
+class RawResponse:
+    """Bytes with explicit headers (e.g. ETag); a 304 status sends no body."""
+    body: bytes
+    content_type: str = "application/json"
+    headers: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
 class FileResponse:
     path: str
     filename: str
@@ -133,7 +141,20 @@ def dispatch(handler, method: str, data: dict | None = None) -> bool:
     status = 200
     if isinstance(result, tuple):
         result, status = result
-    if isinstance(result, FileResponse):
+    if isinstance(result, RawResponse):
+        handler.send_response(status)
+        for name, value in result.headers.items():
+            handler.send_header(name, value)
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("Connection", "close")
+        if status == 304:
+            handler.end_headers()
+            return True
+        handler.send_header("Content-Type", result.content_type)
+        handler.send_header("Content-Length", str(len(result.body)))
+        handler.end_headers()
+        handler.wfile.write(result.body)
+    elif isinstance(result, FileResponse):
         try:
             with open(result.path, "rb") as source:
                 handler.send_response(status)

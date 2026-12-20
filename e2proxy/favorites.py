@@ -98,6 +98,11 @@ def _configured_folders():
     return folders
 
 
+def channel_folder_definitions():
+    """Ordered folder definitions without favorite counts (config sync export)."""
+    return _configured_folders()
+
+
 def _migrate_favorites(raw):
     if not isinstance(raw, list):
         raise ValueError("Invalid favorites data")

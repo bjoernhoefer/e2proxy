@@ -203,7 +203,7 @@ video{width:100%;height:100%;object-fit:contain;}
   </div>
 </div>
 
-<div class="rx-bar">
+<div class="rx-bar role-sat">
   {rx_html}
   <span style="margin-left:auto;color:var(--muted);font-size:10px"><span data-i18n="main.status">Status:</span> {now}</span>
 </div>

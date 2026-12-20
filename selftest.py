@@ -744,6 +744,39 @@ def check_node():
     node._cache.update(mtime=None, data=None)
 
 
+def check_sync():
+    """Config sync endpoint is token-protected; synthetic engines converge without touching data."""
+    from e2proxy import sync
+
+    request = urllib.request.Request(BASE + "/api/node/sync",
+                                     headers={"Authorization": "Bearer " + "x" * 40})
+    try:
+        status = urllib.request.urlopen(request, timeout=5).status
+    except urllib.request.HTTPError as error:
+        status = error.code
+    assert status == 401, f"sync document without valid token answered {status}"
+    with tempfile.TemporaryDirectory() as d:
+        stores = {"a": {"x": 1}, "b": {"x": 0, "y": 2}, "secret": {"p": "pw"}}
+
+        def domains(name):
+            def apply(changes, _fetch):
+                for key, value in changes.items():
+                    if value is None:
+                        stores[name].pop(key, None)
+                    else:
+                        stores[name][key] = value
+            return [sync.Domain("fav", lambda: dict(stores[name]), apply),
+                    sync.Domain("secret", lambda: dict(stores["secret"]), apply,
+                                roles=sync.IPTV_ROLES, secret=True)]
+        a = sync.Engine("a", "both", domains("a"), os.path.join(d, "a.json"), mode="seed")
+        b = sync.Engine("b", "sat", domains("b"), os.path.join(d, "b.json"))
+        body = a.document("sat")[0]
+        assert b"pw" not in body, "secret domain sent to a SAT node"
+        b.merge("a", json.loads(body))
+        a.merge("b", json.loads(b.document("both")[0]))
+        assert stores["a"] == stores["b"] == {"x": 1, "y": 2}, "sync engines did not converge"
+
+
 def check_jellyfin_sync():
     from e2proxy import jellyfin_sync
     from e2proxy.extensions import Request
@@ -812,7 +845,8 @@ def run_checks():
               ("log-filter", check_log_filter),
               ("webui-selfcheck", check_webui_selfcheck), ("transcode", check_transcode),
               ("iptv-playback", check_iptv_playback), ("iptv-vod", check_iptv_vod),
-              ("backup", check_backup), ("node", check_node)]
+              ("backup", check_backup), ("node", check_node),
+              ("sync", check_sync)]
     failed = 0
     for name, fn in checks:
         try:

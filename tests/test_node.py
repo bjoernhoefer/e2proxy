@@ -146,3 +146,25 @@ def test_sat_role_disables_vod_jobs(monkeypatch):
     monkeypatch.setattr(iptv_vod.threading, "Thread", lambda *a, **k: started.append(k))
     iptv_vod._start()
     assert not started and http_proxy.node is node
+
+
+@pytest.mark.parametrize("role,hidden,shown", [
+    ("sat", "role-iptv", "role-sat"), ("iptv", "role-sat", "role-iptv")])
+def test_webui_hides_sections_of_other_role(server, node_dir, role, hidden, shown):
+    http(server + "/api/node/settings", "POST", {"role": role})
+    main, settings = http(server + "/")[1], http(server + "/settings")[1]
+    assert f'<body data-role="{role}">' in main and 'rx-bar role-sat' in main
+    assert 'card role-sat' in settings
+    assert f'body[data-role="{role}"] .{hidden}' in settings
+    assert f'body[data-role="{role}"] .{shown}' not in settings
+    nav = http(server + "/iptv?tab=logos")[1]
+    assert 'btn role-iptv" href="/iptv?tab=vod"' in nav
+
+
+def test_sat_only_iptv_page_opens_favorites(server, node_dir):
+    vod = http(server + "/iptv")[1]
+    http(server + "/api/node/settings", "POST", {"role": "sat"})
+    for tab in ("", "?tab=vod", "?tab=settings"):
+        body = http(server + "/iptv" + tab)[1]
+        assert body != vod and "xtream-enabled" not in body
+    assert http(server + "/iptv?tab=logos")[1] != http(server + "/iptv")[1]

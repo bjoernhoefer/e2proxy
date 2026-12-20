@@ -3,16 +3,16 @@
 
 def iptv_nav(active):
     tabs = (
-        ("vod", "hub.vod", "Movies & series"),
-        ("channels", "hub.channels", "TV channels & favorites"),
-        ("logos", "hub.logos", "Logos & EPG"),
-        ("settings", "hub.settings", "Providers & settings"),
+        ("vod", "hub.vod", "Movies & series", "role-iptv"),
+        ("channels", "hub.channels", "TV channels & favorites", ""),
+        ("logos", "hub.logos", "Logos & EPG", ""),
+        ("settings", "hub.settings", "Providers & settings", "role-iptv"),
     )
     links = "".join(
-        f'<a class="btn" href="/iptv?tab={tab}"'
+        f'<a class="btn {css}" href="/iptv?tab={tab}"'
         + (' aria-current="page" style="border-color:var(--accent)"' if tab == active else "")
         + f' data-i18n="{key}">{label}</a>'
-        for tab, key, label in tabs
+        for tab, key, label, css in tabs
     )
     return (
         '<section style="max-width:1000px;margin:20px auto;padding:0 18px">'

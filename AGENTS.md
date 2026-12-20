@@ -3,6 +3,18 @@
 Binding rules for humans and coding agents. Read `.specify/memory/constitution.md` first
 (reliable · slim · fast · durable · modular), then this file.
 
+## Design principles
+- **Standalone first.** e2proxy must stay usable by anyone as a single node with role `sat`, `iptv`
+  or `both`. A fresh install (no peers, no token, no sync) behaves like a classic single instance.
+- **Multi-node is opt-in.** Peers, config sync, cross-site routing and relaying are inert until
+  configured; their UI appears only when they are in use.
+- **No environment in code.** Sites, IP ranges, hosts, VPN/WireGuard, cloud (Azure) and relay
+  choices live in configuration or the deployment repo, never as hard-coded defaults.
+- **Role decides behaviour.** A node shows and runs only what its role needs (`sat`: no IPTV/VOD/
+  gateway; `iptv`: no receivers required).
+- **Test the single node.** Every feature is tested standalone for each role, not only in the
+  owner's multi-site setup.
+
 ## Layout
 | Path | Concern |
 |------|---------|
@@ -11,6 +23,7 @@ Binding rules for humans and coding agents. Read `.specify/memory/constitution.m
 | `e2proxy/extensions.py` | **open interface**: `@route(method, path, extension)`, `Extension(name, start, enabled)` |
 | `e2proxy/receivers.py`, `switching.py`, `streaming.py` | tuner allocation (refcount/epoch), zap tuning, ffmpeg/passthrough |
 | `e2proxy/epg.py`, `recordings.py`, `openwebif.py`, `hdhr.py`, … | EPG, recordings, OpenWebif / Plex emulation |
+| `e2proxy/sync.py`, `sync_domains.py` | opt-in leaderless config sync: engine (versions, merge, conflicts, peer endpoint, thread) and shared-domain adapters (favorites, bouquets, profiles, logos, IPTV providers, Xtream) |
 | `e2proxy/backup.py`, `webui/backup_ui.py` | configuration backups (pre-rollout + manual, retention, optional encryption) and Settings → Backup tab |
 | `e2proxy/recorder/` | optional integrated recorder (ex e2recorder): `engine` (logic, injectable I/O), `matching` (pure), `store`, `routes`, `ui` |
 | `e2proxy/webui/` | server-rendered pages + JS self-check |
@@ -103,6 +116,7 @@ Read it via `gh api repos/bjoernhoefer/raspberrypi_management/contents/docs/stan
 | Logos & EPG | `/iptv?tab=logos` (not Settings) manages favorite logos; logo alias stored once and reused, automatic name match (also via display name); Xtream `stream_icon` filled; IPTV EPG priority Xtream → linked SAT (`epg_ref`) → online; invalid `epg_ref` rejected/dropped | `tests/test_channel_media.py`, `tests/test_webui.py` (browser), selftest `channel-media`/`ui` |
 | Backups | automatic backup of the previous build's data before config load/migration when the build id changes (newest 10 auto kept); manual backups pruned daily (> 6 months or > 10); config files only, no caches; optional pfSense/OPNsense-compatible `openssl enc` encryption (streamed, no plain-text temp file; damaged password file never downgrades to plain text), password never returned; damaged SQLite skipped; ≥ 64 MB free required; download/delete only for validated, non-symlink names | `tests/test_backup.py`, `tests/test_webui.py` (node), selftest `backup`/`ui` |
 | Node roles | `both` default changes nothing; `sat` skips IPTV sources/VOD jobs/provider EPG, `iptv` never tunes a receiver; `node.json` 0600, local, in backups; peer token write-only (env override), `/api/node/info` 401 without it; settings API private direct clients only; peer check ≤ 3 s, no redirects | `tests/test_node.py`, `tests/test_iptv.py`, `tests/test_webui.py` (node), selftest `node` |
+| Config sync | inert (no file, no thread, peer endpoint 404) unless `sync` + token + peer; leaderless pull-only anti-entropy, per-item version vector + HLC, newer concurrent edit wins and the loser is logged (≤ 50, clearable, no secret values); normalisation never ping-pongs; IPTV providers (password exact) and Xtream only to `iptv`/`both` peers; local profiles neither sent nor overwritten; receivers/recorder/keys/node.json never shared; peer data strictly validated (≤ 8 MiB doc, ≤ 256 KiB item, logo blobs ≤ 1 MiB PNG + SHA-256); backup before the first join apply; tombstones 90 days; ETag/304 | `tests/test_sync.py`, `tests/test_webui.py` (node), selftest `sync` |
 | Package | every module imports standalone (no import-order cycles) | `tests/test_package.py` |
 | Recorder | optional; API 404 when off; dedupe, skip, keep-last, recovery | `tests/test_recorder.py`, `tests/test_http.py` |
 | Rollout targets | `deploy/targets.json` valid, input sanitised | `tests/test_deploy.py` |
@@ -118,6 +132,7 @@ Read it via `gh api repos/bjoernhoefer/raspberrypi_management/contents/docs/stan
 - Jellyfin live TV uses raw transport-stream passthrough and one bounded fan-out connection per SAT/IPTV channel (≤ 8 MiB buffer per client, ≤ 32 MiB total); it adds no ffmpeg process. HD channels require roughly 5–8 Mbit/s uplink to the Jellyfin VM.
 - Favorite-bouquet export flags add no worker, receiver probe or transcoder. OpenWebif resolves all selected sources once per bouquet-list/full-sync request; Plex keeps one lineup entry per favorite even with multiple bouquet memberships.
 - Jellyfin auto-sync: one short-lived thread per burst of VOD changes (debounced ~30 s), one snapshot fingerprint and two small HTTP calls (5 s timeout); then one follow-up thread polls the task every 5 s (≤ 10 min) and reads the library (movies/series/episodes, paged) four times within ~2 min for duplicate cleanup; a live channel change adds one live snapshot fingerprint, three small HTTP calls (plugin cache clear + guide task) and one timer thread (16–61 min) for the follow-up guide refresh; no work when disabled.
+- Config sync (only when enabled): one daemon thread, every 30 s one hash pass over the shared configuration (logo hashes cached by mtime) and ≤ 4 parallel peer pulls (5 s timeout); idle rounds are `304` without body. A changed peer document is ≤ 8 MiB and parsed in memory once; `sync_state.json` holds one small version record per shared item. ⚠️ OFFEN: measure on the Pi.
 - Node roles: `node.json` is read on demand (mtime-cached); no background thread. "Check peers" runs ≤ 8 parallel short HTTP requests (3 s timeout) only on click.
 - The logo listener is loopback-only, caps concurrent requests at 16, and serves images up to 8 MiB from existing caches; it does not fetch remote URLs.
 - Xtream metadata builds one selected snapshot at a time (≤ 50,000 rows, ≤ 32 MiB XMLTV); authentication runs at most twice concurrently. Selected series refresh hourly for the chosen provider. No IPTV/VOD bytes traverse the gateway; peak memory and catalogue sync time remain ⚠️ OFFEN pending Pi measurements.

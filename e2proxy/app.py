@@ -32,7 +32,7 @@ from e2proxy.openwebif import start_openwebif_server
 from e2proxy.interfaces import start_interface_monitor
 from e2proxy.webui.selfcheck import webui_selfcheck
 from e2proxy.http_proxy import ProxyHandler
-from e2proxy import backup, extensions, iptv, node
+from e2proxy import backup, extensions, iptv, node, sync
 import e2proxy.recorder  # noqa: F401  (registers the optional recorder extension)
 import e2proxy.logo_server  # noqa: F401
 
@@ -131,6 +131,7 @@ def run():
     start_interface_monitor()
     start_compression_scheduler()
     extensions.start_all()   # optional components (recorder, ...) if enabled
+    sync.ensure_running()    # config sync thread only when enabled with token + peers
 
     proxy_host = get_proxy_host()
     proxy_port = get_proxy_port()

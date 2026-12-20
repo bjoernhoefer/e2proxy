@@ -171,6 +171,7 @@ import e2proxy.iptv_catalog  # noqa: F401  registers catalogue routes
 import e2proxy.iptv_vod  # noqa: F401  registers IPTV VOD routes
 import e2proxy.xtream_config  # noqa: F401  registers Xtream settings routes
 from e2proxy import node
+from e2proxy import sync  # noqa: F401  registers config sync routes (inert until enabled)
 
 _iptv_transcode_slot = threading.BoundedSemaphore(1)
 
@@ -1064,6 +1065,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
 
         if path == "/iptv":
             tab = params.get("tab", ["vod"])[0]
+            if not node.has_iptv() and tab not in ("channels", "logos"):
+                tab = "channels"
             if tab == "channels":
                 self.send_html(build_favorites_ui([]))
             elif tab == "logos":

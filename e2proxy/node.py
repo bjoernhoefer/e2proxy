@@ -28,6 +28,8 @@ ROLES = ("sat", "iptv", "both")
 MAX_PEERS = 16
 MAX_SITES = 16
 MAX_NETWORKS = 32
+MAX_LOCAL_PROFILES = 64
+SYNC_MODES = ("join", "seed")
 PEER_TIMEOUT = 3
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 _TOKEN = re.compile(r"^[\x21-\x7e]{32,256}$")
@@ -45,7 +47,8 @@ def _default_id():
 
 
 def _defaults():
-    return {"id": _default_id(), "site": "", "role": "both", "peers": [], "sites": {}, "token": ""}
+    return {"id": _default_id(), "site": "", "role": "both", "peers": [], "sites": {}, "token": "",
+            "sync": False, "sync_mode": "join", "local_profiles": []}
 
 
 def validate(data, current=None):
@@ -100,7 +103,28 @@ def validate(data, current=None):
                                  for net in networks]
         except ValueError:
             raise ValueError(f"Invalid network in site {name}") from None
-    result.update(id=node_id, site=site, role=role, peers=clean_peers, sites=clean_sites)
+    sync = data.get("sync", current.get("sync", False))
+    if not isinstance(sync, bool):
+        raise ValueError("Invalid sync flag")
+    sync_mode = data.get("sync_mode", current.get("sync_mode", "join"))
+    if sync_mode not in SYNC_MODES:
+        raise ValueError("Invalid sync mode")
+    local_profiles = data.get("local_profiles", current.get("local_profiles", []))
+    if isinstance(local_profiles, str):
+        local_profiles = local_profiles.splitlines()
+    if not isinstance(local_profiles, list) or len(local_profiles) > MAX_LOCAL_PROFILES:
+        raise ValueError(f"At most {MAX_LOCAL_PROFILES} local profiles")
+    clean_profiles = []
+    for name in local_profiles:
+        name = str(name).strip()
+        if not name:
+            continue
+        if len(name) > 100 or any(ord(ch) < 32 for ch in name):
+            raise ValueError("Invalid local profile name")
+        if name not in clean_profiles:
+            clean_profiles.append(name)
+    result.update(id=node_id, site=site, role=role, peers=clean_peers, sites=clean_sites,
+                  sync=sync, sync_mode=sync_mode, local_profiles=clean_profiles)
     return result
 
 
@@ -209,7 +233,9 @@ def public(data=None):
     return {"id": data["id"], "site": data["site"], "role": data["role"],
             "peers": data["peers"], "sites": data["sites"],
             "has_token": bool(token()), "token_from_env": token_from_env(),
-            "roles": list(ROLES), "client_site": ""}
+            "roles": list(ROLES), "client_site": "",
+            "sync": data.get("sync", False), "sync_mode": data.get("sync_mode", "join"),
+            "local_profiles": data.get("local_profiles", [])}
 
 
 def _check_peer(peer, secret):
@@ -306,6 +332,8 @@ def save_settings_api(req):
             return {"ok": False, "error": "Could not save node settings"}, 500
     log.info("Node settings saved: id=%s site=%s role=%s peers=%d", new["id"], new["site"] or "-",
              new["role"], len(new["peers"]), extra={"component": "node"})
+    from e2proxy import sync
+    sync.ensure_running()
     return {"ok": True, "settings": public(new), "restart_required": restart}
 
 

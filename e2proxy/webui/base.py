@@ -36,7 +36,17 @@ a.logo{text-decoration:none;cursor:pointer;}
 .toast.error{border-color:var(--red);color:var(--red);}
 .theme-toggle{background:none;border:1px solid var(--border);color:var(--muted);padding:4px 8px;border-radius:5px;cursor:pointer;font-size:13px;transition:all 0.15s;}
 .theme-toggle:hover{border-color:var(--accent);color:var(--accent2);}
+body[data-role="sat"] .role-iptv,body[data-role="iptv"] .role-sat{display:none!important;}
 """
+
+def _role():
+    """Node role for role-based hiding (.role-sat / .role-iptv); never breaks a page."""
+    try:
+        from e2proxy import node
+        return node.role()
+    except Exception:
+        return "both"
+
 
 def html_page(title, body, head_extra=""):
     return f"""<!DOCTYPE html>
@@ -49,7 +59,7 @@ def html_page(title, body, head_extra=""):
 <style>{CSS_BASE}{head_extra}</style>
 {I18N_JS}
 </head>
-<body>
+<body data-role="{_role()}">
 <div id="epg-status-bar" style="display:none;position:sticky;top:0;z-index:200;background:#f59e0b;color:#1a1200;padding:5px 20px;font-family:'JetBrains Mono',monospace;font-size:11px;align-items:center;gap:8px;">
   <span style="animation:pulse 1s infinite">⟳</span>
   <span id="epg-status-text" data-i18n="status.epg_updating">EPG updating…</span>
