@@ -1424,3 +1424,40 @@ def test_last_iptv_refusal_is_reported_after_all_sources(server, refusing_provid
     with pytest.raises(urllib.error.HTTPError) as error:
         urllib.request.urlopen(request, timeout=10)
     assert error.value.code == 503 and error.value.headers["Retry-After"] == "3"
+
+
+def test_sat_only_node_skips_iptv_sources(server, refusing_providers, monkeypatch):
+    from e2proxy import http_proxy, node
+
+    _, refs = refusing_providers
+    reached = []
+
+    def sat_channels():
+        reached.append(True)
+        raise RuntimeError("SAT path reached")
+
+    monkeypatch.setattr(node, "role", lambda: "sat")
+    monkeypatch.setattr(http_proxy, "get_favorites", lambda: [
+        {"ref": refs["first"], "sources": ["1:0:19:283D:3FB:1:C00000:0:0:0:"]}])
+    monkeypatch.setattr(http_proxy, "get_channels", sat_channels)
+    try:
+        http(server + "/stream?ref=" + urllib.parse.quote(refs["first"]), timeout=5)
+    except Exception:
+        pass
+    assert reached
+
+
+def test_iptv_only_node_never_tunes_sat(server, refusing_providers, monkeypatch):
+    from e2proxy import http_proxy, node
+
+    statuses, refs = refusing_providers
+    statuses["first"] = 429
+    reached = []
+    monkeypatch.setattr(node, "role", lambda: "iptv")
+    monkeypatch.setattr(http_proxy, "get_favorites", lambda: [
+        {"ref": refs["first"], "sources": ["1:0:19:283D:3FB:1:C00000:0:0:0:"]}])
+    monkeypatch.setattr(http_proxy, "get_channels", lambda: reached.append(True) or [])
+    request = urllib.request.Request(server + "/stream?ref=" + urllib.parse.quote(refs["first"]))
+    with pytest.raises(urllib.error.HTTPError) as error:
+        urllib.request.urlopen(request, timeout=10)
+    assert error.value.code == 429 and not reached

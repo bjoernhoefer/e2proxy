@@ -94,6 +94,12 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v9.2</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-20</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Knoten-Rolle: SAT, IPTV oder beides.</b> Einstellungen → Knoten legt Knoten-ID, Standort und Rolle dieser Instanz fest, dazu Partner-Instanzen (ID, Standort, URL), Standort-Netze und ein gemeinsames Partner-Token (nur schreibbar, alternativ per <code>E2PROXY_NODE_TOKEN</code>). „Nur SAT“ überspringt IPTV-Quellen und startet keine VOD-Jobs oder Anbieter-EPG; „Nur IPTV“ schaltet nie einen Receiver um. „Partner prüfen“ zeigt Erreichbarkeit, Rolle, Version und Latenz der anderen Instanzen; <code>/api/health</code> meldet die Rolle. Standard bleibt „SAT + IPTV“ – ohne Einstellung ändert sich nichts. Ein Rollenwechsel wirkt nach einem Neustart. Grund: Grundlage für die zentrale IPTV-Instanz auf der Azure-VM und SAT-Knoten in Wien und Porto Cristo.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v9.1</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-20</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>IPTV-Ablehnung führt zur nächsten Quelle statt zum Abbruch.</b> Lehnt ein Anbieter einen Stream ab (HTTP 403), drosselt ihn (429) oder hat keine freie Verbindung (503), probiert e2proxy jetzt die weiteren IPTV-Quellen des Favoriten und danach SAT – auch für Dream Player (OpenWebif) und wenn der Web-Transcoder belegt ist. Erst wenn keine Quelle übrig ist, erhält der Client die letzte Ablehnung (503 mit Retry-After). Grund: Ein ausgeschöpftes Verbindungslimit beim Anbieter beendete das Fernsehen, obwohl SAT frei war; Vorbereitung für die zentrale IPTV-Instanz auf der Azure-VM.</div>

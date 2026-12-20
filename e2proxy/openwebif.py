@@ -1125,13 +1125,14 @@ class OpenWebifHandler(http.server.BaseHTTPRequestHandler):
             options = [iptv_ref] + [ref for ref in (source_refs(favorite, preferred)
                                                     if favorite else [])
                                     if ref != iptv_ref]
+            from e2proxy import node
             fallback = None
             self.iptv_failure_status = None
             for option in options:
                 if not option.startswith("iptv:"):
-                    fallback = option
+                    fallback = option if node.has_sat() else None
                     break
-                if _serve_iptv_stream(self, option):
+                if node.has_iptv() and _serve_iptv_stream(self, option):
                     return
             if not fallback:
                 send_iptv_failure(self, "IPTV provider unavailable")

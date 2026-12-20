@@ -1124,6 +1124,33 @@ console.log(JSON.stringify({table: els['bkp-table'].innerHTML, clear: els['bkp-c
     assert out["clear"] == "" and out["hint"] == "openssl enc -d"
 
 
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+def test_node_tab_roundtrips_peers_and_sites(tmp_path):
+    from e2proxy.webui import node_ui
+    html = _pages()["settings"]()
+    assert "switchTab('node'" in html and 'id="tab-node"' in html and "nodeLoad();" in html
+    js = re.search(r"<script>(.*?)</script>", node_ui.SETTINGS_JS, re.S).group(1)
+    harness = js + r"""
+const els = {};
+global.document = {getElementById: id => els[id] || (els[id] = {style: {}, value: '', textContent: '', innerHTML: ''})};
+nodeRender({id: 'wien', site: 'wien', role: 'sat', has_token: true, token_from_env: false, client_site: 'pc',
+  peers: [{id: 'vm', site: 'azure', url: 'http://10.203.20.1:8888'}, {id: 'pc', site: '', url: 'http://h'}],
+  sites: {pc: ['192.168.188.0/24', '10.203.10.2/32']}});
+console.log(JSON.stringify({parsed: nodeParse(), clear: els['node-clear'].style.display,
+                            site: els['node-client-site'].textContent}));
+"""
+    script = tmp_path / "node.js"
+    script.write_text(harness)
+    r = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr[-1500:]
+    import json
+    out = json.loads(r.stdout)
+    assert out["parsed"] == {"id": "wien", "site": "wien", "role": "sat", "peers": [
+        {"id": "vm", "site": "azure", "url": "http://10.203.20.1:8888"}, {"id": "pc", "site": "", "url": "http://h"}],
+        "sites": {"pc": ["192.168.188.0/24", "10.203.10.2/32"]}}
+    assert out["clear"] == "" and out["site"] == "pc"
+
+
 def test_epg_recorder_controls_hidden_when_disabled(recorder_mode):
     html = _pages()["epg"]()
     assert f"const RCD_ENABLED = {'true' if recorder_mode else 'false'};" in html
