@@ -1333,6 +1333,11 @@ def _startup():
 
 
 def _start():
+    from e2proxy import node
+    if not node.has_iptv():
+        log.info("IPTV VOD background jobs disabled (node role %s)", node.role(),
+                 extra={"component": "node"})
+        return
     threading.Thread(target=_daily_refresh, name="iptv-plex-daily", daemon=True).start()
     threading.Thread(target=_hourly_refresh, name="iptv-xtream-hourly", daemon=True).start()
     threading.Thread(target=_startup, name="iptv-plex-sizes", daemon=True).start()

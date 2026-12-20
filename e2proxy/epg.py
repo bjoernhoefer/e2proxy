@@ -430,7 +430,8 @@ def run_epg_update(triggered_by="manual"):
 
         # The provider guide is a large download: never at start-up, otherwise only
         # when older than 20 h or when favorites need channels it does not hold.
-        if triggered_by != "startup":
+        from e2proxy import node
+        if triggered_by != "startup" and node.has_iptv():
             with epg_run_lock:
                 epg_run_state["phase"] = "IPTV-Provider-EPG"
             try:

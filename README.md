@@ -184,6 +184,26 @@ download and delete actions; **Create backup now** writes a manual one.
 - **Restore** (manual): stop the container, extract the archive into the data directory
   (`tar -xzf backup.tar.gz -C ~/e2proxy/data --exclude e2proxy-backup.json`), start it again.
 
+### Node role (multi-node groundwork, v9.2)
+
+**Settings → Node** defines this instance within a group of e2proxy nodes:
+
+- **Node ID / site** – short slugs (`a-z`, `0-9`, `-`), e.g. `wien`, `vm`, `porto-cristo`.
+- **Role** – `both` (default, unchanged behaviour), `sat` (local receivers only: IPTV sources of a
+  favorite are skipped, no VOD background jobs and no provider EPG download) or `iptv` (provider
+  streams only: no receiver is ever tuned, no receiver watchdog; a favorite without a working IPTV
+  source answers with the last provider refusal or 503). A role change takes effect after restarting the container.
+- **Peers** – other instances (`id site url`, ≤ 16); **Check peers** calls each peer's
+  `/api/node/info` with the shared token (3 s timeout, no redirects) and shows reachability,
+  role, version and latency.
+- **Sites** – client networks per site (`site cidr …`, ≤ 16 sites × 32 networks); the most specific
+  match determines a client's site (used by the upcoming source routing).
+- **Peer token** – 32–256 printable characters, identical on all nodes, write-only (never returned
+  or logged). `E2PROXY_NODE_TOKEN` overrides the stored token (e.g. from Azure Key Vault on the VM).
+
+Settings live in `/data/node.json` (mode 0600), are local to the device and are included in backups.
+The settings API answers only direct private-network clients (no proxy headers).
+
 ### IPTV workspace
 
 The main page's **IPTV & channels** button opens the only IPTV page, **/iptv**:
@@ -267,6 +287,12 @@ merged automatically. Existing EPG genre values are retained for compatibility
 but are no longer edited on this page. Existing `/favorites` URLs
 remain available. When a favorite has several sources, a provider marked
 **Preferred for streaming** is tried first, then other IPTV sources, then SAT.
+A provider that refuses (HTTP 403), throttles (429) or has no free connection
+(503), is unreachable or returns another error does not end the request: the
+next source is tried. Only when no source is left does the client receive the
+last refusal (503 with `Retry-After: 3`, otherwise 403/429 or 502). OpenWebif
+stream requests (Dream Player) follow the same order. The source is chosen at
+stream start only; an interrupted stream does not switch sources.
 
 The main page and **Channels & Sources** load bouquet summaries first; opening
 a bouquet loads up to 50 channels at a time. Search is server-side and also
@@ -484,7 +510,8 @@ Plex, OpenWebif and recording requests retain their existing IPTV passthrough.
 Provider URLs are not passed to ffmpeg or logged. HLS playlists are not supported
 by this transport-stream path. Transcoding uses additional CPU and memory.
 Only one IPTV WebUI transcode can run at a time; a second waits up to five
-seconds for it to stop and then returns HTTP 503 if it is still busy.
+seconds for it to stop; then the next source of the favorite (for example SAT)
+is tried, or HTTP 503 is returned if there is none.
 This limit does not include SAT transcodes, which also consume memory.
 
 For a provider, click **Check catalogue size** first. It downloads the channels,
@@ -824,6 +851,9 @@ Static analysis has limits — it finds missing functions and broken syntax, not
 | `/api/backups/download?name=…` | GET | Download a backup file |
 | `/api/backups/delete` | POST | Delete a backup (`{name}`) |
 | `/api/backups/settings` | POST | Set (`{password}`) or remove (`{clear: true}`) the backup encryption password |
+| `/api/node/settings` | GET/POST | Node ID, site, role, peers, sites; token write-only (`{token}` / `{clear_token: true}`); private direct clients only |
+| `/api/node/info` | GET | Identity of this node for peers (`Authorization: Bearer <token>`, otherwise 401) |
+| `/api/node/peers` | GET | Check all configured peers (status, role, version, latency) |
 
 ### Plex DVR (HDHomeRun Emulation)
 
@@ -1046,6 +1076,7 @@ sum by (kind) (count_over_time({container="e2proxy"} |= `DIAG event=ffmpeg_issue
 |------|---------|
 | `/data/config.json` | Configuration |
 | `/data/favorites.json` | Favorite channels |
+| `/data/node.json` | Node ID, site, role, peers, sites, peer token (0600, local only) |
 | `/data/e2proxy.log` | System log (daily rotation) |
 | `/data/api_access.log` | API access log |
 | `/data/epg_cache.xml` | EPG disk cache |

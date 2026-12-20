@@ -94,6 +94,18 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v9.2</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-20</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Knoten-Rolle: SAT, IPTV oder beides.</b> Einstellungen → Knoten legt Knoten-ID, Standort und Rolle dieser Instanz fest, dazu Partner-Instanzen (ID, Standort, URL), Standort-Netze und ein gemeinsames Partner-Token (nur schreibbar, alternativ per <code>E2PROXY_NODE_TOKEN</code>). „Nur SAT“ überspringt IPTV-Quellen und startet keine VOD-Jobs oder Anbieter-EPG; „Nur IPTV“ schaltet nie einen Receiver um. „Partner prüfen“ zeigt Erreichbarkeit, Rolle, Version und Latenz der anderen Instanzen; <code>/api/health</code> meldet die Rolle. Standard bleibt „SAT + IPTV“ – ohne Einstellung ändert sich nichts. Ein Rollenwechsel wirkt nach einem Neustart. Grund: Grundlage für die zentrale IPTV-Instanz auf der Azure-VM und SAT-Knoten in Wien und Porto Cristo.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v9.1</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-20</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>IPTV-Ablehnung führt zur nächsten Quelle statt zum Abbruch.</b> Lehnt ein Anbieter einen Stream ab (HTTP 403), drosselt ihn (429) oder hat keine freie Verbindung (503), probiert e2proxy jetzt die weiteren IPTV-Quellen des Favoriten und danach SAT – auch für Dream Player (OpenWebif) und wenn der Web-Transcoder belegt ist. Erst wenn keine Quelle übrig ist, erhält der Client die letzte Ablehnung (503 mit Retry-After). Grund: Ein ausgeschöpftes Verbindungslimit beim Anbieter beendete das Fernsehen, obwohl SAT frei war; Vorbereitung für die zentrale IPTV-Instanz auf der Azure-VM.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v9.0</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-15</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Eigene Favoriten-Bouquets mit getrennten Client-Freigaben.</b> IPTV → TV-Sender nennt die bisherigen Ordner jetzt Favoriten-Bouquets. Zugeordnete Sender stehen nur im eigenen, frei benennbaren Bouquet statt zusätzlich in Favoriten; die Hauptseite zeigt dieselben Listen. Jellyfin, Plex und Enigma lassen sich pro Bouquet und pro Sender getrennt schalten – nur über die Buttons, ohne zusätzliches Jellyfin-Dropdown. Bisherige „alle Sender“-Freigaben bleiben sichtbar; beim ersten Sender-Klick bleiben die anderen Sender ausgewählt. DreamPlayer erhält eigene benannte Bouquets samt Senderliste und EPG, Plex filtert seine DVR-Senderliste ohne Änderung der Senderkennungen. Bestehende Jellyfin-Freigaben bleiben erhalten, bisherige Sender/Bouquets starten für Plex/Enigma eingeschaltet, neue Bouquets für alle Clients ausgeschaltet. Beim Löschen kehren Sender ohne weiteres Bouquet zu Favoriten zurück. Filme/Serien bleiben unverändert. Grund: eigene Favoritenlisten und unabhängige Freigaben statt einer gemeinsamen Sammelliste. Major-Version wegen der geänderten Zuordnung.</div>

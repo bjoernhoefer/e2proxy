@@ -601,6 +601,13 @@ def check_iptv_playback():
         def send_text(self, text, status):
             self.status = status
 
+    refused = Handler()
+    http_proxy._note_iptv_failure(refused, 429)
+    http_proxy._note_iptv_failure(refused, 503)
+    http_proxy.send_iptv_failure(refused)
+    assert refused.status == 503 and refused.headers.get("Retry-After") == "3", \
+        "last IPTV refusal must be reported after all sources"
+
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
            "testsrc=duration=2:size=160x90:rate=10", "-f", "lavfi", "-i",
            "sine=duration=2", "-c:v", "libx264", "-c:a", "aac", "-f", "mpegts", "-"]
@@ -715,6 +722,28 @@ def check_backup():
         assert sum(b["kind"] == "auto" for b in backup.list_backups()) == backup.KEEP_AUTO
 
 
+def check_node():
+    """Node role is reported, peer info requires the token, settings validate in isolation."""
+    from e2proxy import node
+
+    status, body = get("/api/health")
+    assert json.loads(body)["node"]["role"] in node.ROLES, "health lacks node role"
+    request = urllib.request.Request(BASE + "/api/node/info",
+                                     headers={"Authorization": "Bearer " + "x" * 40})
+    try:
+        status = urllib.request.urlopen(request, timeout=5).status
+    except urllib.request.HTTPError as error:
+        status = error.code
+    assert status == 401, f"peer info without valid token answered {status}"
+    with tempfile.TemporaryDirectory() as d, patch.object(node, "DATA_DIR", d), \
+         patch.dict(os.environ, {"E2PROXY_NODE_TOKEN": ""}):
+        node._write(node.validate({"id": "selftest", "role": "sat",
+                                   "sites": {"pc": ["192.168.188.0/24"]}}))
+        assert node.role() == "sat" and not node.has_iptv()
+        assert node.site_for_ip("192.168.188.13") == "pc" and node.site_for_ip("8.8.8.8") == ""
+    node._cache.update(mtime=None, data=None)
+
+
 def check_jellyfin_sync():
     from e2proxy import jellyfin_sync
     from e2proxy.extensions import Request
@@ -783,7 +812,7 @@ def run_checks():
               ("log-filter", check_log_filter),
               ("webui-selfcheck", check_webui_selfcheck), ("transcode", check_transcode),
               ("iptv-playback", check_iptv_playback), ("iptv-vod", check_iptv_vod),
-              ("backup", check_backup)]
+              ("backup", check_backup), ("node", check_node)]
     failed = 0
     for name, fn in checks:
         try:

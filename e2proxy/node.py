@@ -1,0 +1,316 @@
+"""Node identity and role of this e2proxy instance (multi-node groundwork).
+
+An instance serves SAT (local Enigma2 receivers), IPTV (provider accounts) or both.
+``node.json`` in the data directory is local to this instance and never replicated.
+The peer token authenticates instances to each other; it is write-only (never
+returned or logged) and may be supplied via ``E2PROXY_NODE_TOKEN`` instead.
+Role changes take effect after a restart (background jobs are started once).
+"""
+import hmac
+import ipaddress
+import json
+import os
+import re
+import socket
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+from e2proxy import extensions
+from e2proxy.logs import log
+from e2proxy.paths import DATA_DIR
+
+ROLES = ("sat", "iptv", "both")
+MAX_PEERS = 16
+MAX_SITES = 16
+MAX_NETWORKS = 32
+PEER_TIMEOUT = 3
+_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+_TOKEN = re.compile(r"^[\x21-\x7e]{32,256}$")
+_lock = threading.Lock()
+_cache = {"mtime": None, "data": None}
+
+
+def _path():
+    return os.path.join(DATA_DIR, "node.json")
+
+
+def _default_id():
+    slug = re.sub(r"[^a-z0-9-]+", "-", socket.gethostname().lower()).strip("-")[:32]
+    return slug if _SLUG.fullmatch(slug or "") else "node"
+
+
+def _defaults():
+    return {"id": _default_id(), "site": "", "role": "both", "peers": [], "sites": {}, "token": ""}
+
+
+def validate(data, current=None):
+    """Return a normalised settings dict or raise ValueError with a short reason."""
+    if not isinstance(data, dict):
+        raise ValueError("Invalid settings")
+    current = current or _defaults()
+    result = {"token": current.get("token", "")}
+    node_id = str(data.get("id", current["id"])).strip().lower()
+    if not _SLUG.fullmatch(node_id):
+        raise ValueError("Invalid node id (a-z, 0-9, '-', max. 32)")
+    site = str(data.get("site", current["site"])).strip().lower()
+    if site and not _SLUG.fullmatch(site):
+        raise ValueError("Invalid site (a-z, 0-9, '-', max. 32)")
+    role = data.get("role", current["role"])
+    if role not in ROLES:
+        raise ValueError("Invalid role")
+    peers = data.get("peers", current["peers"])
+    if not isinstance(peers, list) or len(peers) > MAX_PEERS:
+        raise ValueError(f"At most {MAX_PEERS} peers")
+    seen, clean_peers = {node_id}, []
+    for peer in peers:
+        if not isinstance(peer, dict):
+            raise ValueError("Invalid peer")
+        peer_id = str(peer.get("id", "")).strip().lower()
+        if not _SLUG.fullmatch(peer_id) or peer_id in seen:
+            raise ValueError(f"Invalid or duplicate peer id: {peer_id or '?'}")
+        seen.add(peer_id)
+        peer_site = str(peer.get("site", "")).strip().lower()
+        if peer_site and not _SLUG.fullmatch(peer_site):
+            raise ValueError(f"Invalid site of peer {peer_id}")
+        url = str(peer.get("url", "")).strip().rstrip("/")
+        parts = urllib.parse.urlsplit(url)
+        if (parts.scheme not in ("http", "https") or not parts.hostname or parts.username
+                or parts.password or parts.query or parts.fragment or len(url) > 256):
+            raise ValueError(f"Invalid URL of peer {peer_id}")
+        clean_peers.append({"id": peer_id, "site": peer_site, "url": url})
+    sites = data.get("sites", current["sites"])
+    if not isinstance(sites, dict) or len(sites) > MAX_SITES:
+        raise ValueError(f"At most {MAX_SITES} sites")
+    clean_sites = {}
+    for name, networks in sites.items():
+        name = str(name).strip().lower()
+        if not _SLUG.fullmatch(name):
+            raise ValueError(f"Invalid site name: {name or '?'}")
+        if isinstance(networks, str):
+            networks = networks.replace(",", " ").split()
+        if not isinstance(networks, list) or len(networks) > MAX_NETWORKS:
+            raise ValueError(f"At most {MAX_NETWORKS} networks per site")
+        try:
+            clean_sites[name] = [str(ipaddress.ip_network(str(net).strip(), strict=False))
+                                 for net in networks]
+        except ValueError:
+            raise ValueError(f"Invalid network in site {name}") from None
+    result.update(id=node_id, site=site, role=role, peers=clean_peers, sites=clean_sites)
+    return result
+
+
+def _read():
+    path = _path()
+    try:
+        stat = os.stat(path)
+        mtime = (path, stat.st_mtime_ns, stat.st_size)
+    except FileNotFoundError:
+        return _defaults()
+    if _cache["mtime"] == mtime:
+        return dict(_cache["data"])
+    with open(path, encoding="utf-8") as file:
+        raw = json.load(file)
+    data = validate(raw, {**_defaults(), "token": ""})
+    token = raw.get("token", "") if isinstance(raw, dict) else ""
+    data["token"] = token if isinstance(token, str) and _TOKEN.fullmatch(token) else ""
+    _cache.update(mtime=mtime, data=data)
+    return dict(data)
+
+
+def settings():
+    """Private snapshot including the token; never return it to clients."""
+    try:
+        with _lock:
+            return _read()
+    except (OSError, ValueError, UnicodeError):
+        log.error("Node settings could not be read, using role 'both'")
+        return _defaults()
+
+
+def _write(data):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".node-", dir=DATA_DIR)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            os.fchmod(file.fileno(), 0o600)
+            json.dump(data, file, ensure_ascii=True, indent=1)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(tmp, _path())
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    _cache.update(mtime=None, data=None)
+
+
+def role():
+    return settings()["role"]
+
+
+def has_sat():
+    return role() in ("sat", "both")
+
+
+def has_iptv():
+    return role() in ("iptv", "both")
+
+
+def token():
+    env = os.environ.get("E2PROXY_NODE_TOKEN", "")
+    return env if _TOKEN.fullmatch(env) else settings()["token"]
+
+
+def token_from_env():
+    return bool(_TOKEN.fullmatch(os.environ.get("E2PROXY_NODE_TOKEN", "")))
+
+
+def site_for_ip(address):
+    """Return the configured site whose network contains ``address`` ('' if none)."""
+    try:
+        ip = ipaddress.ip_address(address)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+    except ValueError:
+        return ""
+    best, best_len = "", -1
+    for name, networks in settings()["sites"].items():
+        for net in networks:
+            network = ipaddress.ip_network(net)
+            if ip.version == network.version and ip in network and network.prefixlen > best_len:
+                best, best_len = name, network.prefixlen
+    return best
+
+
+def authorized(headers):
+    """True when the request carries this node's peer token."""
+    expected = token()
+    if not expected or not headers:
+        return False
+    value = headers.get("Authorization") or ""
+    if not value.startswith("Bearer "):
+        return False
+    return hmac.compare_digest(value[7:].encode("utf-8", "replace"), expected.encode("utf-8"))
+
+
+def identity():
+    from e2proxy.version import INTERNAL_VERSION, VERSION
+    data = settings()
+    return {"id": data["id"], "site": data["site"], "role": data["role"],
+            "version": VERSION, "internal_version": INTERNAL_VERSION}
+
+
+def public(data=None):
+    data = data or settings()
+    return {"id": data["id"], "site": data["site"], "role": data["role"],
+            "peers": data["peers"], "sites": data["sites"],
+            "has_token": bool(token()), "token_from_env": token_from_env(),
+            "roles": list(ROLES), "client_site": ""}
+
+
+def _check_peer(peer, secret):
+    started = time.monotonic()
+    result = {"id": peer["id"], "site": peer["site"], "url": peer["url"],
+              "reachable": False, "authorized": False, "status": "error"}
+    request = urllib.request.Request(peer["url"] + "/api/node/info", headers={
+        "Authorization": "Bearer " + secret, "User-Agent": "e2proxy-node"})
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(request, timeout=PEER_TIMEOUT) as response:
+            info = json.loads(response.read(64 * 1024).decode("utf-8"))
+        result.update(reachable=True, authorized=True)
+        if not isinstance(info, dict) or info.get("id") != peer["id"]:
+            result["status"] = "id_mismatch"
+            result["remote_id"] = str(info.get("id", ""))[:32] if isinstance(info, dict) else ""
+        else:
+            result.update(status="ok", role=info.get("role"), remote_site=info.get("site"),
+                          version=info.get("version"))
+    except urllib.error.HTTPError as error:
+        result["reachable"] = True
+        result["status"] = "unauthorized" if error.code in (401, 403) else f"http_{error.code}"
+    except (OSError, ValueError) as error:
+        result["status"] = "timeout" if isinstance(error, TimeoutError) or "timed out" in str(error) \
+            else "unreachable"
+    result["latency_ms"] = int((time.monotonic() - started) * 1000)
+    return result
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def check_peers():
+    """Probe every peer's /api/node/info in parallel (bounded by PEER_TIMEOUT)."""
+    data = settings()
+    secret = token()
+    if not data["peers"]:
+        return []
+    if not secret:
+        return [{"id": p["id"], "site": p["site"], "url": p["url"], "reachable": False,
+                 "authorized": False, "status": "no_token"} for p in data["peers"]]
+    with ThreadPoolExecutor(max_workers=min(8, len(data["peers"]))) as pool:
+        return list(pool.map(lambda peer: _check_peer(peer, secret), data["peers"]))
+
+
+def _private(req):
+    from e2proxy.xtream_gateway import _direct_private_client
+    return _direct_private_client(req.client_ip, req.headers)
+
+
+@extensions.route("GET", "/api/node/info")
+def info_api(req):
+    if not authorized(req.headers):
+        return {"ok": False, "error": "Peer token required"}, 401
+    return identity()
+
+
+@extensions.route("GET", "/api/node/settings")
+def settings_api(req):
+    if not _private(req):
+        return {"ok": False, "error": "Private client required"}, 403
+    payload = public()
+    payload["client_site"] = site_for_ip(req.client_ip)
+    return {"ok": True, "settings": payload}
+
+
+@extensions.route("POST", "/api/node/settings")
+def save_settings_api(req):
+    if not _private(req):
+        return {"ok": False, "error": "Private client required"}, 403
+    data = req.data if isinstance(req.data, dict) else {}
+    with _lock:
+        try:
+            current = _read()
+        except (OSError, ValueError, UnicodeError):
+            current = _defaults()
+        try:
+            new = validate(data, current)
+        except ValueError as error:
+            return {"ok": False, "error": str(error)}, 400
+        if data.get("clear_token"):
+            new["token"] = ""
+        elif data.get("token"):
+            if not isinstance(data["token"], str) or not _TOKEN.fullmatch(data["token"]):
+                return {"ok": False, "error": "Token must be 32–256 printable characters"}, 400
+            new["token"] = data["token"]
+        restart = new["role"] != current["role"]
+        try:
+            _write(new)
+        except OSError:
+            log.error("Node settings could not be saved")
+            return {"ok": False, "error": "Could not save node settings"}, 500
+    log.info("Node settings saved: id=%s site=%s role=%s peers=%d", new["id"], new["site"] or "-",
+             new["role"], len(new["peers"]), extra={"component": "node"})
+    return {"ok": True, "settings": public(new), "restart_required": restart}
+
+
+@extensions.route("GET", "/api/node/peers")
+def peers_api(req):
+    if not _private(req):
+        return {"ok": False, "error": "Private client required"}, 403
+    return {"ok": True, "self": identity(), "peers": check_peers()}
