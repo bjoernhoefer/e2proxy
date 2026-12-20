@@ -1116,18 +1116,25 @@ class OpenWebifHandler(http.server.BaseHTTPRequestHandler):
         sref = m.group(1) if m else rest
         iptv_ref = _owif_sref_to_iptv(sref)
         if iptv_ref:
-            from e2proxy.http_proxy import _serve_iptv_stream
-            if _serve_iptv_stream(self, iptv_ref):
-                return
+            from e2proxy.http_proxy import _serve_iptv_stream, send_iptv_failure
             from e2proxy.favorites import source_refs
             from e2proxy import iptv
             preferred = {p["id"] for p in iptv.get_providers() if p.get("stream")}
             favorite = next((fav for fav in load_favorites()
                              if iptv_ref in source_refs(fav)), None)
-            fallback = next((ref for ref in source_refs(favorite, preferred)
-                             if not ref.startswith("iptv:")), None) if favorite else None
+            options = [iptv_ref] + [ref for ref in (source_refs(favorite, preferred)
+                                                    if favorite else [])
+                                    if ref != iptv_ref]
+            fallback = None
+            self.iptv_failure_status = None
+            for option in options:
+                if not option.startswith("iptv:"):
+                    fallback = option
+                    break
+                if _serve_iptv_stream(self, option):
+                    return
             if not fallback:
-                self._fail(502, "IPTV provider unavailable")
+                send_iptv_failure(self, "IPTV provider unavailable")
                 return
             sref = fallback
         profile_id, ua = self._pick_profile()

@@ -174,8 +174,36 @@ import e2proxy.xtream_config  # noqa: F401  registers Xtream settings routes
 _iptv_transcode_slot = threading.BoundedSemaphore(1)
 
 
+def _note_iptv_failure(handler, status):
+    """Remember why an IPTV source was skipped so the last one can be reported."""
+    handler.iptv_failure_status = status if status in (403, 429, 503) else 502
+
+
+def send_iptv_failure(handler, message="No working IPTV source for this favorite"):
+    """Answer with the last provider refusal once every source has been tried."""
+    status = getattr(handler, "iptv_failure_status", None) or 502
+    body = {
+        403: b"IPTV provider connection rejected",
+        429: b"IPTV provider connection rejected",
+        503: b"IPTV provider connection unavailable",
+    }.get(status, message.encode("utf-8"))
+    handler.send_response(status)
+    handler.send_header("Content-Type", "text/plain; charset=utf-8")
+    handler.send_header("Content-Length", str(len(body)))
+    if status == 503:
+        handler.send_header("Retry-After", "3")
+    handler.send_header("Connection", "close")
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
 def _serve_iptv_stream(handler, service_ref, profile=None):
-    """Proxy one Xtream live stream without exposing account credentials."""
+    """Proxy one Xtream live stream without exposing account credentials.
+
+    Returns False when the next source should be tried (provider refused,
+    throttled, unreachable or transcoder busy); the reason is kept for
+    ``send_iptv_failure``.
+    """
     parts = service_ref.split(":", 2)
     if len(parts) != 3 or not parts[1] or not parts[2]:
         handler.send_text("Invalid IPTV channel reference", 400)
@@ -189,8 +217,9 @@ def _serve_iptv_stream(handler, service_ref, profile=None):
         return False
     if profile and profile.get("codec") != "pass":
         if not _iptv_transcode_slot.acquire(timeout=5):
-            handler.send_text("IPTV transcoder is busy", 503)
-            return True
+            log.info("IPTV transcoder busy, trying next source", extra={"component": "iptv"})
+            _note_iptv_failure(handler, 503)
+            return False
         try:
             return _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile)
         finally:
@@ -221,16 +250,7 @@ def _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile):
         except stream_share.SharedStreamError as error:
             log.warning("IPTV shared stream could not be opened for provider %s: %s",
                         provider_id, error, extra={"component": "iptv"})
-            if error.status in (403, 429, 503):
-                if error.status == 503:
-                    handler.send_response(503)
-                    handler.send_header("Retry-After", "3")
-                    handler.end_headers()
-                    handler.wfile.write(b"IPTV provider connection unavailable")
-                else:
-                    handler.send_text(
-                        "IPTV provider connection rejected", error.status)
-                return True
+            _note_iptv_failure(handler, error.status)
             return False
         try:
             content_type = subscription.content_type.lower()
@@ -258,6 +278,7 @@ def _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile):
     except iptv_stream.StreamOpenError as error:
         log.warning("IPTV stream could not be opened for provider %s: %s", provider_id, error,
                     extra={"component": "iptv"})
+        _note_iptv_failure(handler, error.status)
         return False
 
     try:
@@ -1905,6 +1926,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 (source_refs(favorite, preferred_providers) for favorite in favorites
                  if service_ref in source_refs(favorite)), [service_ref])
             sat_fallback = None
+            self.iptv_failure_status = None
             for source_ref in source_options:
                 if source_ref.startswith("iptv:"):
                     profile = None
@@ -1922,7 +1944,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                     sat_fallback = source_ref
                     break
             if not sat_fallback:
-                self.send_text("No working IPTV source for this favorite", 502)
+                send_iptv_failure(self)
                 return
             service_ref = sat_fallback
             profile_name = params.get("profile", [get_default_profile()])[0]

@@ -601,6 +601,13 @@ def check_iptv_playback():
         def send_text(self, text, status):
             self.status = status
 
+    refused = Handler()
+    http_proxy._note_iptv_failure(refused, 429)
+    http_proxy._note_iptv_failure(refused, 503)
+    http_proxy.send_iptv_failure(refused)
+    assert refused.status == 503 and refused.headers.get("Retry-After") == "3", \
+        "last IPTV refusal must be reported after all sources"
+
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
            "testsrc=duration=2:size=160x90:rate=10", "-f", "lavfi", "-i",
            "sine=duration=2", "-c:v", "libx264", "-c:a", "aac", "-f", "mpegts", "-"]

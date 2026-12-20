@@ -267,6 +267,12 @@ merged automatically. Existing EPG genre values are retained for compatibility
 but are no longer edited on this page. Existing `/favorites` URLs
 remain available. When a favorite has several sources, a provider marked
 **Preferred for streaming** is tried first, then other IPTV sources, then SAT.
+A provider that refuses (HTTP 403), throttles (429) or has no free connection
+(503), is unreachable or returns another error does not end the request: the
+next source is tried. Only when no source is left does the client receive the
+last refusal (503 with `Retry-After: 3`, otherwise 403/429 or 502). OpenWebif
+stream requests (Dream Player) follow the same order. The source is chosen at
+stream start only; an interrupted stream does not switch sources.
 
 The main page and **Channels & Sources** load bouquet summaries first; opening
 a bouquet loads up to 50 channels at a time. Search is server-side and also
@@ -484,7 +490,8 @@ Plex, OpenWebif and recording requests retain their existing IPTV passthrough.
 Provider URLs are not passed to ffmpeg or logged. HLS playlists are not supported
 by this transport-stream path. Transcoding uses additional CPU and memory.
 Only one IPTV WebUI transcode can run at a time; a second waits up to five
-seconds for it to stop and then returns HTTP 503 if it is still busy.
+seconds for it to stop; then the next source of the favorite (for example SAT)
+is tried, or HTTP 503 is returned if there is none.
 This limit does not include SAT transcodes, which also consume memory.
 
 For a provider, click **Check catalogue size** first. It downloads the channels,
