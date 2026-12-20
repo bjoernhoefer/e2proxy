@@ -32,7 +32,7 @@ from e2proxy.openwebif import start_openwebif_server
 from e2proxy.interfaces import start_interface_monitor
 from e2proxy.webui.selfcheck import webui_selfcheck
 from e2proxy.http_proxy import ProxyHandler
-from e2proxy import backup, extensions, iptv
+from e2proxy import backup, extensions, iptv, node
 import e2proxy.recorder  # noqa: F401  (registers the optional recorder extension)
 import e2proxy.logo_server  # noqa: F401
 
@@ -123,7 +123,11 @@ def run():
     threading.Thread(target=recording_reaper_loop, daemon=True, name="rec-reaper").start()
     threading.Thread(target=usage_flush_loop, daemon=True, name="usage-flush").start()
     threading.Thread(target=_diag_watchdog_loop, daemon=True, name="diag-watchdog").start()
-    threading.Thread(target=receiver_watchdog_loop, daemon=True, name="rx-watchdog").start()
+    if node.has_sat():
+        threading.Thread(target=receiver_watchdog_loop, daemon=True, name="rx-watchdog").start()
+    identity = node.identity()
+    log.info("Node %s (site %s) role=%s", identity["id"], identity["site"] or "-", identity["role"],
+             extra={"component": "node"})
     start_interface_monitor()
     start_compression_scheduler()
     extensions.start_all()   # optional components (recorder, ...) if enabled

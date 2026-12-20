@@ -170,6 +170,7 @@ import e2proxy.iptv  # noqa: F401  registers IPTV settings routes
 import e2proxy.iptv_catalog  # noqa: F401  registers catalogue routes
 import e2proxy.iptv_vod  # noqa: F401  registers IPTV VOD routes
 import e2proxy.xtream_config  # noqa: F401  registers Xtream settings routes
+from e2proxy import node
 
 _iptv_transcode_slot = threading.BoundedSemaphore(1)
 
@@ -1233,6 +1234,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 # Ergebnis der Schnittstellen-Probes (gecacht, kein Zusatz-Request)
                 "interfaces_state": _isnap["state"],
                 "interfaces_down": _isnap["down"],
+                "node": {key: value for key, value in node.identity().items()
+                         if key in ("id", "site", "role")},
             })
             return
 
@@ -1927,8 +1930,11 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                  if service_ref in source_refs(favorite)), [service_ref])
             sat_fallback = None
             self.iptv_failure_status = None
+            node_sat, node_iptv = node.has_sat(), node.has_iptv()
             for source_ref in source_options:
                 if source_ref.startswith("iptv:"):
+                    if not node_iptv:
+                        continue
                     profile = None
                     if params.get("web_player", ["0"])[0] == "1":
                         profile_name = params.get("profile", [get_default_profile()])[0]
@@ -1943,6 +1949,10 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 else:
                     sat_fallback = source_ref
                     break
+            if sat_fallback and not node_sat:
+                sat_fallback = None
+                if not self.iptv_failure_status:
+                    self.iptv_failure_status = 503
             if not sat_fallback:
                 send_iptv_failure(self)
                 return

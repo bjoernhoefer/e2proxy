@@ -45,7 +45,7 @@ OPENSSL_ARGS = ["-aes-256-cbc", "-md", "sha256", "-pbkdf2", "-iter", "500000", "
 DECRYPT_HINT = "openssl enc -d " + " ".join(OPENSSL_ARGS[:-1]) + " -in <file>.tar.gz.enc -out backup.tar.gz"
 
 FILES = ("config.json", "config_default.json", "favorites.json", "iptv.json", "xtream.json", "logo_server.key",
-         "jellyfin_sync.json", "custom_logos.json", "custom_logo_sources.json", "logo_aliases.json",
+         "jellyfin_sync.json", "node.json", "custom_logos.json", "custom_logo_sources.json", "logo_aliases.json",
          "recorder/series.json", "recorder/recordings.json")
 DIRS = ("custom_logos",)
 SQLITE = ("iptv_plex.sqlite3",)     # VOD selections + folders (snapshot via SQLite backup API)
