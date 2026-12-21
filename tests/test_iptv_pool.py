@@ -145,6 +145,30 @@ def test_account_limit_shares_channel_and_rejects_other(server, provider):
         second.close()
 
 
+def test_stream_list_shows_viewers_and_stop_frees_the_account(server, provider):
+    """WebUI reset: a stuck IPTV stream is listed with its viewers and can be stopped."""
+    pid, _opened = provider
+    first = _open(server, pid, "1")
+    try:
+        assert first.read(188) == b"G" * 188
+        status, text = http(server + "/api/iptv/streams")
+        assert status == 200 and "secret" not in text
+        [row] = json.loads(text)["streams"]
+        assert row["name"] == "Ch 1" and row["kind"] == "live" and row["provider"] == "Limited"
+        assert row["stoppable"] and row["clients"][0]["app"] == "jellyfin"
+        assert http(server + "/api/iptv/streams/stop", "POST", {"id": row["id"]})[0] == 200
+        with pytest.raises(Exception):  # noqa: B017 - connection ends (EOF or reset)
+            while first.read(65536):
+                pass
+            raise EOFError
+        second = _open(server, pid, "2")
+        assert second.read(188) == b"G" * 188
+        second.close()
+        assert http(server + "/api/iptv/streams/stop", "POST", {"id": row["id"]})[0] == 404
+    finally:
+        first.close()
+
+
 def test_provider_connection_limit_validation(monkeypatch, tmp_path):
     from e2proxy import iptv
 

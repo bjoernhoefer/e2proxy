@@ -241,7 +241,32 @@ def check_shared_stream_stall():
         burst.close()
     finally:
         stream_share.SUBSCRIBER_MAX_BYTES = limit
-    assert burst.inbox.skips >= 1 and chunks, burst.inbox.skips
+    assert len(burst.inbox.skips) >= 1 and chunks, burst.inbox.skips
+    assert stream_share._queued_bytes == 0
+
+    # WebUI stop ends a stream and its clients; a hub without clients stops reading.
+    class Endless:
+        def read(self, size):
+            time.sleep(0.001)
+            return b"\x47" * 1316
+
+        def close(self):
+            pass
+
+    endless = stream_share.subscribe("selftest:stop", Endless, label="Selftest")
+    next(iter(endless))
+    assert [row["label"] for row in stream_share.active(("selftest:stop",))] == ["Selftest"]
+    assert stream_share.stop("selftest:stop")
+    for _ in endless:
+        pass
+    endless.close()
+    hub = stream_share.subscribe("selftest:orphan", Endless)
+    next(iter(hub))
+    hub.close()
+    deadline = time.monotonic() + 3
+    while not hub.hub.ended and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert hub.hub.ended and not stream_share.active(("selftest:",))
     assert stream_share._queued_bytes == 0
 
 

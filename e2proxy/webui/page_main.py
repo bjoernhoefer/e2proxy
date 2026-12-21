@@ -130,6 +130,9 @@ def build_web_ui(channels):
 .rx-status:hover{color:var(--text);border-bottom-color:var(--muted);}
 .rx-kill{background:none;border:1px solid var(--red);color:var(--red);width:16px;height:16px;border-radius:3px;cursor:pointer;font-size:9px;display:inline-flex;align-items:center;justify-content:center;margin-left:2px;}
 .rx-kill:hover{background:var(--red);color:white;}
+.iptv-bar{display:none;}
+.iptv-bar.show{display:flex;}
+.sm-client{font-size:11px;color:var(--muted);}
 .sm-overlay{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.7);display:none;align-items:center;justify-content:center;padding:20px;}
 .sm-overlay.show{display:flex;}
 .sm-card{background:var(--surface);border:1px solid var(--border);border-radius:10px;max-width:440px;width:100%;box-shadow:0 12px 48px rgba(0,0,0,0.5);overflow:hidden;}
@@ -208,6 +211,8 @@ video{width:100%;height:100%;object-fit:contain;}
   <span style="margin-left:auto;color:var(--muted);font-size:10px"><span data-i18n="main.status">Status:</span> {now}</span>
 </div>
 
+<div class="rx-bar iptv-bar" id="iptv-bar"><span style="color:var(--accent)">📡 IPTV</span><span id="iptv-streams" style="display:flex;gap:16px;flex-wrap:wrap"></span></div>
+
 <div class="sm-overlay" id="stream-modal" onclick="if(event.target===this)closeStreamModal()">
   <div class="sm-card">
     <div class="sm-head">
@@ -275,6 +280,66 @@ function onProfileChange() {{
 
 function playChannel(btn) {{ startPlay(btn.closest('.channel-row')); }}
 
+// Live streams over WireGuard or a busy Pi transcoder can stall; the watchdog
+// reconnects when playback makes no progress instead of freezing silently.
+const WATCHDOG_STALL_MS = 10000, WATCHDOG_MAX_RETRIES = 3;
+let _watch = null;
+
+function _stopWatchdog() {{
+  if (_watch) clearInterval(_watch.timer);
+  _watch = null;
+}}
+
+function _loadPlayer(url) {{
+  const video = document.getElementById('player');
+  video.style.display = 'block';
+  video.src = url;
+  video.oncanplay = () => {{ document.getElementById('loading').classList.remove('show'); video.play().catch(()=>{{}}); }};
+  video.onerror = () => {{
+    if (!video.src || video.src === window.location.href) return; // Stop wurde gedrückt
+    if (_watch && _reconnect('error')) return;
+    document.getElementById('loading').classList.remove('show');
+    showToast(t('main.stream_failed'), 'error');
+  }};
+}}
+
+function _reconnect(reason) {{
+  if (!_watch || _watch.retries >= WATCHDOG_MAX_RETRIES) {{
+    _stopWatchdog();
+    return false;
+  }}
+  _watch.retries += 1;
+  _watch.lastProgress = Date.now();
+  document.getElementById('loading').classList.add('show');
+  document.getElementById('loading-text').textContent = t('main.reconnecting') + ' (' + _watch.retries + '/' + WATCHDOG_MAX_RETRIES + ')';
+  showToast(t('main.reconnecting'), 'info');
+  _loadPlayer(_watch.url + '&retry=' + _watch.retries);
+  return true;
+}}
+
+function _startWatchdog(url) {{
+  _stopWatchdog();
+  const video = document.getElementById('player');
+  _watch = {{url, retries: 0, lastProgress: Date.now(), lastTime: -1, stableSince: 0}};
+  video.ontimeupdate = () => {{
+    if (!_watch || video.currentTime === _watch.lastTime) return;
+    _watch.lastTime = video.currentTime;
+    _watch.lastProgress = Date.now();
+    if (!_watch.stableSince) _watch.stableSince = Date.now();
+    if (_watch.retries && Date.now() - _watch.stableSince > 60000) _watch.retries = 0;
+  }};
+  _watch.timer = setInterval(() => {{
+    if (!_watch || video.paused && video.readyState >= 2) return; // user pause
+    if (Date.now() - _watch.lastProgress > WATCHDOG_STALL_MS) {{
+      _watch.stableSince = 0;
+      if (!_reconnect('stall')) {{
+        document.getElementById('loading').classList.remove('show');
+        showToast(t('main.stream_failed'), 'error');
+      }}
+    }}
+  }}, 2000);
+}}
+
 function startPlay(row) {{
   const ref = row.dataset.ref;
   const name = row.dataset.chname;
@@ -288,15 +353,8 @@ function startPlay(row) {{
   document.getElementById('btn-stop').style.display = 'inline-block';
   document.getElementById('loading').classList.add('show');
   document.getElementById('loading-text').textContent = 'Zappt & verbindet…';
-  const video = document.getElementById('player');
-  video.style.display = 'block';
-  video.src = url;
-  video.oncanplay = () => {{ document.getElementById('loading').classList.remove('show'); video.play().catch(()=>{{}}); }};
-  video.onerror = () => {{
-    if (!video.src || video.src === window.location.href) return; // Stop wurde gedrückt
-    document.getElementById('loading').classList.remove('show');
-    showToast('Stream konnte nicht started werden', 'error');
-  }};
+  _loadPlayer(url);
+  _startWatchdog(url);
 }}
 
 document.getElementById('channel-list').addEventListener('click', e => {{
@@ -305,6 +363,7 @@ document.getElementById('channel-list').addEventListener('click', e => {{
 }});
 
 function stopStream() {{
+  _stopWatchdog();
   const v = document.getElementById('player');
   v.pause(); v.src = '';
   v.style.display = 'none';
@@ -533,10 +592,12 @@ function openStreamModal(id) {{
 
 function closeStreamModal() {{
   _modalRxId = null;
+  _modalIptvId = null;
   document.getElementById('stream-modal').classList.remove('show');
 }}
 
 function renderStreamModal() {{
+  if (_modalIptvId != null) {{ renderIptvModal(); return; }}
   if (_modalRxId == null) return;
   const rx = _lastStatus.find(r => r.id === _modalRxId);
   const titleEl = document.getElementById('sm-title');
@@ -576,7 +637,75 @@ function renderStreamModal() {{
   footEl.innerHTML = `<button class="btn btn-danger" onclick="killReceiver('${{rx.id}}')">⏹ ${{t('sm.stop')}}</button>`;
 }}
 
+
+let _lastIptv = [];
+let _modalIptvId = null;
+
+function _fmtBytes(n) {{
+  if (n == null) return '?';
+  const units = ['B','KB','MB','GB','TB'];
+  let i = 0; n = Number(n);
+  while (n >= 1024 && i < units.length - 1) {{ n /= 1024; i++; }}
+  return (i ? n.toFixed(1) : n) + ' ' + units[i];
+}}
+
+function _fmtClient(c) {{
+  const who = [c.node ? c.node + ' →' : '', c.client || '?', c.app ? '· ' + c.app : ''].filter(Boolean).join(' ');
+  const tc = c.transcode ? ' · ' + t('sm.transcode') + (c.profile ? ' ' + c.profile : '') : '';
+  return _esc(who + tc) + (c.since ? ' <span class="sm-client">(' + _fmtDur(Date.now()/1000 - c.since) + ')</span>' : '');
+}}
+
+function openIptvModal(id) {{
+  _modalRxId = null;
+  _modalIptvId = id;
+  document.getElementById('stream-modal').classList.add('show');
+  renderIptvModal();
+}}
+
+function renderIptvModal() {{
+  const s = _lastIptv.find(x => x.id === _modalIptvId);
+  if (!s) {{ closeStreamModal(); return; }}
+  document.getElementById('sm-title').textContent = '📡 ' + (s.name || s.item);
+  let rows = '';
+  rows += _smRow(t('sm.channel'), _esc(s.name || s.item));
+  rows += _smRow(t('sm.source'), _esc((s.provider || '?') + ' · ' + s.kind));
+  rows += _smRow(t('sm.viewers'), (s.clients || []).length ? s.clients.map(_fmtClient).join('<br>') : '<span class="sm-client">–</span>');
+  rows += _smRow(t('sm.data'), _esc(_fmtBytes(s.bytes)));
+  rows += _smRow(t('sm.runtime'), _fmtDur(s.duration));
+  document.getElementById('sm-body').innerHTML = rows;
+  document.getElementById('sm-foot').innerHTML = s.stoppable
+    ? `<button class="btn btn-danger" onclick="stopIptvStream(${{JSON.stringify(s.id).replace(/"/g, '&quot;')}})">⏹ ${{t('sm.stop')}}</button>` : '';
+}}
+
+function stopIptvStream(id) {{
+  if (!confirm(t('sm.confirm_stop'))) return;
+  apiPost('/api/iptv/streams/stop', {{id}}).then(d => {{
+    showToast(d.ok ? t('sm.stopped') : (d.error || 'Error'), d.ok ? 'success' : 'error');
+    closeStreamModal();
+    refreshIptvStreams();
+  }}).catch(() => showToast('Error', 'error'));
+}}
+
+function refreshIptvStreams() {{
+  fetch('/api/iptv/streams').then(r => r.ok ? r.json() : {{streams: []}}).then(data => {{
+    _lastIptv = data.streams || [];
+    const bar = document.getElementById('iptv-bar');
+    const list = document.getElementById('iptv-streams');
+    bar.classList.toggle('show', _lastIptv.length > 0);
+    list.innerHTML = _lastIptv.map((s, i) => {{
+      const n = (s.clients || []).length;
+      return `<span class="rx-item"><span class="rx-dot" style="background:${{n ? '#f59e0b' : '#64748b'}}"></span>`
+        + `<span class="rx-status" data-iptv="${{i}}">${{_esc(s.name || s.item)}} · ${{n}} 👁 · ${{_fmtDur(s.duration)}}</span></span>`;
+    }}).join('');
+    list.querySelectorAll('[data-iptv]').forEach(el => {{
+      el.onclick = () => openIptvModal(_lastIptv[Number(el.dataset.iptv)].id);
+    }});
+    if (_modalIptvId != null) renderIptvModal();
+  }}).catch(() => {{}});
+}}
+
 function refreshStatus() {{
+  refreshIptvStreams();
   fetch('/api/status').then(r=>r.json()).then(data => {{
     _lastStatus = data.receivers || [];
     _lastStatus.forEach(rx => {{
@@ -613,6 +742,7 @@ function refreshStatus() {{
 }}
 
 setInterval(refreshStatus, 5000);
+refreshIptvStreams();
 </script>
 
 </script>
