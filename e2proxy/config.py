@@ -1,5 +1,6 @@
 """Configuration store (config.json) and typed accessors."""
 import copy
+import ipaddress
 import json
 import os
 import tempfile
@@ -176,8 +177,39 @@ def get_transcode_profile(name):
 def get_device_profile(name):
     return get_config().get("device_profiles", {}).get(name)
 
-def get_proxy_host():
+_request_host = threading.local()
+
+
+def get_configured_proxy_host():
     return get_config().get("proxy_host", "127.0.0.1")
+
+
+def get_proxy_host():
+    """Address clients should use: the private IP of the current request, else proxy_host."""
+    return getattr(_request_host, "value", None) or get_configured_proxy_host()
+
+
+def request_host_from_header(host_header, forwarded=False):
+    """Return the host of a ``Host`` header if it is a private IP on the proxy port."""
+    if forwarded or not host_header or len(host_header) > 64:
+        return None
+    host, sep, port = host_header.strip().rpartition(":")
+    if not sep or not port.isdigit() or int(port) != get_proxy_port():
+        return None
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    if not address.is_private or address.is_loopback or address.is_link_local or address.is_unspecified:
+        return None
+    return f"[{address}]" if address.version == 6 else str(address)
+
+
+def set_request_host(host):
+    """Bind (or with None clear) the request host for the current handler thread."""
+    _request_host.value = host
 
 def get_proxy_port():
     return int(get_config().get("proxy_port", 8888))

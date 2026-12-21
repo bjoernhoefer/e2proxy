@@ -739,6 +739,28 @@ def check_backup():
         assert sum(b["kind"] == "auto" for b in backup.list_backups()) == backup.KEEP_AUTO
 
 
+def check_iptv_servers():
+    """IPTV server failover tries the next server and remembers the working one locally."""
+    from e2proxy import iptv_servers
+
+    provider = {"id": "selftest", "url": "http://a.invalid", "urls": ["http://a.invalid"],
+                "jellyfin_url": "http://b.invalid"}
+
+    def opener(url):
+        if url.startswith("http://a.invalid"):
+            raise RuntimeError("511")
+        return url
+
+    saved = dict(iptv_servers._state)
+    with tempfile.TemporaryDirectory() as d, patch.object(iptv_servers, "DATA_DIR", d):
+        iptv_servers._state.update(loaded=False, servers={})
+        assert iptv_servers.open_with_failover(provider, "/live/x", opener) == "http://b.invalid/live/x"
+        iptv_servers._state.update(loaded=False, servers={})
+        assert iptv_servers.candidates(provider)[0] == "http://b.invalid", "working server not remembered"
+    iptv_servers._state.clear()
+    iptv_servers._state.update(saved)
+
+
 def check_node():
     """Node role is reported, peer info requires the token, settings validate in isolation."""
     from e2proxy import node
@@ -919,7 +941,8 @@ def run_checks():
               ("plex-lineup", check_plex_lineup), ("plex-logos", check_plex_logos),
               ("log-filter", check_log_filter),
               ("webui-selfcheck", check_webui_selfcheck), ("transcode", check_transcode),
-              ("iptv-playback", check_iptv_playback), ("iptv-vod", check_iptv_vod),
+              ("iptv-playback", check_iptv_playback), ("iptv-servers", check_iptv_servers),
+              ("iptv-vod", check_iptv_vod),
               ("backup", check_backup), ("node", check_node),
               ("sync", check_sync), ("peer-relay", check_peer_relay)]
     failed = 0

@@ -5,7 +5,7 @@ import urllib.parse
 import urllib.request
 
 from e2proxy.version import INTERNAL_VERSION, VERSION
-from e2proxy.config import get_config, get_owif_config, is_receiver_locked
+from e2proxy.config import get_config, get_owif_config, get_proxy_host, is_receiver_locked
 from e2proxy.recordings import get_recordings_config
 from e2proxy.compression import get_compression_config
 from e2proxy.webui.base import html_page
@@ -19,7 +19,7 @@ def build_settings_ui(iptv_mode=False):
     receivers = cfg.get("receivers", [])
     transcode_profiles = cfg.get("transcode_profiles", {})
     device_profiles = cfg.get("device_profiles", {})
-    proxy_host = cfg.get("proxy_host", "?")
+    proxy_host = get_proxy_host()
     proxy_port = cfg.get("proxy_port", 8888)
     tmdb_api_key = cfg.get("tmdb_api_key", "")
     tvdb_api_key = cfg.get("tvdb_api_key", "")

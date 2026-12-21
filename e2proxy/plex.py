@@ -4,7 +4,7 @@ import os
 import time
 
 from e2proxy.logs import log
-from e2proxy.config import get_proxy_host, get_proxy_port
+from e2proxy.config import get_configured_proxy_host, get_proxy_port
 from e2proxy.hdhr import HDHR_DEVICE_ID
 
 def _plex_sections_list(rcfg):
@@ -75,7 +75,7 @@ def _plex_dvr_refresh_guide(rcfg):
         return
 
     device_id = HDHR_DEVICE_ID.lower()
-    host = str(get_proxy_host()).lower()
+    host = str(get_configured_proxy_host()).lower()
     port = str(get_proxy_port())
     matched = []
     for dvr in dvrs:
