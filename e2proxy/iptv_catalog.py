@@ -41,6 +41,9 @@ _job_lock = threading.Lock()
 _jobs = {}
 _staged_catalogues = {}
 _exporting = False
+_refresh_pipeline = threading.Lock()
+_pipeline_provider = None
+_scheduled_attempts = {}
 
 
 class CatalogueError(ValueError):
@@ -98,6 +101,8 @@ def _db():
     db.execute("""CREATE TABLE IF NOT EXISTS live_extra_categories (
         provider TEXT NOT NULL, category_id TEXT NOT NULL, item_id TEXT NOT NULL,
         PRIMARY KEY(provider, category_id, item_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS refresh_days (
+        provider TEXT PRIMARY KEY, day TEXT NOT NULL)""")
     return db
 
 
@@ -846,12 +851,11 @@ def _inspect(provider):
         expiry.start()
         log.info("IPTV catalogue size check complete provider=%s total_bytes=%d duration_s=%.1f",
                  provider_id, total_bytes, time.monotonic() - started)
-    except (OSError, ValueError, UnicodeError, sqlite3.Error, HTTPException, ET.ParseError,
-            EOFError, zlib.error) as exc:
+    except Exception as exc:
         _cleanup_staged_catalogue(staged)
         reason, details = _failure(exc)
-        log.warning("IPTV catalogue size check failed provider=%s stage=%s reason=%s details=%s",
-                    provider_id, stage, reason, json.dumps(details, sort_keys=True))
+        log.warning("IPTV catalogue size check failed provider=%s stage=%s reason=%s error=%s details=%s",
+                    provider_id, stage, reason, type(exc).__name__, json.dumps(details, sort_keys=True))
         with _job_lock:
             _jobs[provider_id].update(running=False, ok=False, stage=stage, reason=reason,
                                       details=details, sizes=dict(staged["sizes"]),
@@ -933,7 +937,7 @@ def download_catalogue(req):
     if not provider:
         return {"ok": False, "error": "Provider not found"}, 404
     with _job_lock:
-        if _exporting or any(job["running"] for job in _jobs.values()):
+        if _exporting or _pipeline_provider is not None or any(job["running"] for job in _jobs.values()):
             return {"ok": False, "error": "A catalogue operation is already running"}, 409
         _exporting = True
     path = None
@@ -986,7 +990,7 @@ def download_catalogue(req):
 
 
 @extensions.route("POST", "/api/iptv/catalog/inspect")
-def inspect(req):
+def inspect(req, *, pipeline=False):
     provider_id = req.data.get("id")
     if not isinstance(provider_id, str) or not provider_id:
         return {"ok": False, "error": "Provider id is required"}, 400
@@ -994,7 +998,8 @@ def inspect(req):
     if not provider:
         return {"ok": False, "error": "Provider not found"}, 404
     with _job_lock:
-        if _exporting or any(job["running"] for job in _jobs.values()):
+        if (_exporting or any(job["running"] for job in _jobs.values())
+                or (_pipeline_provider is not None and not pipeline)):
             return {"ok": False, "error": "A catalogue operation is already running"}, 409
         _expire_staged_catalogues()
         for old_stage in _staged_catalogues.values():
@@ -1002,13 +1007,16 @@ def inspect(req):
         _staged_catalogues.clear()
         _jobs[provider_id] = {"running": True, "ok": None, "mode": "inspect",
                               "completed": [], "sizes": {}, "total_bytes": 0}
-    threading.Thread(target=_inspect, args=(provider,), daemon=True,
-                     name="iptv-catalog-size").start()
+    if pipeline:
+        _inspect(provider)
+    else:
+        threading.Thread(target=_inspect, args=(provider,), daemon=True,
+                         name="iptv-catalog-size").start()
     return {"ok": True, "max_catalog_bytes": MAX_RESPONSE}
 
 
 @extensions.route("POST", "/api/iptv/catalog/refresh")
-def refresh(req):
+def refresh(req, *, pipeline=False):
     provider_id = req.data.get("id")
     if not isinstance(provider_id, str) or not provider_id:
         return {"ok": False, "error": "Provider id is required"}, 400
@@ -1017,7 +1025,8 @@ def refresh(req):
         return {"ok": False, "error": "Provider not found"}, 404
     with _job_lock:
         _expire_staged_catalogues()
-        if _exporting or any(job["running"] for job in _jobs.values()):
+        if (_exporting or any(job["running"] for job in _jobs.values())
+                or (_pipeline_provider is not None and not pipeline)):
             return {"ok": False, "error": "A catalogue operation is already running"}, 409
         staged = _staged_catalogues.get(provider_id)
         if not staged:
@@ -1043,8 +1052,11 @@ def refresh(req):
         _jobs[provider_id] = {"running": True, "ok": None, "mode": "import",
                               "completed": [], "stage": None, "sizes": dict(staged["sizes"]),
                               "total_bytes": total_bytes}
-    threading.Thread(target=_run, args=(provider, staged), daemon=True,
-                     name="iptv-catalog").start()
+    if pipeline:
+        _run(provider, staged)
+    else:
+        threading.Thread(target=_run, args=(provider, staged), daemon=True,
+                         name="iptv-catalog").start()
     return {"ok": True}
 
 
@@ -1058,7 +1070,8 @@ def status(req):
         _expire_staged_catalogues()
         job = dict(_jobs.get(provider_id, {"running": False, "ok": None, "completed": []}))
         job["completed"] = list(job["completed"])
-    return {"ok": True, "running": job["running"], "result": job["ok"],
+        running = job["running"] or _pipeline_provider == provider_id
+    return {"ok": True, "running": running, "result": job["ok"],
             "completed": job["completed"], "error": job.get("error"),
             "stage": job.get("stage"), "reason": job.get("reason"),
             "details": job.get("details", {}), "mode": job.get("mode"),
@@ -1066,6 +1079,158 @@ def status(req):
             "bytes_read": job.get("bytes_read", 0), "max_catalog_bytes": MAX_RESPONSE,
             "provider_limit_bytes": {kind: value * 1024 * 1024
                                      for kind, value in iptv.catalog_limits_mb(provider).items()}}
+
+
+def _idle_provider(provider_id):
+    """Require an authenticated provider-reported zero before downloading."""
+    from e2proxy.diag import diag_active_streams
+    from e2proxy.iptv_vod import has_provider_activity
+
+    if diag_active_streams() or has_provider_activity():
+        return False
+    request = extensions.Request("POST", "", {}, {"id": provider_id}, "127.0.0.1")
+    response = iptv.test_connection(request)
+    if isinstance(response, tuple):
+        return False
+    return response.get("ok") is True and response.get("details", {}).get("active_connections") == 0
+
+
+def _in_refresh_window(day):
+    now = datetime.now()
+    return now.date().isoformat() == day and 3 <= now.hour < 6
+
+
+def _combined_refresh(provider_id, day):
+    global _pipeline_provider
+    attempted = False
+    deferred = False
+    try:
+        if day and not _in_refresh_window(day):
+            with _job_lock:
+                _jobs[provider_id].update(ok=False, reason="outside_refresh_window")
+            return
+        if not _idle_provider(provider_id):
+            with _job_lock:
+                _jobs[provider_id] = {"running": False, "ok": False, "completed": [],
+                                      "reason": "provider_busy_or_unknown"}
+            log.info("IPTV catalogue refresh deferred provider=%s: busy or unknown", provider_id)
+            return
+        attempted = True
+        request = extensions.Request("POST", "", {}, {"id": provider_id}, "127.0.0.1")
+        for operation in (inspect, refresh):
+            result = operation(request, pipeline=True)
+            if isinstance(result, tuple):
+                payload, _ = result
+                log.warning("IPTV catalogue refresh rejected provider=%s reason=%s",
+                            provider_id, payload.get("reason", "operation_busy"))
+                with _job_lock:
+                    job = _jobs.setdefault(provider_id, {"completed": []})
+                    job.update(running=False, ok=False, error=payload.get("error"),
+                               reason=payload.get("reason"))
+                return
+            with _job_lock:
+                job = dict(_jobs[provider_id])
+            if job["ok"] is not True:
+                return
+            if operation is inspect and day and not _in_refresh_window(day):
+                deferred = True
+                with _job_lock:
+                    _jobs[provider_id].update(ok=False, reason="outside_refresh_window")
+                return
+            if operation is inspect and not _idle_provider(provider_id):
+                deferred = True
+                with _job_lock:
+                    _jobs[provider_id].update(ok=False, reason="provider_busy_or_unknown")
+                return
+    except Exception as error:
+        log.error("IPTV catalogue refresh failed provider=%s error=%s", provider_id, type(error).__name__)
+        with _job_lock:
+            job = _jobs.setdefault(provider_id, {"completed": []})
+            job.update(running=False, ok=False, error="Catalogue refresh failed")
+    finally:
+        if day and attempted and not deferred:
+            try:
+                with closing(_db()) as db, db:
+                    db.execute("INSERT OR REPLACE INTO refresh_days(provider,day) VALUES (?,?)",
+                               (provider_id, day))
+            except (OSError, sqlite3.Error) as error:
+                log.error("IPTV refresh schedule could not be saved: %s", type(error).__name__)
+        with _job_lock:
+            _pipeline_provider = None
+        _refresh_pipeline.release()
+
+
+def _start_combined_refresh(provider_id, day=None):
+    global _pipeline_provider
+    if not isinstance(provider_id, str) or not provider_id:
+        return {"ok": False, "error": "Provider id is required"}, 400
+    if not iptv.get_provider(provider_id):
+        return {"ok": False, "error": "Provider not found"}, 404
+    if not _refresh_pipeline.acquire(blocking=False):
+        return {"ok": False, "error": "A catalogue operation is already running"}, 409
+    with _job_lock:
+        if _exporting or any(job["running"] for job in _jobs.values()):
+            _refresh_pipeline.release()
+            return {"ok": False, "error": "A catalogue operation is already running"}, 409
+        _pipeline_provider = provider_id
+        _jobs[provider_id] = {"running": False, "ok": None, "completed": [], "stage": None}
+    try:
+        threading.Thread(target=_combined_refresh, args=(provider_id, day),
+                         daemon=True, name="iptv-catalog-refresh").start()
+    except Exception:
+        with _job_lock:
+            _pipeline_provider = None
+        _refresh_pipeline.release()
+        raise
+    return {"ok": True}
+
+
+@extensions.route("POST", "/api/iptv/catalog/update")
+def update_catalogue(req):
+    return _start_combined_refresh(req.data.get("id"))
+
+
+def _scheduled_refresh():
+    from e2proxy import node
+
+    if not node.has_iptv():
+        return
+    now = datetime.now()
+    if not 3 <= now.hour < 6:
+        return
+    peers = node.check_peers()
+    if any(peer.get("status") != "ok" or peer.get("role") != "sat" for peer in peers):
+        log.warning("IPTV scheduled refresh deferred: IPTV peer or unavailable peer")
+        return
+    day = now.date().isoformat()
+    with closing(_db()) as db:
+        done = {row[0] for row in db.execute("SELECT provider FROM refresh_days WHERE day=?", (day,))}
+    pending = [provider["id"] for provider in iptv.get_providers() if provider["id"] not in done]
+    if pending:
+        provider_id = min(pending, key=lambda ident: _scheduled_attempts.get(ident, 0))
+        result = _start_combined_refresh(provider_id, day)
+        if not isinstance(result, tuple):
+            _scheduled_attempts[provider_id] = time.monotonic()
+
+
+def _refresh_scheduler():
+    while True:
+        time.sleep(600)
+        try:
+            _scheduled_refresh()
+        except (OSError, ValueError, sqlite3.Error) as error:
+            log.error("IPTV scheduled refresh failed: %s", type(error).__name__)
+
+
+def _start_refresh_scheduler():
+    from e2proxy import node
+
+    if not node.has_iptv():
+        return
+    threading.Thread(target=_refresh_scheduler, name="iptv-catalog-scheduler", daemon=True).start()
+
+
+extensions.register(extensions.Extension(name="iptv_catalog_refresh", start=_start_refresh_scheduler))
 
 
 @extensions.route("GET", "/api/iptv/catalog")

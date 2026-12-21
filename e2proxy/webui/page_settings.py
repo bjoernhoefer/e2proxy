@@ -11,7 +11,7 @@ from e2proxy.compression import get_compression_config
 from e2proxy.webui.base import html_page
 from e2proxy.recorder import ui as recorder_ui
 from e2proxy.webui import backup_ui, node_ui
-from e2proxy.webui.iptv_nav import iptv_nav
+from e2proxy.webui.iptv_nav import IPTV_WORKSPACE_CSS, iptv_nav
 import e2proxy.xtream_config  # noqa: F401  register gateway settings routes
 
 def build_settings_ui(iptv_mode=False):
@@ -3460,14 +3460,17 @@ function testRxAlerts() {{
     if iptv_mode:
         body = (
             '<div class="header"><a class="logo" href="/">e2<span>proxy</span></a>'
-            '<a class="btn" href="/" data-i18n="nav.mainpage">← Main page</a></div>'
-            + iptv_nav("settings") + '<div class="settings-wrap">'
+            '<div class="header-right"><a class="btn" href="/" data-i18n="nav.mainpage">← Main page</a>'
+            '<a class="btn" href="/settings" data-i18n="nav.settings">Settings</a>'
+            '<button class="theme-toggle" id="theme-toggle-btn" onclick="toggleTheme()">☀</button></div></div>'
+            + iptv_nav("settings") + '<div class="settings-wrap media-workspace-content">'
             + iptv_panel.replace('class="tab-panel"', 'class="tab-panel active"', 1)
             + "</div><script>" + iptv_script + fmt_script + "loadIptv();</script>"
         )
     else:
         body += script + recorder_ui.SETTINGS_JS + backup_ui.SETTINGS_JS + node_ui.SETTINGS_JS
-    return html_page("IPTV" if iptv_mode else "Settings", body, css)
+    return html_page("Media Management" if iptv_mode else "Settings", body,
+                     css + IPTV_WORKSPACE_CSS if iptv_mode else css)
 
 # ==============================================================================
 # END WEBUI

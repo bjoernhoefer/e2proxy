@@ -52,6 +52,7 @@ def check_ui():
         if path == "/":
             assert "/api/favorites/add" in body and "btn-favorite" in body, "IPTV favorite action missing"
             assert 'href="/iptv"' in body, "IPTV VOD page link missing"
+            assert 'data-i18n="nav.iptv">Media Management' in body, "media management entry missing"
             assert 'href="/settings/senders"' not in body, "duplicate favorites entry still on main page"
             assert 'id="iptv-slots"' not in body and "refreshIptvSlots" not in body, "IPTV slots still shown"
         if path == "/iptv":
@@ -60,6 +61,9 @@ def check_ui():
                 "Plex compatibility warning missing"
         assert '<a class="logo" href="/"' in body, f"{path}: logo does not link home"
         if path.startswith("/iptv"):
+            assert 'class="media-workspace-nav"' in body and 'media-workspace-content' in body, \
+                "media management layout missing"
+            assert 'data-i18n="hub.title">Media Management' in body, "media management title missing"
             for tab in ("vod", "channels", "logos", "settings"):
                 assert f'href="/iptv?tab={tab}"' in body, "IPTV workspace navigation missing"
         if path == "/iptv?tab=logos":
@@ -365,6 +369,19 @@ def check_iptv_catalog():
         req.query["category"] = bouquets[0]["id"]
         page = iptv_catalog.live_bouquet_channels(req)
         assert page["items"][0]["name"] == "Österreich" and not page["more"]
+        req.data = {"id": provider_id}
+        with patch.object(iptv_catalog, "_idle_provider", return_value=False):
+            assert iptv_catalog.update_catalogue(req)["ok"]
+            deadline = time.monotonic() + 10
+            while iptv_catalog.status(req)["running"] and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert iptv_catalog.status(req)["reason"] == "provider_busy_or_unknown"
+        with patch.object(iptv_catalog, "_idle_provider", return_value=True):
+            assert iptv_catalog.update_catalogue(req)["ok"]
+            deadline = time.monotonic() + 10
+            while iptv_catalog.status(req)["running"] and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert iptv_catalog.status(req)["result"] is True
         req.query = {"id": provider_id}
         assert iptv_catalog.inspect(req)["ok"]
         deadline = time.monotonic() + 10

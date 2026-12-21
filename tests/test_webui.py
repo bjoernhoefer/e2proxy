@@ -45,6 +45,8 @@ def _pages():
 
 def test_iptv_workspace_routes_keep_shared_navigation_and_settings_isolated(server):
     from conftest import http
+    _, main = http(server + "/")
+    assert 'data-i18n="nav.iptv">Media Management' in main
     for tab, control in (("vod", "vod-provider"), ("channels", "favorites-editor"),
                          ("logos", "cm-list"), ("settings", "iptv-providers")):
         status, body = http(server + "/iptv?tab=" + tab)
@@ -52,9 +54,83 @@ def test_iptv_workspace_routes_keep_shared_navigation_and_settings_isolated(serv
         for name in ("vod", "channels", "logos", "settings"):
             assert f'href="/iptv?tab={name}"' in body
         assert 'aria-current="page"' in body
+        assert body.count('class="media-workspace-nav"') == 1
+        assert 'data-i18n="hub.title">Media Management' in body
+        assert 'media-workspace-content' in body
         if tab == "settings":
             assert 'id="config-json"' not in body and 'id="tab-recording"' not in body
             assert 'id="xtream-provider"' in body and 'id="jfsync-key"' in body
+
+
+@pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
+                    reason="headless Chrome/Chromium not installed")
+@pytest.mark.parametrize("width", [390, 1280])
+def test_media_workspace_navigation_has_same_rendered_geometry(tmp_path, monkeypatch, width):
+    import functools
+    import http.server
+    import threading
+    from e2proxy.webui import base, page_favorites
+
+    monkeypatch.setattr(base, "_role", lambda: "both")
+    monkeypatch.setattr(page_favorites, "get_favorites", lambda: [])
+    monkeypatch.setattr(page_favorites, "get_channel_folders", lambda: [])
+    pages = _pages()
+    frames = []
+    stub = """<script>localStorage.setItem('e2proxy-lang', 'en');
+      window.fetch = async () => ({ok:true,json:async () => ({ok:true,providers:[],
+        movies:[],series:[],folders:[],refresh:{running:false},items:[]})});</script>"""
+    for page in ("iptv", "favorites", "iptv-logos", "iptv-settings"):
+        source = pages[page]().replace("</head>", stub + "</head>")
+        (tmp_path / f"{page}.html").write_text(source, encoding="utf-8")
+        frames.append(f'<iframe style="width:{width}px;height:900px" src="{page}.html"></iframe>')
+    probe = """
+<script>
+async function check() {
+  const frames = [...document.querySelectorAll('iframe')];
+  await Promise.all(frames.map(f => f.contentDocument.querySelector('.media-workspace-nav') ?
+    Promise.resolve() : new Promise(resolve => f.addEventListener('load', resolve))));
+  const headings = ['h2', '.media-workspace-content > .fav-panel > summary', 'h2', '.card-title'];
+  const values = frames.map((f, index) => {
+    const doc = f.contentDocument, win = f.contentWindow;
+    function box(selector) {
+      const el = doc.querySelector(selector), r = el.getBoundingClientRect(), s = win.getComputedStyle(el);
+      return [r.x, r.y, r.width, r.height, s.fontFamily, s.fontSize, s.fontWeight, s.lineHeight];
+    }
+    return [box('.media-workspace-title'), box('.media-workspace-tabs'),
+      ...[...doc.querySelectorAll('.media-workspace-tabs a')].map(a => {
+        const r = a.getBoundingClientRect(); return [r.x, r.y, r.width, r.height];
+      }), box('.media-workspace-content').slice(0, 3), box(headings[index]).slice(4)];
+  });
+  document.body.dataset.aligned = String(values.every(v => JSON.stringify(v) === JSON.stringify(values[0])));
+  const favorites = frames[1].contentDocument;
+  const save = favorites.querySelector('button[onclick="saveFavorites()"]').getBoundingClientRect();
+  const header = favorites.querySelector('.header-right').getBoundingClientRect();
+  document.body.dataset.saveVisible = String(save.left >= header.left && save.right <= header.right);
+  document.body.dataset.measurements = JSON.stringify(values);
+}
+check();
+</script>"""
+    page = tmp_path / "layout.html"
+    page.write_text("<!doctype html><html><body>" + "".join(frames) + probe + "</body></html>",
+                    encoding="utf-8")
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(tmp_path))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        result = subprocess.run(
+            [browser, "--headless", "--no-sandbox", "--disable-gpu",
+             f"--user-data-dir={tmp_path / 'chrome'}", "--virtual-time-budget=2000",
+             "--dump-dom", f"http://127.0.0.1:{server.server_port}/layout.html"],
+            capture_output=True, text=True, timeout=30)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert result.returncode == 0, result.stderr[-1500:]
+    assert 'data-aligned="true"' in result.stdout, result.stdout[-3000:]
+    assert 'data-save-visible="true"' in result.stdout, result.stdout[-3000:]
 
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
@@ -66,9 +142,10 @@ def test_iptv_workspace_delivery_and_provider_controls_in_browser(tmp_path, tab)
     stub = """
 <script>
 window.errors = [];
+window.catalogUpdates = [];
 localStorage.setItem('e2proxy-lang', 'en');
 window.onerror = message => window.errors.push(message);
-window.fetch = async url => {
+window.fetch = async (url, options) => {
   let data = {ok:true};
   if (url === '/api/iptv/providers') data.providers = [{id:'p',name:'Demo',
     url:'https://example.invalid',username:'demo',has_password:true,
@@ -77,12 +154,15 @@ window.fetch = async url => {
     enabled:false,username:'',has_password:false,provider_id:'p',max_connections:1});
   if (url === '/api/jellyfin/sync/settings') Object.assign(data, {
     enabled:false,url:'',has_api_key:false});
-  if (url === '/api/iptv/plex') Object.assign(data, {providers:[],movies:[],series:[
+  if (url === '/api/iptv/plex') Object.assign(data, {providers:[{id:'p',name:'Demo'}],movies:[],series:[
     {id:'7',provider_id:'p',name:'Mobland',provider_name:'Demo',mode:'all',seasons:[],
       episodes:[],delivery:{total:3,ready:0,pending:1,checked:1,
         failures:[{error:'HTTP 406',count:1},{error:'empty',count:1}]}}],
     folders:[],plexfs_path:'/iptv/plexfs/',pending_sizes:3,active_streams:0,
     max_streams:1,section_id:'',refresh:{running:false}});
+  if (url.startsWith('/api/iptv/catalog?')) Object.assign(data, {items:[],more:false});
+  if (url === '/api/iptv/catalog/update') window.catalogUpdates.push(JSON.parse(options.body));
+  if (url.startsWith('/api/iptv/catalog/status?')) Object.assign(data, {running:false,result:true});
   return {ok:true,json:async () => data};
 };
 </script>
@@ -103,10 +183,14 @@ window.fetch = async url => {
       !document.getElementById('config-json');
   } else {
     const row = document.querySelector('#vod-selected .selected-row');
+    document.getElementById('vod-catalog-refresh').click();
+    await new Promise(resolve => setTimeout(resolve, 50));
     passed = row.textContent.includes('Mobland') &&
       row.textContent.includes('HTTP 406') && row.textContent.includes('0 bytes') &&
       row.textContent.includes('1 waiting') && row.querySelectorAll('button').length === 4 &&
-      row.querySelector('.display-name-input').placeholder === 'Mobland';
+      row.querySelector('.display-name-input').placeholder === 'Mobland' &&
+      window.catalogUpdates.length === 1 && window.catalogUpdates[0].id === 'p' &&
+      document.getElementById('vod-catalog-refresh-status').textContent === 'Catalogue updated.';
   }
   document.body.dataset.uiResult = String(passed && window.errors.length === 0);
   document.body.dataset.uiError = window.errors.join(';');

@@ -1,6 +1,6 @@
 """IPTV workspace tab: channel logos and EPG sources of the favorites."""
 from e2proxy.webui.base import html_page
-from e2proxy.webui.iptv_nav import iptv_nav
+from e2proxy.webui.iptv_nav import IPTV_WORKSPACE_CSS, iptv_nav
 
 
 def build_channel_media_ui():
@@ -302,5 +302,5 @@ input{background:var(--surface2);border:1px solid var(--border);color:var(--text
 dialog{margin:auto;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:17px;width:min(92vw,820px);}
 dialog::backdrop{background:rgba(0,0,0,.6);}
 """
-    body = body.replace("<main>", iptv_nav("logos") + "<main>", 1)
-    return html_page("IPTV · Logos & EPG", body, style)
+    body = body.replace("<main>", iptv_nav("logos") + '<main class="media-workspace-content">', 1)
+    return html_page("Media Management · Logos & EPG", body, style + IPTV_WORKSPACE_CSS)
