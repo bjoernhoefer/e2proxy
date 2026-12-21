@@ -10,7 +10,11 @@ _I18N = {
         "node.role_both": "SAT + IPTV", "node.role_sat": "SAT only", "node.role_iptv": "IPTV only",
         "node.role_hint": "A role change takes effect after restarting e2proxy. Without SAT no receiver is tuned; "
                           "without IPTV no provider stream, VOD job or provider EPG runs.",
-        "node.peers": "Peers (one per line: id site url)", "node.sites": "Sites (one per line: site network …)",
+        "node.peers": "Peers", "node.sites": "Sites",
+        "node.sites_hint": "Clients from these networks count as being at the site (e.g. 192.168.1.0/24).",
+        "node.add_peer": "+ Add peer", "node.add_site": "+ Add site", "node.remove": "Remove",
+        "node.url": "URL", "node.networks": "Networks (one per line)", "node.net": "network", "node.nets": "networks",
+        "node.new": "new", "node.no_sites": "No sites configured.",
         "node.token": "Peer token (32–256 characters, identical on all nodes)",
         "node.token_set": "A peer token is set.", "node.token_unset": "No peer token set.",
         "node.token_env": "Token is provided by E2PROXY_NODE_TOKEN.",
@@ -42,7 +46,11 @@ _I18N = {
         "node.role_both": "SAT + IPTV", "node.role_sat": "Nur SAT", "node.role_iptv": "Nur IPTV",
         "node.role_hint": "Ein Rollenwechsel wirkt nach einem Neustart von e2proxy. Ohne SAT wird kein Receiver "
                           "umgeschaltet; ohne IPTV laufen keine Anbieter-Streams, VOD-Jobs oder Anbieter-EPG.",
-        "node.peers": "Partner (eine Zeile je: id standort url)", "node.sites": "Standorte (eine Zeile je: standort netz …)",
+        "node.peers": "Partner", "node.sites": "Standorte",
+        "node.sites_hint": "Clients aus diesen Netzen gelten als am Standort (z. B. 192.168.1.0/24).",
+        "node.add_peer": "+ Partner hinzufügen", "node.add_site": "+ Standort hinzufügen", "node.remove": "Entfernen",
+        "node.url": "URL", "node.networks": "Netze (eines je Zeile)", "node.net": "Netz", "node.nets": "Netze",
+        "node.new": "neu", "node.no_sites": "Keine Standorte eingetragen.",
         "node.token": "Partner-Token (32–256 Zeichen, auf allen Knoten gleich)",
         "node.token_set": "Ein Partner-Token ist gesetzt.", "node.token_unset": "Kein Partner-Token gesetzt.",
         "node.token_env": "Token kommt aus E2PROXY_NODE_TOKEN.",
@@ -92,10 +100,14 @@ SETTINGS_PANEL = I18N_PATCH + r"""
           <option value="iptv" data-i18n="node.role_iptv">IPTV only</option>
         </select></div>
       <p class="card-desc" data-i18n="node.role_hint">A role change takes effect after a restart.</p>
-      <div class="field"><label class="label" for="node-peers" data-i18n="node.peers">Peers</label>
-        <textarea class="input" id="node-peers" rows="3" spellcheck="false" style="font-family:monospace;font-size:11px"></textarea></div>
-      <div class="field"><label class="label" for="node-sites" data-i18n="node.sites">Sites</label>
-        <textarea class="input" id="node-sites" rows="3" spellcheck="false" style="font-family:monospace;font-size:11px"></textarea></div>
+      <div class="field"><div class="label" data-i18n="node.peers">Peers</div>
+        <div id="node-peer-list"></div>
+        <button class="btn" style="margin-top:8px" onclick="nodeAdd('peer')" data-i18n="node.add_peer">+ Add peer</button></div>
+      <div class="field"><div class="label" data-i18n="node.sites">Sites</div>
+        <p class="card-desc" data-i18n="node.sites_hint">Clients from these networks count as being at the site.</p>
+        <div id="node-site-list"></div>
+        <button class="btn" style="margin-top:8px" onclick="nodeAdd('site')" data-i18n="node.add_site">+ Add site</button></div>
+      <datalist id="node-site-names"></datalist>
       <div class="field"><label class="label" for="node-token" data-i18n="node.token">Peer token</label>
         <input class="input" id="node-token" type="password" maxlength="256" autocomplete="new-password" style="max-width:320px">
         <div id="node-token-state" class="card-desc" role="status"></div></div>
@@ -105,7 +117,6 @@ SETTINGS_PANEL = I18N_PATCH + r"""
         <button class="btn" onclick="nodeCheck()" data-i18n="node.check">Check peers</button>
       </div>
       <p class="card-desc" style="margin-top:10px"><span data-i18n="node.client_site">Your site</span>: <code id="node-client-site">–</code></p>
-      <div style="overflow-x:auto"><table class="table" id="node-peer-table"><tbody></tbody></table></div>
     </div>
     <div class="card">
       <div class="card-title">🔄 <span data-i18n="sync.title">Config sync</span></div>
@@ -118,7 +129,7 @@ SETTINGS_PANEL = I18N_PATCH + r"""
           <option value="seed" data-i18n="sync.mode_seed">Seed</option>
         </select></div>
       <div class="field"><label class="label" for="sync-local-profiles" data-i18n="sync.local_profiles">Local profiles</label>
-        <textarea class="input" id="sync-local-profiles" rows="2" spellcheck="false" style="font-family:monospace;font-size:11px"></textarea></div>
+        <textarea class="input" id="sync-local-profiles" rows="2" spellcheck="false" style="font-family:monospace;font-size:11px;min-height:56px"></textarea></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn btn-primary" onclick="nodeSave()" data-i18n="node.save">Save</button>
       </div>
@@ -136,12 +147,76 @@ SETTINGS_PANEL = I18N_PATCH + r"""
 SETTINGS_JS = r"""<script>
 function nodeTr(k,f){return (typeof t==='function'&&t(k)!==k)?t(k):f;}
 function nodeEsc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+var nodePeers=[],nodeSites=[],nodeOpen={peer:-1,site:-1},nodePeerStatus={};
+function nodePeerSummary(i){
+  var p=nodePeers[i],st=nodePeerStatus[p.id],icon=st?(st.status==='ok'?'✅ ':'⚠️ '):'';
+  var extra=[p.site,p.url].filter(Boolean);
+  if(st)extra.push(st.status+(st.role?' · '+st.role:'')+(st.version?' · v'+st.version:'')+(st.latency_ms!=null?' · '+st.latency_ms+' ms':''));
+  return icon+nodeEsc(p.id||'('+nodeTr('node.new','new')+')')
+    +(extra.length?' <span class="card-desc" style="font-weight:400">· '+nodeEsc(extra.join(' · '))+'</span>':'');
+}
+function nodeSiteSummary(i){
+  var s=nodeSites[i],n=s.nets.length;
+  return nodeEsc(s.name||'('+nodeTr('node.new','new')+')')+' <span class="card-desc" style="font-weight:400">· '+n+' '
+    +nodeEsc(n===1?nodeTr('node.net','network'):nodeTr('node.nets','networks'))+(n?' · '+nodeEsc(s.nets.slice(0,2).join(', '))+(n>2?' …':''):'')+'</span>';
+}
+function nodeField(kind,i,key,label,val,extra){
+  var id='node-'+kind+'-'+key+'-'+i;
+  return '<div class="field"><label class="label" for="'+id+'">'+nodeEsc(label)+'</label>'
+    +'<input class="input" id="'+id+'" value="'+nodeEsc(val)+'" spellcheck="false" autocapitalize="off" '+(extra||'')
+    +' oninput="nodeSet(\''+kind+'\','+i+',\''+key+'\',this.value)"></div>';
+}
+function nodeRow(kind,i,body){
+  return '<details class="provider-row"'+(nodeOpen[kind]===i?' open':'')+' ontoggle="nodeToggle(\''+kind+'\','+i+',this.open)">'
+    +'<summary id="node-'+kind+'-sum-'+i+'">'+(kind==='peer'?nodePeerSummary(i):nodeSiteSummary(i))+'</summary>'+body
+    +'<button class="btn btn-danger" onclick="nodeRemove(\''+kind+'\','+i+')">'+nodeEsc(nodeTr('node.remove','Remove'))+'</button></details>';
+}
+function nodeRenderLists(){
+  var none='<p class="card-desc">';
+  document.getElementById('node-peer-list').innerHTML=nodePeers.length?nodePeers.map(function(p,i){
+    return nodeRow('peer',i,nodeField('peer',i,'id','ID',p.id,'maxlength="32"')
+      +nodeField('peer',i,'site',nodeTr('node.site','Site'),p.site,'maxlength="32" list="node-site-names"')
+      +nodeField('peer',i,'url',nodeTr('node.url','URL'),p.url,'type="url" inputmode="url" placeholder="http://10.0.0.2:8888"'));
+  }).join(''):none+nodeEsc(nodeTr('node.none','No peers configured.'))+'</p>';
+  document.getElementById('node-site-list').innerHTML=nodeSites.length?nodeSites.map(function(s,i){
+    var id='node-site-nets-'+i;
+    return nodeRow('site',i,nodeField('site',i,'name',nodeTr('node.site','Site'),s.name,'maxlength="32"')
+      +'<div class="field"><label class="label" for="'+id+'">'+nodeEsc(nodeTr('node.networks','Networks'))+'</label>'
+      +'<textarea class="input" id="'+id+'" rows="3" spellcheck="false" style="font-family:monospace;font-size:12px;min-height:72px"'
+      +' oninput="nodeSet(\'site\','+i+',\'nets\',this.value)">'+nodeEsc(s.nets.join('\n'))+'</textarea></div>');
+  }).join(''):none+nodeEsc(nodeTr('node.no_sites','No sites configured.'))+'</p>';
+  var names={};nodeSites.forEach(function(s){if(s.name)names[s.name]=1;});
+  var own=document.getElementById('node-site').value;if(own)names[own]=1;
+  document.getElementById('node-site-names').innerHTML=Object.keys(names).map(function(n){return '<option value="'+nodeEsc(n)+'">';}).join('');
+}
+function nodeSet(kind,i,key,val){
+  if(kind==='peer')nodePeers[i][key]=val.trim();
+  else if(key==='nets')nodeSites[i].nets=val.split(/[\s,]+/).filter(Boolean);
+  else nodeSites[i].name=val.trim();
+  var sum=document.getElementById('node-'+kind+'-sum-'+i);
+  if(sum)sum.innerHTML=kind==='peer'?nodePeerSummary(i):nodeSiteSummary(i);
+}
+function nodeToggle(kind,i,open){
+  if(open){nodeOpen[kind]=i;document.querySelectorAll('#node-'+kind+'-list > details').forEach(function(d,j){if(j!==i)d.open=false;});}
+  else if(nodeOpen[kind]===i)nodeOpen[kind]=-1;
+}
+function nodeAdd(kind){
+  if(kind==='peer'){nodePeers.push({id:'',site:'',url:''});nodeOpen.peer=nodePeers.length-1;}
+  else{nodeSites.push({name:'',nets:[]});nodeOpen.site=nodeSites.length-1;}
+  nodeRenderLists();
+  var f=document.getElementById('node-'+kind+'-'+(kind==='peer'?'id':'name')+'-'+nodeOpen[kind]);if(f&&f.focus)f.focus();
+}
+function nodeRemove(kind,i){
+  (kind==='peer'?nodePeers:nodeSites).splice(i,1);nodeOpen[kind]=-1;nodeRenderLists();
+}
 function nodeRender(s){
   document.getElementById('node-id').value=s.id;
   document.getElementById('node-site').value=s.site;
   document.getElementById('node-role').value=s.role;
-  document.getElementById('node-peers').value=s.peers.map(function(p){return p.id+' '+(p.site||'-')+' '+p.url;}).join('\n');
-  document.getElementById('node-sites').value=Object.keys(s.sites).map(function(k){return k+' '+s.sites[k].join(' ');}).join('\n');
+  nodePeers=s.peers.map(function(p){return {id:p.id,site:p.site||'',url:p.url};});
+  nodeSites=Object.keys(s.sites).map(function(k){return {name:k,nets:s.sites[k].slice()};});
+  nodeOpen={peer:-1,site:-1};
+  nodeRenderLists();
   document.getElementById('node-token-state').textContent=s.token_from_env?nodeTr('node.token_env','Token from environment'):
     (s.has_token?nodeTr('node.token_set','Token set'):nodeTr('node.token_unset','No token'));
   document.getElementById('node-clear').style.display=(s.has_token&&!s.token_from_env)?'':'none';
@@ -185,15 +260,8 @@ function nodeLoad(){
     .catch(function(){showToast('Fehler','error');});
 }
 function nodeParse(){
-  var peers=[],sites={};
-  document.getElementById('node-peers').value.split('\n').forEach(function(line){
-    var f=line.trim().split(/\s+/);if(!f[0])return;
-    if(f.length<3)f=[f[0],'',f[1]||''];
-    peers.push({id:f[0],site:f[1]==='-'?'':f[1],url:f[2]});
-  });
-  document.getElementById('node-sites').value.split('\n').forEach(function(line){
-    var f=line.trim().split(/\s+/);if(f[0])sites[f[0]]=f.slice(1);
-  });
+  var peers=nodePeers.filter(function(p){return p.id||p.url;}).map(function(p){return {id:p.id,site:p.site,url:p.url};}),sites={};
+  nodeSites.forEach(function(x){if(x.name)sites[x.name]=x.nets.slice();});
   return {id:document.getElementById('node-id').value.trim(),site:document.getElementById('node-site').value.trim(),
     role:document.getElementById('node-role').value,peers:peers,sites:sites,
     sync:document.getElementById('sync-enabled').checked,sync_mode:document.getElementById('sync-mode').value,
@@ -214,18 +282,11 @@ function nodeSave(){
 }
 function nodeClearToken(){var body=nodeParse();body.clear_token=true;nodePost(body);}
 function nodeCheck(){
-  var tb=document.getElementById('node-peer-table');
-  tb.innerHTML='<tbody><tr><td style="color:var(--muted)">…</td></tr></tbody>';
   fetch('/api/node/peers').then(function(r){return r.json();}).then(function(d){
     if(!d.ok){showToast(d.error||'Fehler','error');return;}
-    if(!d.peers.length){tb.innerHTML='<tbody><tr><td style="color:var(--muted)">'+nodeTr('node.none','No peers configured.')+'</td></tr></tbody>';return;}
-    tb.innerHTML='<thead><tr><th>ID</th><th>'+nodeTr('node.site','Site')+'</th><th>'+nodeTr('node.role','Role')+'</th><th>'
-      +nodeTr('node.status','Status')+'</th><th>'+nodeTr('node.latency','Latency')+'</th></tr></thead><tbody>'
-      +d.peers.map(function(p){
-        return '<tr><td>'+nodeEsc(p.id)+'</td><td>'+nodeEsc(p.remote_site||p.site)+'</td><td>'+nodeEsc(p.role||'–')+'</td>'
-          +'<td>'+(p.status==='ok'?'✅':'⚠️')+' '+nodeEsc(p.status)+(p.version?' · v'+nodeEsc(p.version):'')+'</td>'
-          +'<td>'+(p.latency_ms!=null?nodeEsc(p.latency_ms)+' ms':'–')+'</td></tr>';
-      }).join('')+'</tbody>';
+    nodePeerStatus={};
+    d.peers.forEach(function(p){nodePeerStatus[p.id]=p;});
+    nodeRenderLists();
   }).catch(function(){showToast('Fehler','error');});
 }
 </script>"""

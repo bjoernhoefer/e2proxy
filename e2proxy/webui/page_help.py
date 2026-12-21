@@ -94,6 +94,12 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v9.5</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-21</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Partner und Standorte als aufklappbare Liste.</b> Einstellungen → Knoten zeigt Partner und Standorte wie die IPTV-Anbieter: zugeklappt nur eine Übersicht (Partner: ID · Standort · URL, nach „Partner prüfen“ mit Status, Rolle, Version und Latenz; Standorte: Name · Anzahl Netze), aufgeklappt einzelne Felder und „Entfernen“; „+ Partner/Standort hinzufügen“ legt neue Einträge an. Es ist immer nur ein Eintrag je Liste offen. Die bisherigen Textfelder (eine Zeile je Eintrag) und die separate Prüftabelle entfallen. Grund: übersichtlichere Seite, auch auf dem Handy gut bedienbar.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v9.4</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-21</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>IPTV-Katalog aktualisieren.</b> Ein Knopf unter Filme &amp; Serien importiert Sender, Filme und Serien erneut; neue Titel können danach ausgewählt werden. Automatisch wird zwischen 03:00 und 06:00 Systemzeit bei belegtem oder unbekanntem Anbieterstatus erneut geprüft. Bei nicht erreichbaren oder weiteren IPTV-Partnern wird der Nachtlauf ausgesetzt, da eine gemeinsame Anbietersperre noch fehlt. Der Anbieterstatus ist nur eine Momentaufnahme. Grund: neue Titel finden, ohne laufende Streams bewusst zu stören.</div>
