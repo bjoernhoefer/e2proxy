@@ -124,6 +124,7 @@ First-time setup via the web UI at `http://your-server:8888/settings`:
 4. **TMDB API Key** — Optional, for poster artwork in EPG
 5. **TVDB API Key** — Optional, for series/episode detection in recordings
 6. **Plex Integration** — URL + token for automatic library refresh after recordings, and optional DVR guide reload after each EPG run
+7. **Proxy host** — the address written into playlists, logo URLs, the WebUI and Xtream `server_info`. Since v9.7 a request addressed to a private IP literal on the proxy port (e.g. `192.168.201.2:8888`) uses that address instead, so a node reachable under several tunnel addresses answers each site with its own; requests via a reverse proxy (`X-Forwarded-*`/`Forwarded`), loopback, host names and background jobs (SSDP, EPG, Plex DVR) keep the configured value.
 
 ### Public channel logos for Plex
 
@@ -343,9 +344,15 @@ are requested on demand and are not saved.
 Providers appear as expandable rows in the IPTV workspace. Each provider can retain up to
 16 server URLs, with one active URL selected manually; saving a new URL requires
 re-entering the password, while switching between previously saved URLs does not.
-There is no automatic failover. Direct playback uses the active server unless
-an optional alternative direct URL was configured; existing alternatives remain
-in effect until cleared. Existing single-URL accounts retain their active URL
+Live streams through e2proxy (`/stream`, WebUI, playlist, Plex, OpenWebif) fail
+over per node (v9.7): the remembered working server first, then the active
+server, the saved URLs and the alternative direct URL. A refusal (403/511/5xx)
+or connection error tries the next server; 429 (account throttled) stops at once.
+The working server is stored only on this node in `/data/iptv_servers.json`
+(never synced), so e.g. a cloud VM and a home Pi can each use the server their
+network is allowed on. Gateway redirects for Jellyfin, VOD and the catalogue
+still use the active server or the alternative direct URL; existing alternatives
+remain in effect until cleared. Existing single-URL accounts retain their active URL
 and provider ID.
 
 The previously configured single account is retained automatically. Use
@@ -1168,6 +1175,7 @@ sum by (kind) (count_over_time({container="e2proxy"} |= `DIAG event=ffmpeg_issue
 | `/data/config.json` | Configuration |
 | `/data/favorites.json` | Favorite channels |
 | `/data/epg_sat_events.json` | Last known SAT EPG events (own receivers or peer), served to peers; 0600 |
+| `/data/iptv_servers.json` | Last working IPTV server per provider on this node (0600, local only, never synced) |
 | `/data/node.json` | Node ID, site, role, peers, sites, peer token (0600, local only) |
 | `/data/e2proxy.log` | System log (daily rotation) |
 | `/data/api_access.log` | API access log |

@@ -1,7 +1,7 @@
 """M3U playlist builder."""
 import urllib.parse
 
-from e2proxy.config import get_config
+from e2proxy.config import get_config, get_proxy_host
 from e2proxy.favorites import load_favorites, normalize_ref, resolve_favorite_channel
 from e2proxy.logos import get_channel_logo
 
@@ -9,7 +9,7 @@ from e2proxy.logos import get_channel_logo
 
 def build_m3u(channels, profile_name, favorites_only=False):
     cfg = get_config()
-    proxy_host = cfg.get("proxy_host", "127.0.0.1")
+    proxy_host = get_proxy_host()
     proxy_port = int(cfg.get("proxy_port", 8888))
 
     dp = cfg.get("device_profiles", {}).get(profile_name, {})

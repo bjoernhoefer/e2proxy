@@ -27,7 +27,10 @@ from e2proxy.config import (
     get_config,
     get_default_profile,
     get_device_profile,
+    get_configured_proxy_host,
     get_proxy_host,
+    request_host_from_header,
+    set_request_host,
     get_receiver_by_id,
     get_receivers,
     get_transcode_profile,
@@ -231,7 +234,7 @@ def _serve_iptv_stream(handler, service_ref, profile=None):
 
 
 def _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile):
-    from e2proxy import iptv_stream, stream_share
+    from e2proxy import iptv_servers, iptv_stream, stream_share
 
     extension = item["extension"]
     if not extension or not extension.isalnum():
@@ -242,13 +245,22 @@ def _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile):
         urllib.parse.quote(item_id, safe=""),
         extension,
     )
-    stream_url = provider["url"] + path
     user_agent = handler.headers.get("User-Agent", "e2proxy")
+
+    def open_upstream():
+        try:
+            return iptv_servers.open_with_failover(
+                provider, path, lambda url: iptv_stream.open_stream(url, user_agent))
+        except iptv_stream.StreamOpenError:
+            raise
+        except ValueError as error:
+            raise iptv_stream.StreamOpenError(str(error)) from None
+
     if not profile or profile.get("codec") == "pass":
         try:
             subscription = stream_share.subscribe(
                 f"iptv:{provider_id}:{item_id}",
-                lambda: iptv_stream.open_stream(stream_url, user_agent),
+                open_upstream,
             )
         except stream_share.SharedStreamError as error:
             log.warning("IPTV shared stream could not be opened for provider %s: %s",
@@ -277,7 +289,7 @@ def _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile):
         return True
 
     try:
-        response = iptv_stream.open_stream(stream_url, user_agent)
+        response = open_upstream()
     except iptv_stream.StreamOpenError as error:
         log.warning("IPTV stream could not be opened for provider %s: %s", provider_id, error,
                     extra={"component": "iptv"})
@@ -405,6 +417,14 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         pass
+
+    def parse_request(self):
+        ok = super().parse_request()
+        forwarded = ok and any(name.lower().startswith("x-forwarded-") or name.lower() == "forwarded"
+                               for name in self.headers.keys())
+        set_request_host(request_host_from_header(self.headers.get("Host", ""), forwarded)
+                         if ok else None)
+        return ok
 
     def send_json(self, data, status=200):
         body = json.dumps(data, ensure_ascii=False).encode()
@@ -1116,7 +1136,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         for pid, dp in cfg.get("device_profiles", {}).items():
             short = dp.get("short_url", "")
             if short and path == f"/{short}":
-                proxy_host = cfg.get("proxy_host", "127.0.0.1")
+                proxy_host = get_proxy_host()
                 proxy_port = int(cfg.get("proxy_port", 8888))
                 redirect = f"http://{proxy_host}:{proxy_port}/playlist.m3u?profile={urllib.parse.quote(pid)}&list=favorites"
                 self.send_response(302)
@@ -1549,7 +1569,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             try:
                 import urllib.request as _ur
                 import urllib.parse as _up
-                client_id = f"e2proxy-{get_proxy_host().replace('.', '-')}"
+                client_id = f"e2proxy-{get_configured_proxy_host().replace('.', '-')}"
                 # Plex API v2: POST mit Form-Data (nicht Basic Auth)
                 body = _up.urlencode({
                     "login": username,

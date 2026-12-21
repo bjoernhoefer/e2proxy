@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 from e2proxy import channel_media, epg, iptv, iptv_catalog, iptv_vod
-from e2proxy.config import get_config
+from e2proxy.config import get_config, get_proxy_host
 from e2proxy.favorites import exports_favorite, get_channel_folders, get_favorites, normalize_ref, source_refs
 from e2proxy.playlist import ref_to_tvg_id
 
@@ -253,7 +253,7 @@ def _account(settings, username, password):
                       "status": "Active", "exp_date": None, "is_trial": "0",
                       "max_connections": str(settings["max_connections"]),
                       "allowed_output_formats": ["ts", "m3u8"]},
-        "server_info": {"url": cfg.get("proxy_host", "127.0.0.1"),
+        "server_info": {"url": get_proxy_host(),
                         "port": str(cfg.get("proxy_port", 8888)),
                         "server_protocol": "http", "timezone": "UTC",
                         "timestamp_now": int(time.time()),

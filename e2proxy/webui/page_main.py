@@ -5,7 +5,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 
-from e2proxy.config import get_config, get_receivers, is_receiver_locked
+from e2proxy.config import get_config, get_proxy_host, get_receivers, is_receiver_locked
 from e2proxy.favorites import bouquet_memberships, get_channel_folders, get_favorites, resolve_favorite_channel, source_refs
 from e2proxy.receivers import is_receiver_online, receiver_health_snapshot
 from e2proxy.recordings import _active_recordings, _active_recordings_lock
@@ -15,7 +15,7 @@ from e2proxy import receivers
 
 def build_web_ui(channels):
     cfg = get_config()
-    proxy_host = cfg.get("proxy_host", "127.0.0.1")
+    proxy_host = get_proxy_host()
     proxy_port = int(cfg.get("proxy_port", 8888))
     device_profiles = cfg.get("device_profiles", {})
     default_profile = cfg.get("default_device_profile", "Web-SD")
