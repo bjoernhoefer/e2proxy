@@ -71,6 +71,7 @@ def peers(monkeypatch, tmp_path):
     monkeypatch.setattr(node, "DATA_DIR", str(tmp_path))
     node._cache.update(mtime=None, data=None)
     peer_relay._roles.clear()
+    peer_relay._known_roles.clear()
     servers = []
 
     def make(peer_id, role="both", status=200):
@@ -81,8 +82,9 @@ def peers(monkeypatch, tmp_path):
         servers.append(srv)
         return srv
 
-    def configure(role, peer_list, token=TOKEN, sites=None):
+    def configure(role, peer_list, token=TOKEN, sites=None, **extra):
         data = node.validate({"id": "vm", "site": "azure", "role": role, "sites": sites or {},
+                              **extra,
                               "peers": [{"id": s.peer_id, "site": site,
                                          "url": f"http://127.0.0.1:{s.server_port}"}
                                         for s, site in peer_list]})
@@ -95,6 +97,7 @@ def peers(monkeypatch, tmp_path):
         srv.server_close()
     node._cache.update(mtime=None, data=None)
     peer_relay._roles.clear()
+    peer_relay._known_roles.clear()
 
 
 def _stream(server, headers=None):
@@ -189,6 +192,92 @@ def test_busy_local_tuners_relay_to_peer(server, peers, sat_favorite, monkeypatc
     monkeypatch.setattr(http_proxy, "get_device_profile", lambda name: None)
     monkeypatch.setattr(http_proxy, "get_transcode_profile", lambda name: {"codec": "pass"})
     assert _stream(server) == (200, b"TS from wien")
+
+
+IPTV_REF = "iptv:p1:42"
+
+
+@pytest.fixture
+def iptv_local(monkeypatch):
+    """IPTV favorite whose local provider path answers 'local' (records calls)."""
+    from e2proxy import iptv, iptv_catalog
+
+    calls = []
+    monkeypatch.setattr(http_proxy, "get_favorites", lambda: [{"ref": IPTV_REF}])
+    monkeypatch.setattr(iptv, "get_provider", lambda pid: {"id": pid})
+    monkeypatch.setattr(iptv_catalog, "get_live_item", lambda pid, item: {"extension": "ts"})
+
+    def local(handler, *args):
+        calls.append(args[:2])
+        handler.send_text("local", 200)
+        return True
+
+    monkeypatch.setattr(http_proxy, "_proxy_iptv_stream", local)
+    return calls
+
+
+def _iptv(server, headers=None):
+    request = urllib.request.Request(server + "/stream?ref=" + urllib.parse.quote(IPTV_REF),
+                                     headers=headers or {})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read()
+
+
+def test_sat_node_fetches_iptv_from_iptv_peer(server, peers, iptv_local):
+    make, configure = peers
+    wien, cloud = make("wien"), make("cloud", role="iptv")
+    configure("sat", [(wien, ""), (cloud, "")])
+    assert _iptv(server) == (200, b"TS from cloud")
+    path, headers = cloud.streams[0]
+    assert urllib.parse.parse_qs(urllib.parse.urlsplit(path).query) == {"ref": [IPTV_REF]}
+    assert headers[peer_relay.RELAY_HEADER] == "vm"
+    assert headers[peer_relay.CLIENT_HEADER] == "127.0.0.1"
+    assert not wien.streams and not iptv_local
+
+
+def test_iptv_peer_refusal_skips_local_provider(server, peers, iptv_local):
+    make, configure = peers
+    cloud = make("cloud", role="iptv", status=503)
+    configure("both", [(cloud, "")])
+    assert _iptv(server)[0] == 503
+    assert len(cloud.streams) == 1 and not iptv_local
+
+
+@pytest.mark.parametrize("fallback", ["local", "none"])
+def test_unreachable_iptv_peer_uses_configured_fallback(server, peers, iptv_local, fallback):
+    make, configure = peers
+    cloud = make("cloud", role="iptv")
+    configure("both", [(cloud, "")], iptv_relay_fallback=fallback)
+    peer = node.settings()["peers"][0]
+    assert peer_relay._peer_role(peer, TOKEN) == "iptv"
+    cloud.shutdown()
+    cloud.server_close()
+    peer_relay._roles.clear()
+    status, body = _iptv(server)
+    if fallback == "local":
+        assert (status, body) == (200, b"local") and iptv_local
+    else:
+        assert (status, body) == (503, b"IPTV node unreachable") and not iptv_local
+
+
+def test_without_iptv_peer_local_provider_is_used(server, peers, iptv_local):
+    make, configure = peers
+    wien = make("wien")
+    configure("both", [(wien, "")], iptv_relay_fallback="none")
+    assert _iptv(server) == (200, b"local")
+    assert not wien.streams
+
+
+def test_relayed_iptv_request_served_locally_only(server, peers, iptv_local):
+    make, configure = peers
+    other = make("other", role="iptv")
+    configure("iptv", [(other, "")])
+    assert _iptv(server, {peer_relay.RELAY_HEADER: "wien", "Authorization": "Bearer " + TOKEN}) \
+        == (200, b"local")
+    assert not other.streams
 
 
 @pytest.fixture

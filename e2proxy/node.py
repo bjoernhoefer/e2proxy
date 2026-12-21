@@ -30,6 +30,8 @@ MAX_SITES = 16
 MAX_NETWORKS = 32
 MAX_LOCAL_PROFILES = 64
 SYNC_MODES = ("join", "seed")
+IPTV_RELAY_MODES = ("auto", "off")
+IPTV_RELAY_FALLBACKS = ("local", "none")
 PEER_TIMEOUT = 3
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 _TOKEN = re.compile(r"^[\x21-\x7e]{32,256}$")
@@ -48,7 +50,8 @@ def _default_id():
 
 def _defaults():
     return {"id": _default_id(), "site": "", "role": "both", "peers": [], "sites": {}, "token": "",
-            "sync": False, "sync_mode": "join", "local_profiles": []}
+            "sync": False, "sync_mode": "join", "local_profiles": [],
+            "iptv_relay": "auto", "iptv_relay_fallback": "local"}
 
 
 def validate(data, current=None):
@@ -109,6 +112,12 @@ def validate(data, current=None):
     sync_mode = data.get("sync_mode", current.get("sync_mode", "join"))
     if sync_mode not in SYNC_MODES:
         raise ValueError("Invalid sync mode")
+    iptv_relay = data.get("iptv_relay", current.get("iptv_relay", "auto"))
+    if iptv_relay not in IPTV_RELAY_MODES:
+        raise ValueError("Invalid IPTV relay mode")
+    iptv_fallback = data.get("iptv_relay_fallback", current.get("iptv_relay_fallback", "local"))
+    if iptv_fallback not in IPTV_RELAY_FALLBACKS:
+        raise ValueError("Invalid IPTV relay fallback")
     local_profiles = data.get("local_profiles", current.get("local_profiles", []))
     if isinstance(local_profiles, str):
         local_profiles = local_profiles.splitlines()
@@ -124,7 +133,8 @@ def validate(data, current=None):
         if name not in clean_profiles:
             clean_profiles.append(name)
     result.update(id=node_id, site=site, role=role, peers=clean_peers, sites=clean_sites,
-                  sync=sync, sync_mode=sync_mode, local_profiles=clean_profiles)
+                  sync=sync, sync_mode=sync_mode, local_profiles=clean_profiles,
+                  iptv_relay=iptv_relay, iptv_relay_fallback=iptv_fallback)
     return result
 
 
@@ -235,7 +245,9 @@ def public(data=None):
             "has_token": bool(token()), "token_from_env": token_from_env(),
             "roles": list(ROLES), "client_site": "",
             "sync": data.get("sync", False), "sync_mode": data.get("sync_mode", "join"),
-            "local_profiles": data.get("local_profiles", [])}
+            "local_profiles": data.get("local_profiles", []),
+            "iptv_relay": data.get("iptv_relay", "auto"),
+            "iptv_relay_fallback": data.get("iptv_relay_fallback", "local")}
 
 
 def _check_peer(peer, secret):

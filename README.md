@@ -276,6 +276,46 @@ Lets an IPTV-only node (e.g. the Azure VM that Jellyfin uses) serve SAT favorite
 - ⚠️ OFFEN: relayed streams are not counted in the usage statistics of the relaying node; the peer
   counts them. Bandwidth: one SAT stream (≈ 5–8 Mbit/s HD) per relayed client over WireGuard.
 
+### Central IPTV orchestration (v9.8)
+
+Lets one node with role `iptv` (e.g. the Azure VM) be the only node that talks to an IPTV provider,
+so every provider connection is counted and limited in one place. Without a peer with role `iptv`,
+or with `iptv_relay` = `off`, a node behaves exactly like v9.7 (standalone-safe).
+
+- **IPTV relay** (Settings → Node, `iptv_relay`: `auto` default / `off`): a node that is not itself
+  the IPTV node fetches IPTV live sources (WebUI, playlist, Plex/HDHR, OpenWebif) from the first peer
+  reporting role `iptv` – `GET {peer}/stream?ref=iptv:…&profile=jellyfin` with the peer token and
+  `X-E2proxy-Relay`, always passthrough; this node transcodes locally if the client needs it. One
+  upstream per channel is shared by all local viewers (`stream_share` key `relay:<ref>`).
+  - Refused by the IPTV node (e.g. account limit) → next source of the favorite (e.g. SAT); the local
+    provider is **not** tried, so the central limit cannot be bypassed.
+  - IPTV node unreachable (a peer seen with role `iptv` before) → `iptv_relay_fallback`: `local`
+    (default; only if this node has role `iptv`/`both`) uses the local provider as before, `none`
+    answers 503 "IPTV node unreachable" (or continues with SAT).
+- **Account limit** (IPTV provider → "Account connection limit", `max_connections` 1–100, empty
+  = unlimited): every provider connection of the node – live hubs, IPTV transcodes, VOD playback, size
+  probes, Xtream gateway in proxy mode – holds one lease. Viewers of the same channel share one lease;
+  a different channel waits ≤ 3 s for a free slot, then gets **503** with the reason
+  ("IPTV account connection limit reached (1/1)", `Retry-After: 3`) or the next source of the
+  favorite. No pre-emption across channels; a newer reader of the same VOD file still ends the older
+  one (seek). The limit comes only from this field; the provider's `max_connections` from
+  `player_api` is shown as metric but not enforced automatically.
+- **Xtream gateway delivery** (Settings → Xtream gateway, `delivery`): `redirect` (default, as
+  before – Jellyfin connects directly to the provider) or `proxy` – live IPTV redirects to this
+  node's `/stream?ref=iptv:…&profile=jellyfin` (shared hub, limit), selected movies/episodes are
+  streamed through this node (single Range passthrough, no credentials in responses). Use `proxy` on
+  the central IPTV node so Jellyfin's connections are counted, too.
+- **Metrics:** `GET /api/iptv/connections` (private client or peer token) – per provider: limit,
+  active connections with kind/channel/name/start/duration and consumers (node, client, app),
+  counters `opened` / `rejected_limit` / `provider_errors` (in memory, reset on restart) and the
+  account's `active_connections` / `max_connections` from `player_api` (refreshed in the background
+  ≤ every 5 min; `?account=0` skips it). `?format=prometheus` returns the same as Prometheus text
+  (`e2proxy_iptv_connections`, `…_connection_limit`, `…_clients`, `…_requests_total{result}`,
+  `…_account_connections`, `…_account_max_connections`).
+- ⚠️ OFFEN: catalogue downloads do not use server failover or the pool; on the IPTV node the
+  `X-E2proxy-Client` of a shared relayed channel names only the first remote client; relayed streams
+  are not counted in the relaying node's usage statistics.
+
 ### Media Management
 
 The main page's **Media Management** button opens **/iptv**:
@@ -454,6 +494,13 @@ reads (often only ~40 KB), so a brief network stall – e.g. Jellyfin over
 WireGuard probing the stream – ended SAT channels after about one second
 (`reason=client_too_slow`), while IPTV channels redirected directly to the
 provider kept working.
+
+IPTV providers often send their timeshift buffer at once when a stream starts
+(measured: ~26 MiB in 2.5 s). During the first 20 s of a subscription a client
+that falls more than 8 MiB behind therefore skips its backlog and continues at
+the next transport-stream packet (at most 8 skips) instead of being
+disconnected; later lag still disconnects it (v9.8). Before, every client
+behind WireGuard was disconnected by the VM after about one second.
 
 Providers that report `max_connections=1` cannot serve one direct connection
 for Jellyfin while another device already uses the account; they commonly return

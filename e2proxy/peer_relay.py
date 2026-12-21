@@ -1,4 +1,10 @@
-"""SAT relay and SAT EPG from SAT-capable peers (multi-node, opt-in).
+"""SAT/IPTV relay and SAT EPG from peers (multi-node, opt-in).
+
+IPTV (v9.8): a node that is not itself a dedicated IPTV node forwards IPTV
+live streams to peers with role ``iptv``, so only that node talks to the
+provider and enforces its account limit. A refusal (e.g. limit reached) moves
+to the next source; only an unreachable IPTV node allows the local provider
+(node setting ``iptv_relay_fallback``).
 
 A node without SAT role (or without a free local receiver) forwards ``/stream``
 for a SAT service to a peer whose role is ``sat`` or ``both``. The relay is a
@@ -18,6 +24,7 @@ from e2proxy import extensions, node
 from e2proxy.logs import log
 
 RELAY_HEADER = "X-E2proxy-Relay"
+CLIENT_HEADER = "X-E2proxy-Client"
 CONNECT_TIMEOUT = 5
 READ_TIMEOUT = 60
 CHUNK = 64 * 1024
@@ -29,8 +36,11 @@ MAX_EPG_REFS = 2048
 MAX_EVENTS_PER_REF = 1000
 MAX_TEXT = 4096
 SAT_ROLES = ("sat", "both")
+IPTV_ROLES = ("iptv",)
+SERVED, REFUSED, UNREACHABLE, NO_PEER = "served", "refused", "unreachable", "no-peer"
 
 _roles = {}
+_known_roles = {}  # last role a peer reported successfully (survives outages)
 _roles_lock = threading.Lock()
 
 
@@ -46,11 +56,18 @@ def _peer_role(peer, secret):
     role = result.get("role") if result.get("status") == "ok" else None
     with _roles_lock:
         _roles[key] = (now + (ROLE_TTL if role else FAILED_ROLE_TTL), role)
+        if role:
+            _known_roles[key] = role
     return role
 
 
-def _sat_peers(site=""):
-    """Yield (peer, token) for SAT-capable peers; same-site peers first. Lazy probes."""
+def _known_role(peer):
+    with _roles_lock:
+        return _known_roles.get((peer["id"], peer["url"]))
+
+
+def _sat_peers(site="", roles=SAT_ROLES):
+    """Yield (peer, token) for peers with one of ``roles``; same-site first. Lazy probes."""
     data = node.settings()
     secret = node.token()
     if not secret or not data["peers"]:
@@ -59,7 +76,7 @@ def _sat_peers(site=""):
     if site:
         peers = [p for p in peers if p["site"] == site] + [p for p in peers if p["site"] != site]
     for peer in peers:
-        if _peer_role(peer, secret) in SAT_ROLES:
+        if _peer_role(peer, secret) in roles:
             yield peer, secret
 
 
@@ -71,38 +88,124 @@ def _connect(url, timeout):
     return conn, parts
 
 
-def _open_stream(peer, secret, query):
+def _open_stream(peer, secret, query, client=""):
     conn, parts = _connect(peer["url"], CONNECT_TIMEOUT)
     conn.sock.settimeout(READ_TIMEOUT)
-    conn.request("GET", (parts.path or "") + "/stream?" + urllib.parse.urlencode(query), headers={
-        "Authorization": "Bearer " + secret, RELAY_HEADER: node.settings()["id"],
-        "User-Agent": "e2proxy-relay"})
+    headers = {"Authorization": "Bearer " + secret, RELAY_HEADER: node.settings()["id"],
+               "User-Agent": "e2proxy-relay"}
+    if client:
+        headers[CLIENT_HEADER] = client
+    conn.request("GET", (parts.path or "") + "/stream?" + urllib.parse.urlencode(query),
+                 headers=headers)
     return conn, conn.getresponse()
 
 
 def relay(handler, service_ref, profile, name=""):
     """Serve a SAT stream from a peer. False when nothing was sent (caller answers)."""
-    if handler.headers.get(RELAY_HEADER):
-        return False
-    client_ip = handler.client_address[0]
     query = {"ref": service_ref, "profile": profile}
     if name:
         query["name"] = name
-    for peer, secret in _sat_peers(node.site_for_ip(client_ip)):
+    return _relay(handler, query, SAT_ROLES, "sat", name or service_ref)[0] == SERVED
+
+
+def iptv_relay_active():
+    """True when IPTV should be fetched from a dedicated IPTV peer."""
+    data = node.settings()
+    return (data["role"] not in IPTV_ROLES and data.get("iptv_relay", "auto") == "auto"
+            and bool(node.token()) and bool(data["peers"]))
+
+
+def iptv_local_fallback():
+    return node.settings().get("iptv_relay_fallback", "local") == "local"
+
+
+class RelayError(Exception):
+    """No IPTV peer delivered; ``outcome`` is REFUSED, UNREACHABLE or NO_PEER."""
+
+    def __init__(self, outcome, status=None, message=""):
+        super().__init__(message or f"IPTV relay: {outcome}")
+        self.outcome, self.status = outcome, status
+
+
+class PeerStream:
+    """Peer response usable as a shared-stream source (chunked bodies are decoded)."""
+
+    def __init__(self, conn, response, peer_id):
+        self._conn, self._response, self.peer_id = conn, response, peer_id
+        self.headers = response.headers
+
+    def read(self, size=-1):
+        return self._response.read(size)
+
+    def read1(self, size=-1):
+        return self._response.read1(size)
+
+    def close(self):
+        self._conn.close()
+
+
+def open_iptv(service_ref, client_ip="", site=""):
+    """Open one IPTV live stream from a peer with role ``iptv`` or raise ``RelayError``."""
+    outcome, status, message = NO_PEER, None, ""
+    data, secret = node.settings(), node.token()
+    peers = data["peers"] if secret else []
+    if site:
+        peers = [p for p in peers if p["site"] == site] + [p for p in peers if p["site"] != site]
+    for peer in peers:
+        role = _peer_role(peer, secret)
+        if role is None and _known_role(peer) in IPTV_ROLES:
+            if outcome == NO_PEER:
+                outcome = UNREACHABLE
+            continue
+        if role not in IPTV_ROLES:
+            continue
         try:
-            conn, response = _open_stream(peer, secret, query)
+            conn, response = _open_stream(peer, secret, {"ref": service_ref}, client_ip)
         except (OSError, http.client.HTTPException) as error:
-            log.warning("SAT relay: peer %s unreachable: %s", peer["id"], error,
-                        extra={"component": "sat"})
+            log.warning("IPTV relay: peer %s unreachable: %s", peer["id"], error,
+                        extra={"component": "iptv"})
+            if outcome == NO_PEER:
+                outcome = UNREACHABLE
             continue
         if response.status != 200:
-            log.info("SAT relay: peer %s answered %s for %s", peer["id"], response.status,
-                     name or service_ref, extra={"component": "sat"})
+            try:
+                message = response.read(200).decode("utf-8", "replace").strip()
+            except (OSError, http.client.HTTPException):
+                message = ""
+            conn.close()
+            log.info("IPTV relay: peer %s answered %s for %s: %s", peer["id"], response.status,
+                     service_ref, message[:80], extra={"component": "iptv"})
+            outcome, status = REFUSED, response.status
+            continue
+        log.info("IPTV RELAY via peer %s: %s", peer["id"], service_ref,
+                 extra={"component": "iptv"})
+        return PeerStream(conn, response, peer["id"])
+    raise RelayError(outcome, status, message)
+
+
+def _relay(handler, query, roles, component, label):
+    if handler.headers.get(RELAY_HEADER):
+        return NO_PEER, None
+    client_ip = handler.client_address[0]
+    outcome, status = NO_PEER, None
+    for peer, secret in _sat_peers(node.site_for_ip(client_ip), roles):
+        try:
+            conn, response = _open_stream(peer, secret, query, client_ip)
+        except (OSError, http.client.HTTPException) as error:
+            log.warning("%s relay: peer %s unreachable: %s", component.upper(), peer["id"], error,
+                        extra={"component": component})
+            if outcome == NO_PEER:
+                outcome = UNREACHABLE
+            continue
+        if response.status != 200:
+            log.info("%s relay: peer %s answered %s for %s", component.upper(), peer["id"],
+                     response.status, label, extra={"component": component})
+            outcome, status = REFUSED, response.status
             conn.close()
             continue
         chunked = (response.getheader("Transfer-Encoding") or "").lower() == "chunked"
-        log.info("SAT RELAY from %s via peer %s: %s", client_ip, peer["id"], name or service_ref,
-                 extra={"component": "sat"})
+        log.info("%s RELAY from %s via peer %s: %s", component.upper(), client_ip, peer["id"],
+                 label, extra={"component": component})
         try:
             if chunked:
                 handler.protocol_version = "HTTP/1.1"
@@ -125,8 +228,8 @@ def relay(handler, service_ref, profile, name=""):
         finally:
             conn.close()
             handler.close_connection = True
-        return True
-    return False
+        return SERVED, 200
+    return outcome, status
 
 
 def _clean_event(event):

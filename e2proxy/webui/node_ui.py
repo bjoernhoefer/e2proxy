@@ -10,6 +10,11 @@ _I18N = {
         "node.role_both": "SAT + IPTV", "node.role_sat": "SAT only", "node.role_iptv": "IPTV only",
         "node.role_hint": "A role change takes effect after restarting e2proxy. Without SAT no receiver is tuned; "
                           "without IPTV no provider stream, VOD job or provider EPG runs.",
+        "node.iptv_relay": "IPTV via IPTV node",
+        "node.iptv_relay_auto": "Automatic – use a peer with role IPTV only", "node.iptv_relay_off": "Off – use local providers",
+        "node.iptv_fallback": "If the IPTV node is unreachable",
+        "node.iptv_fallback_local": "Use local provider access", "node.iptv_fallback_none": "No IPTV (skip to SAT)",
+        "node.iptv_relay_hint": "With a peer of role 'IPTV only' and a peer token, this node fetches IPTV live streams from it, so only that node talks to the providers. A refusal (e.g. connection limit) moves on to the next source.",
         "node.peers": "Peers", "node.sites": "Sites",
         "node.sites_hint": "Clients from these networks count as being at the site (e.g. 192.168.1.0/24).",
         "node.add_peer": "+ Add peer", "node.add_site": "+ Add site", "node.remove": "Remove",
@@ -46,6 +51,11 @@ _I18N = {
         "node.role_both": "SAT + IPTV", "node.role_sat": "Nur SAT", "node.role_iptv": "Nur IPTV",
         "node.role_hint": "Ein Rollenwechsel wirkt nach einem Neustart von e2proxy. Ohne SAT wird kein Receiver "
                           "umgeschaltet; ohne IPTV laufen keine Anbieter-Streams, VOD-Jobs oder Anbieter-EPG.",
+        "node.iptv_relay": "IPTV über IPTV-Knoten",
+        "node.iptv_relay_auto": "Automatisch – Partner mit Rolle „Nur IPTV“ nutzen", "node.iptv_relay_off": "Aus – lokale Anbieter nutzen",
+        "node.iptv_fallback": "Wenn der IPTV-Knoten nicht erreichbar ist",
+        "node.iptv_fallback_local": "Lokalen Anbieter-Zugang nutzen", "node.iptv_fallback_none": "Kein IPTV (weiter zu SAT)",
+        "node.iptv_relay_hint": "Mit einem Partner der Rolle „Nur IPTV“ und Partner-Token holt dieser Knoten IPTV-Livestreams von dort, sodass nur dieser Knoten mit den Anbietern spricht. Eine Ablehnung (z. B. Verbindungsgrenze) geht zur nächsten Quelle weiter.",
         "node.peers": "Partner", "node.sites": "Standorte",
         "node.sites_hint": "Clients aus diesen Netzen gelten als am Standort (z. B. 192.168.1.0/24).",
         "node.add_peer": "+ Partner hinzufügen", "node.add_site": "+ Standort hinzufügen", "node.remove": "Entfernen",
@@ -100,6 +110,17 @@ SETTINGS_PANEL = I18N_PATCH + r"""
           <option value="iptv" data-i18n="node.role_iptv">IPTV only</option>
         </select></div>
       <p class="card-desc" data-i18n="node.role_hint">A role change takes effect after a restart.</p>
+      <div class="field"><label class="label" for="node-iptv-relay" data-i18n="node.iptv_relay">IPTV via IPTV node</label>
+        <select class="input" id="node-iptv-relay" style="max-width:420px">
+          <option value="auto" data-i18n="node.iptv_relay_auto">Automatic</option>
+          <option value="off" data-i18n="node.iptv_relay_off">Off</option>
+        </select></div>
+      <div class="field"><label class="label" for="node-iptv-fallback" data-i18n="node.iptv_fallback">If the IPTV node is unreachable</label>
+        <select class="input" id="node-iptv-fallback" style="max-width:420px">
+          <option value="local" data-i18n="node.iptv_fallback_local">Use local provider access</option>
+          <option value="none" data-i18n="node.iptv_fallback_none">No IPTV</option>
+        </select></div>
+      <p class="card-desc" data-i18n="node.iptv_relay_hint">Relay IPTV through the IPTV node.</p>
       <div class="field"><div class="label" data-i18n="node.peers">Peers</div>
         <div id="node-peer-list"></div>
         <button class="btn" style="margin-top:8px" onclick="nodeAdd('peer')" data-i18n="node.add_peer">+ Add peer</button></div>
@@ -213,6 +234,8 @@ function nodeRender(s){
   document.getElementById('node-id').value=s.id;
   document.getElementById('node-site').value=s.site;
   document.getElementById('node-role').value=s.role;
+  document.getElementById('node-iptv-relay').value=s.iptv_relay||'auto';
+  document.getElementById('node-iptv-fallback').value=s.iptv_relay_fallback||'local';
   nodePeers=s.peers.map(function(p){return {id:p.id,site:p.site||'',url:p.url};});
   nodeSites=Object.keys(s.sites).map(function(k){return {name:k,nets:s.sites[k].slice()};});
   nodeOpen={peer:-1,site:-1};
@@ -264,6 +287,8 @@ function nodeParse(){
   nodeSites.forEach(function(x){if(x.name)sites[x.name]=x.nets.slice();});
   return {id:document.getElementById('node-id').value.trim(),site:document.getElementById('node-site').value.trim(),
     role:document.getElementById('node-role').value,peers:peers,sites:sites,
+    iptv_relay:document.getElementById('node-iptv-relay').value,
+    iptv_relay_fallback:document.getElementById('node-iptv-fallback').value,
     sync:document.getElementById('sync-enabled').checked,sync_mode:document.getElementById('sync-mode').value,
     local_profiles:document.getElementById('sync-local-profiles').value.split('\n').map(function(x){return x.trim();}).filter(Boolean)};
 }

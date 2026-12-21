@@ -75,6 +75,7 @@ def _public_provider(data):
             "stream": data.get("stream", False), "record": data.get("record", False),
             "catalog_limits_mb": catalog_limits_mb(data),
             "schema_notes": data.get("schema_notes", ""),
+            "max_connections": data.get("max_connections"),
             **_public(data)}
 
 
@@ -92,6 +93,9 @@ def catalog_limits_mb(data):
         limits = {}
     return {kind: catalog_limit_mb({"catalog_limit_mb": limits.get(kind, legacy)})
             for kind in CATALOG_KINDS}
+
+
+MAX_ACCOUNT_CONNECTIONS = 100
 
 
 def get_provider(provider_id):
@@ -336,9 +340,19 @@ def save_provider(req):
             if any(isinstance(v, bool) or not isinstance(v, int) or
                    not 1 <= v <= MAX_CATALOG_LIMIT_MB for v in limits.values()):
                 raise ValueError(f"Catalogue size limits must be between 1 and {MAX_CATALOG_LIMIT_MB} MiB")
+            max_connections = req.data.get("max_connections", old.get("max_connections"))
+            if max_connections in ("", 0):
+                max_connections = None
+            if max_connections is not None and (
+                    isinstance(max_connections, bool) or not isinstance(max_connections, int)
+                    or not 1 <= max_connections <= MAX_ACCOUNT_CONNECTIONS):
+                raise ValueError("Connection limit must be empty or between 1 and "
+                                 f"{MAX_ACCOUNT_CONNECTIONS}")
             data = {**_validate(req.data, old), "id": provider_id or uuid.uuid4().hex,
                     "name": name.strip(), "catalog_limits_mb": limits,
                     "schema_notes": old.get("schema_notes", ""), **roles}
+            if max_connections is not None:
+                data["max_connections"] = max_connections
             updated = [p for p in providers if p.get("id") != provider_id]
             for other in updated:
                 for role, enabled in roles.items():

@@ -463,6 +463,7 @@ def test_shared_stream_drops_only_lagging_client_without_leak(monkeypatch):
     from e2proxy import stream_share
 
     monkeypatch.setattr(stream_share, "SUBSCRIBER_MAX_BYTES", 64 * 1316)
+    monkeypatch.setattr(stream_share, "BURST_GRACE_SECONDS", 0)
     gate = threading.Event()
 
     class Source(_SmallChunkSource):
@@ -484,6 +485,39 @@ def test_shared_stream_drops_only_lagging_client_without_leak(monkeypatch):
             pass
     fast.close()
     slow.close()
+    assert stream_share._queued_bytes == 0
+
+
+def test_slow_client_skips_provider_start_burst_and_resyncs(monkeypatch):
+    """A provider dumping its buffer must not disconnect a WireGuard client."""
+    from e2proxy import stream_share
+
+    monkeypatch.setattr(stream_share, "SUBSCRIBER_MAX_BYTES", 64 * 1000)
+    packets = bytes([0x47]) + bytes(187)
+    burst_done = threading.Event()
+
+    class Source:
+        sent = 0
+
+        def read(self, size):
+            if self.sent >= 300:
+                burst_done.set()
+                return b""
+            self.sent += 1
+            return b"\x00" * 100 + packets * 5  # unaligned chunks, like socket reads
+
+        def close(self):
+            pass
+
+    subscription = stream_share.subscribe("burst", Source)
+    assert burst_done.wait(5)
+    time.sleep(0.05)
+    chunks = list(subscription)
+    subscription.close()
+    received = sum(len(chunk) for chunk in chunks)
+    assert 0 < received < 300 * 1040
+    assert any(chunk[:1] == b"\x47" for chunk in chunks)
+    assert subscription.inbox.skips >= 1
     assert stream_share._queued_bytes == 0
 
 
