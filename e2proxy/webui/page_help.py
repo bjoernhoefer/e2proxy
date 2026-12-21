@@ -94,6 +94,12 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v9.6</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-21</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>SAT-Weiterleitung und SAT-EPG von Partnern.</b> Ein reiner IPTV-Knoten (oder ein SAT-Knoten ohne freien Receiver) holt einen SAT-Sender jetzt von einem SAT-fähigen Partner statt mit 503 abzulehnen: Partner am Standort des Clients zuerst, dann die übrigen in konfigurierter Reihenfolge; nur Partner mit Rolle SAT oder SAT + IPTV (60 s zwischengespeichert). Lehnt ein Partner ab (429/503) oder ist er nicht erreichbar, folgt der nächste. Der Stream wird unverändert durchgereicht (kein ffmpeg); weitergeleitete Anfragen (<code>X-E2proxy-Relay</code>) werden nie erneut weitergeleitet. Ohne eigene Receiver übernimmt der EPG-Lauf die SAT-Sendungsdaten eines Partners (<code>POST /api/node/epg</code>, Token), sodass SAT-Favoriten auch im Gateway-Guide erscheinen. Ohne Token und Partner ändert sich nichts. Außerdem wird das Docker-Image jetzt für arm64 und amd64 gebaut. Grund: Jellyfin auf der Azure-VM nutzt das Gateway der VM; 28 von 36 Favoriten sind reine SAT-Sender aus Wien und sollen dort trotzdem laufen und einen Guide haben.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v9.5</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-21</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Partner und Standorte als aufklappbare Liste.</b> Einstellungen → Knoten zeigt Partner und Standorte wie die IPTV-Anbieter: zugeklappt nur eine Übersicht (Partner: ID · Standort · URL, nach „Partner prüfen“ mit Status, Rolle, Version und Latenz; Standorte: Name · Anzahl Netze), aufgeklappt einzelne Felder und „Entfernen“; „+ Partner/Standort hinzufügen“ legt neue Einträge an. Es ist immer nur ein Eintrag je Liste offen. Die bisherigen Textfelder (eine Zeile je Eintrag) und die separate Prüftabelle entfallen. Grund: übersichtlichere Seite, auch auf dem Handy gut bedienbar.</div>

@@ -171,6 +171,7 @@ import e2proxy.iptv_catalog  # noqa: F401  registers catalogue routes
 import e2proxy.iptv_vod  # noqa: F401  registers IPTV VOD routes
 import e2proxy.xtream_config  # noqa: F401  registers Xtream settings routes
 from e2proxy import node
+from e2proxy import peer_relay
 from e2proxy import sync  # noqa: F401  registers config sync routes (inert until enabled)
 
 _iptv_transcode_slot = threading.BoundedSemaphore(1)
@@ -1953,6 +1954,10 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                     sat_fallback = source_ref
                     break
             if sat_fallback and not node_sat:
+                if peer_relay.relay(self, sat_fallback,
+                                    params.get("profile", [get_default_profile()])[0],
+                                    params.get("name", [""])[0]):
+                    return
                 sat_fallback = None
                 if not self.iptv_failure_status:
                     self.iptv_failure_status = 503
@@ -2070,6 +2075,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                     if not rid:
                         if ref_lock is not None:
                             ref_lock.release()
+                        if peer_relay.relay(self, service_ref, profile_name, channel_name):
+                            return
                         if shared_raw:
                             self.send_response(429)
                             self.send_header("Retry-After", "3")

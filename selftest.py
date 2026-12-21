@@ -794,6 +794,64 @@ def check_sync():
         assert stores["a"] == stores["b"] == {"x": 1, "y": 2}, "sync engines did not converge"
 
 
+def check_peer_relay():
+    """Peer EPG is token-protected; a synthetic SAT relay copies bytes and honours the loop guard."""
+    from e2proxy import node, peer_relay
+
+    request = urllib.request.Request(BASE + "/api/node/epg", data=b'{"refs": []}', method="POST",
+                                     headers={"Authorization": "Bearer " + "x" * 40,
+                                              "Content-Type": "application/json"})
+    try:
+        status = urllib.request.urlopen(request, timeout=5).status
+    except urllib.request.HTTPError as error:
+        status = error.code
+    assert status == 401, f"peer EPG without valid token answered {status}"
+    token = "s" * 40
+
+    class Peer(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            body = (json.dumps({"id": "peer", "role": "sat"}).encode()
+                    if self.path == "/api/node/info" else b"relayed-ts")
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+
+    class Handler:
+        def __init__(self, headers):
+            self.headers, self.client_address, self.wfile = headers, ("127.0.0.1", 0), io.BytesIO()
+
+        def send_response(self, status):
+            self.status = status
+
+        def send_header(self, *args):
+            pass
+
+        def end_headers(self):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Peer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory() as d, patch.object(node, "DATA_DIR", d), \
+             patch.dict(os.environ, {"E2PROXY_NODE_TOKEN": token}):
+            node._cache.update(mtime=None, data=None)
+            node._write(node.validate({"id": "selftest", "role": "iptv", "peers": [
+                {"id": "peer", "url": f"http://127.0.0.1:{server.server_address[1]}"}]}))
+            peer_relay._roles.clear()
+            looped = Handler({peer_relay.RELAY_HEADER: "other"})
+            assert not peer_relay.relay(looped, "1:0:1:1:1:1:0:0:0:0:", "jellyfin"), "relay loop"
+            handler = Handler({})
+            assert peer_relay.relay(handler, "1:0:1:1:1:1:0:0:0:0:", "jellyfin"), "relay failed"
+            assert handler.wfile.getvalue() == b"relayed-ts", handler.wfile.getvalue()[:40]
+    finally:
+        server.shutdown()
+        node._cache.update(mtime=None, data=None)
+        peer_relay._roles.clear()
+
+
 def check_jellyfin_sync():
     from e2proxy import jellyfin_sync
     from e2proxy.extensions import Request
@@ -863,7 +921,7 @@ def run_checks():
               ("webui-selfcheck", check_webui_selfcheck), ("transcode", check_transcode),
               ("iptv-playback", check_iptv_playback), ("iptv-vod", check_iptv_vod),
               ("backup", check_backup), ("node", check_node),
-              ("sync", check_sync)]
+              ("sync", check_sync), ("peer-relay", check_peer_relay)]
     failed = 0
     for name, fn in checks:
         try:
