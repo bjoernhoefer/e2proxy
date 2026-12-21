@@ -5,7 +5,7 @@ from e2proxy.logs import log
 from e2proxy.favorites import get_channel_folders, get_favorites, normalize_ref, save_favorites
 from e2proxy.webui.base import html_page
 from e2proxy.webui.bouquet_browser import BOUQUET_JS
-from e2proxy.webui.iptv_nav import iptv_nav
+from e2proxy.webui.iptv_nav import IPTV_WORKSPACE_CSS, iptv_nav
 
 def build_favorites_ui(channels):
     def script_json(value):
@@ -102,13 +102,13 @@ summary{cursor:pointer;padding:10px 12px;color:var(--text);font-size:12px;}
   <a class="logo" href="/" style="text-decoration:none">e2<span>proxy</span></a>
   <div class="header-right">
     <a class="btn" href="/" data-i18n="nav.mainpage">← Main page</a>
-    <a class="btn" href="/playlist.m3u?profile=Web-SD&list=favorites" data-i18n="fav.export_m3u">↓ M3U Favorites</a>
-    <span class="unsaved" id="unsaved" hidden data-i18n="fav.unsaved">● Unsaved changes</span>
     <button class="btn btn-primary" onclick="saveFavorites()">💾 <span data-i18n="common.save">Save</span></button>
+    <span class="unsaved" id="unsaved" hidden data-i18n="fav.unsaved">● Unsaved changes</span>
+    <a class="btn" href="/playlist.m3u?profile=Web-SD&list=favorites" data-i18n="fav.export_m3u">↓ M3U Favorites</a>
   </div>
 </div>
-<div class="main">
-  {iptv_nav("channels")}
+{iptv_nav("channels")}
+<div class="main media-workspace-content">
   <details class="fav-panel" id="folder-manager" open>
     <summary>📁 <span data-i18n="folders.title">Bouquets</span> (<span id="folder-count">0</span>)</summary>
     <div class="folder-hint" data-i18n="folders.hint">Custom bouquets are separate favorite lists. Choose their names and exports independently.</div>
@@ -550,6 +550,6 @@ document.getElementById('source-tools').addEventListener('toggle', () => {{
 renderFavs(); loadBouquets(renderBouquets);
 </script>
 """
-    return html_page("IPTV", body, css)
+    return html_page("Media Management", body, css + IPTV_WORKSPACE_CSS)
 
 

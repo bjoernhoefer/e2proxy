@@ -243,9 +243,9 @@ are configured. Switching it on or off takes effect immediately (no restart).
 - ⚠️ OFFEN: VOD selections and display names live in a SQLite file bound to the local provider
   catalogue and are not synced yet; memory/CPU of sync on the Pi is not yet measured.
 
-### IPTV workspace
+### Media Management
 
-The main page's **IPTV & channels** button opens the only IPTV page, **/iptv**:
+The main page's **Media Management** button opens **/iptv**:
 **Movies & series**, **TV channels & favorites**, and **Providers & settings**.
 The latter contains provider accounts, catalogue imports/diagnostics, the Xtream
 gateway and Jellyfin auto-sync; the TV tab keeps the existing hybrid SAT/IPTV
@@ -552,6 +552,25 @@ Only one IPTV WebUI transcode can run at a time; a second waits up to five
 seconds for it to stop; then the next source of the favorite (for example SAT)
 is tried, or HTTP 503 is returned if there is none.
 This limit does not include SAT transcodes, which also consume memory.
+
+Under **IPTV → Movies & series**, select a provider and click **Update catalogue
+now** to download and import its channels, movies and series in one operation.
+The existing selections remain separate: new movies and series must still be
+selected for Plex or the Xtream gateway. **Load new episodes now** updates
+episodes of already selected series separately.
+
+On IPTV-capable nodes, the catalogue also refreshes once per provider between
+03:00 and 06:00 in the container's system timezone. The supplied Compose file
+does not set `TZ`, so the image normally uses UTC. Every ten minutes during
+that window it retries a provider whose connection status is unavailable or
+reports active connections. It also checks local streams and VOD activity.
+It refuses the automatic run when a configured peer is unreachable or is
+itself IPTV-capable: local catalogues are not synchronized and there is no
+cross-node provider lease yet. All relevant nodes must be configured as peers
+for this safeguard to see them. The provider's connection count is a snapshot,
+not a lock: a stream can start after the check or be omitted by the provider.
+An import error is logged and retried the following night; completed catalogue
+parts may already have changed.
 
 For a provider, click **Check catalogue size** first. It downloads the channels,
 movies and series lists to a private temporary directory, measures them, and

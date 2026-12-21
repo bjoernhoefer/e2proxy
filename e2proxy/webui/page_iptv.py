@@ -1,6 +1,6 @@
 """WebUI for selecting IPTV movies and series for Plex and Xtream."""
 from e2proxy.webui.base import html_page
-from e2proxy.webui.iptv_nav import iptv_nav
+from e2proxy.webui.iptv_nav import IPTV_WORKSPACE_CSS, iptv_nav
 
 
 def build_iptv_ui():
@@ -34,6 +34,9 @@ def build_iptv_ui():
     <h2 data-i18n="vod.selection">Media selection</h2>
     <label for="vod-provider" data-i18n="vod.provider">Provider</label>
     <select id="vod-provider"></select>
+    <button class="btn role-iptv" id="vod-catalog-refresh" data-i18n="vod.catalog_refresh">Update catalogue now</button>
+    <p class="hint role-iptv" data-i18n="vod.catalog_refresh_hint">Updates channels, movies and series. Automatic retries run from 03:00 to 06:00 system time when the provider reports no active connections.</p>
+    <p class="hint role-iptv" id="vod-catalog-refresh-status" role="status"></p>
     <div class="toolbar">
       <button class="tab active" id="vod-movies-tab" data-kind="movies" data-i18n="iptv.movies">Movies</button>
       <button class="tab" id="vod-series-tab" data-kind="series" data-i18n="iptv.series">Series</button>
@@ -652,6 +655,32 @@ function search() {
   query = $('vod-search').value.trim();
   loadItems(true).catch(error => {$('vod-status').textContent = error.message;});
 }
+async function pollCatalogRefresh(provider) {
+  try {
+    const result = await request('/api/iptv/catalog/status?id=' + encodeURIComponent(provider));
+    if ($('vod-provider').value !== provider) return;
+    if (result.running) {
+      $('vod-catalog-refresh-status').textContent = t('vod.catalog_refreshing') +
+        (result.stage ? ' · ' + result.stage : '');
+      setTimeout(() => pollCatalogRefresh(provider), 1000);
+    } else if (result.result) {
+      $('vod-catalog-refresh-status').textContent = t('vod.catalog_updated');
+      await loadItems(true);
+    } else {
+      $('vod-catalog-refresh-status').textContent = result.reason === 'provider_busy_or_unknown' ?
+        t('vod.catalog_busy') : (result.error || t('iptv.catalog_error'));
+    }
+  } catch (error) { $('vod-catalog-refresh-status').textContent = error.message; }
+}
+$('vod-catalog-refresh').addEventListener('click', async () => {
+  const provider = $('vod-provider').value;
+  if (!provider) { $('vod-catalog-refresh-status').textContent = t('iptv.save_first'); return; }
+  try {
+    await post('/api/iptv/catalog/update', {id:provider});
+    $('vod-catalog-refresh-status').textContent = t('vod.catalog_refreshing');
+    await pollCatalogRefresh(provider);
+  } catch (error) { $('vod-catalog-refresh-status').textContent = error.message; }
+});
 $('vod-save').addEventListener('click', async () => {
   try {
     await post('/api/iptv/plex/settings', {max_streams:Number($('vod-streams').value),
@@ -730,5 +759,5 @@ dialog::backdrop{background:rgba(0,0,0,.6);}
 dialog video{width:100%;max-height:60vh;background:#000;border-radius:6px;}
 code{overflow-wrap:anywhere;}
 """
-    body = body.replace("<main>", iptv_nav("vod") + "<main>", 1)
-    return html_page("IPTV", body, style)
+    body = body.replace("<main>", iptv_nav("vod") + '<main class="media-workspace-content">', 1)
+    return html_page("Media Management", body, style + IPTV_WORKSPACE_CSS)

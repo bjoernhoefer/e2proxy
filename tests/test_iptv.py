@@ -485,6 +485,143 @@ def test_import_failure_reports_phase_without_provider_secrets(iptv_store, tmp_p
     assert "secret-password" not in json.dumps(result)
 
 
+def test_one_click_catalogue_refresh_checks_activity_and_keeps_limits(server, iptv_store, monkeypatch):
+    from e2proxy import diag, iptv, iptv_catalog, iptv_vod
+
+    account = {"name": "Test", "url": "https://provider.example",
+               "username": "demo", "password": "secret",
+               "catalog_limits_mb": {"live": 1, "movies": 1, "series": 1}}
+    _, body = http(server + "/api/iptv/providers", "POST", account)
+    provider_id = json.loads(body)["provider"]["id"]
+    monkeypatch.setattr(diag, "diag_active_streams", lambda: [])
+    vod_busy = [False]
+    monkeypatch.setattr(iptv_vod, "has_provider_activity", lambda: vod_busy[0])
+    details = {}
+    monkeypatch.setattr(iptv, "test_connection", lambda request: {"ok": True, "details": details})
+    downloads = []
+    oversized = [False]
+    become_busy = [False]
+    leave_window = [False]
+
+    class Clock:
+        current = datetime.datetime(2026, 12, 20, 3, 10)
+
+        @classmethod
+        def now(cls):
+            return cls.current
+
+    def download(provider, kind, path, limit, progress):
+        downloads.append(kind)
+        payload = json.dumps([{iptv_catalog.KINDS[kind][1]: 1, "name": kind}]).encode()
+        with open(path, "wb") as target:
+            target.write(payload)
+        if become_busy[0] and kind == "series":
+            details["active_connections"] = 1
+        if leave_window[0] and kind == "series":
+            Clock.current = datetime.datetime(2026, 12, 20, 6, 0)
+        return 2 * 1024 * 1024 if oversized[0] and kind == "movies" else len(payload)
+
+    monkeypatch.setattr(iptv_catalog, "_download_catalogue", download)
+    monkeypatch.setattr(iptv_catalog, "_fetch_epg", lambda provider: (0, 0))
+
+    def update(day=None):
+        if day:
+            assert iptv_catalog._start_combined_refresh(provider_id, day)["ok"]
+        else:
+            assert http(server + "/api/iptv/catalog/update", "POST", {"id": provider_id})[0] == 200
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            result = json.loads(http(server + "/api/iptv/catalog/status?id=" + provider_id)[1])
+            if not result["running"]:
+                return result
+            time.sleep(0.02)
+        pytest.fail("Catalogue refresh did not finish")
+
+    assert update()["reason"] == "provider_busy_or_unknown"
+    assert downloads == []
+    details["active_connections"] = 1
+    assert update()["reason"] == "provider_busy_or_unknown"
+    assert downloads == []
+    details["active_connections"] = 0
+    vod_busy[0] = True
+    assert update()["reason"] == "provider_busy_or_unknown"
+    assert downloads == []
+    vod_busy[0] = False
+    assert update()["result"] is True
+    assert downloads == ["live", "movies", "series"]
+    assert json.loads(http(server + "/api/iptv/catalog?id=" + provider_id + "&kind=movies")[1])["items"]
+    become_busy[0] = True
+    assert update()["reason"] == "provider_busy_or_unknown"
+    assert json.loads(http(server + "/api/iptv/catalog?id=" + provider_id + "&kind=movies")[1])["items"]
+    become_busy[0] = False
+    details["active_connections"] = 0
+    oversized[0] = True
+    result = update()
+    assert result["result"] is False and result["reason"] == "catalog_too_large"
+    assert json.loads(http(server + "/api/iptv/catalog?id=" + provider_id + "&kind=movies")[1])["items"]
+    monkeypatch.setattr(iptv_catalog, "datetime", Clock)
+    details["active_connections"] = 1
+    assert update("2026-12-20")["reason"] == "provider_busy_or_unknown"
+    with iptv_catalog._db() as db:
+        assert db.execute("SELECT day FROM refresh_days WHERE provider=?", (provider_id,)).fetchone() is None
+    details["active_connections"] = 0
+    oversized[0] = False
+    leave_window[0] = True
+    assert update("2026-12-20")["reason"] == "outside_refresh_window"
+    with iptv_catalog._db() as db:
+        assert db.execute("SELECT day FROM refresh_days WHERE provider=?", (provider_id,)).fetchone() is None
+    leave_window[0] = False
+    Clock.current = datetime.datetime(2026, 12, 20, 3, 10)
+    assert update("2026-12-20")["result"] is True
+    with iptv_catalog._db() as db:
+        assert db.execute("SELECT day FROM refresh_days WHERE provider=?", (provider_id,)).fetchone() == (
+            "2026-12-20",)
+
+
+def test_nightly_catalogue_refresh_window_and_node_role(iptv_store, monkeypatch):
+    from e2proxy import iptv, iptv_catalog, node
+
+    class Clock:
+        current = datetime.datetime(2026, 12, 20, 2, 59)
+
+        @classmethod
+        def now(cls):
+            return cls.current
+
+    monkeypatch.setattr(iptv_catalog, "datetime", Clock)
+    monkeypatch.setattr(node, "has_iptv", lambda: True)
+    peers = []
+    monkeypatch.setattr(node, "check_peers", lambda: peers)
+    monkeypatch.setattr(iptv, "get_providers", lambda: [{"id": "p"}, {"id": "q"}])
+    iptv_catalog._scheduled_attempts.clear()
+    attempts = []
+    monkeypatch.setattr(iptv_catalog, "_start_combined_refresh",
+                        lambda provider, day: attempts.append((provider, day)) or {"ok": True})
+    iptv_catalog._scheduled_refresh()
+    assert not attempts
+    Clock.current = datetime.datetime(2026, 12, 20, 3, 0)
+    peers.append({"status": "unreachable"})
+    iptv_catalog._scheduled_refresh()
+    peers[:] = [{"status": "ok", "role": "iptv"}]
+    iptv_catalog._scheduled_refresh()
+    assert not attempts
+    peers[:] = [{"status": "ok", "role": "sat"}]
+    iptv_catalog._scheduled_refresh()
+    iptv_catalog._scheduled_refresh()
+    assert attempts == [("p", "2026-12-20"), ("q", "2026-12-20")]
+    with iptv_catalog._db() as db, db:
+        db.execute("INSERT INTO refresh_days VALUES (?,?)", ("p", "2026-12-20"))
+    iptv_catalog._scheduled_refresh()
+    assert attempts[-1][0] == "q"
+    Clock.current = datetime.datetime(2026, 12, 20, 6, 0)
+    iptv_catalog._scheduled_refresh()
+    assert len(attempts) == 3
+    monkeypatch.setattr(node, "has_iptv", lambda: False)
+    Clock.current = datetime.datetime(2026, 12, 21, 3, 0)
+    iptv_catalog._scheduled_refresh()
+    assert len(attempts) == 3
+
+
 def test_catalogue_import_search_and_failed_refresh_preserves_cache(server, iptv_store, monkeypatch):
     import gzip
 

@@ -844,6 +844,14 @@ def _release(token):
         _slot_cond.notify_all()
 
 
+def has_provider_activity():
+    """Report local VOD connections and series refreshes."""
+    with _slot_cond:
+        active = bool(_active_streams)
+    with _refresh_status_lock:
+        return active or _refresh_status["running"]
+
+
 def _upstream_url(provider, entry):
     return provider["url"] + "/{}/{}/{}/{}.{}".format(
         "movie" if entry.kind == "movie" else "series",
