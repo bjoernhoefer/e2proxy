@@ -28,7 +28,7 @@ def test_roundtrip_authentication_and_redaction(server, store):
     path = server + "/api/xtream/settings"
     initial = json.loads(http(path)[1])
     assert initial == {"enabled": False, "username": "", "has_password": False,
-                       "provider_id": "", "max_connections": 1}
+                       "provider_id": "", "max_connections": 1, "delivery": "redirect"}
     data = {"enabled": True, "username": "üser", "password": "gateway-secret",
             "provider_id": "p1", "max_connections": 3}
     status, body = post(path, data)
@@ -58,7 +58,8 @@ def test_roundtrip_authentication_and_redaction(server, store):
     {"enabled": True}, {"enabled": "true"}, {"username": None}, {"password": 1},
     {"username": "bad\nname"}, {"password": "\ud800"}, {"provider_id": "unknown"},
     {"max_connections": 0}, {"max_connections": 1001}, {"max_connections": True},
-    {"max_connections": "2"}, {"unexpected": "field"},
+    {"max_connections": "2"}, {"unexpected": "field"}, {"delivery": "tunnel"},
+    {"delivery": None},
 ])
 def test_invalid_input_does_not_write(server, store, data):
     assert post(server + "/api/xtream/settings", data)[0] == 400

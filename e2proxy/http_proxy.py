@@ -172,6 +172,7 @@ import e2proxy.channel_media  # noqa: F401  registers logo / EPG link routes
 import e2proxy.iptv  # noqa: F401  registers IPTV settings routes
 import e2proxy.iptv_catalog  # noqa: F401  registers catalogue routes
 import e2proxy.iptv_vod  # noqa: F401  registers IPTV VOD routes
+import e2proxy.iptv_pool  # noqa: F401  registers /api/iptv/connections
 import e2proxy.xtream_config  # noqa: F401  registers Xtream settings routes
 from e2proxy import node
 from e2proxy import peer_relay
@@ -180,19 +181,21 @@ from e2proxy import sync  # noqa: F401  registers config sync routes (inert unti
 _iptv_transcode_slot = threading.BoundedSemaphore(1)
 
 
-def _note_iptv_failure(handler, status):
+def _note_iptv_failure(handler, status, reason=""):
     """Remember why an IPTV source was skipped so the last one can be reported."""
     handler.iptv_failure_status = status if status in (403, 429, 503) else 502
+    handler.iptv_failure_reason = "".join(ch for ch in str(reason)[:200] if ch.isprintable())
 
 
 def send_iptv_failure(handler, message="No working IPTV source for this favorite"):
     """Answer with the last provider refusal once every source has been tried."""
     status = getattr(handler, "iptv_failure_status", None) or 502
-    body = {
-        403: b"IPTV provider connection rejected",
-        429: b"IPTV provider connection rejected",
-        503: b"IPTV provider connection unavailable",
-    }.get(status, message.encode("utf-8"))
+    reason = getattr(handler, "iptv_failure_reason", "")
+    body = (reason or {
+        403: "IPTV provider connection rejected",
+        429: "IPTV provider connection rejected",
+        503: "IPTV provider connection unavailable",
+    }.get(status, message)).encode("utf-8")
     handler.send_response(status)
     handler.send_header("Content-Type", "text/plain; charset=utf-8")
     handler.send_header("Content-Length", str(len(body)))
@@ -203,12 +206,19 @@ def send_iptv_failure(handler, message="No working IPTV source for this favorite
     handler.wfile.write(body)
 
 
-def _serve_iptv_stream(handler, service_ref, profile=None):
-    """Proxy one Xtream live stream without exposing account credentials.
+def iptv_available(handler):
+    """True when this request may be served from IPTV (locally or via the IPTV node)."""
+    return node.has_iptv() or (not handler.headers.get(peer_relay.RELAY_HEADER)
+                               and peer_relay.iptv_relay_active())
 
-    Returns False when the next source should be tried (provider refused,
-    throttled, unreachable or transcoder busy); the reason is kept for
-    ``send_iptv_failure``.
+
+def _serve_iptv_stream(handler, service_ref, profile=None):
+    """Serve one Xtream live stream without exposing account credentials.
+
+    Nodes with a dedicated IPTV peer fetch it there (relay); otherwise, or when
+    that peer is unreachable and the local fallback is allowed, from the local
+    provider under its account connection limit. Returns False when the next
+    source should be tried; the reason is kept for ``send_iptv_failure``.
     """
     parts = service_ref.split(":", 2)
     if len(parts) != 3 or not parts[1] or not parts[2]:
@@ -216,25 +226,109 @@ def _serve_iptv_stream(handler, service_ref, profile=None):
         return True
     from e2proxy import iptv, iptv_catalog
 
+    if not handler.headers.get(peer_relay.RELAY_HEADER) and peer_relay.iptv_relay_active():
+        client_ip = handler.client_address[0]
+        handler.iptv_relay_outcome = ""
+        served = _serve_shared_iptv(
+            handler, "relay:" + service_ref,
+            lambda: peer_relay.open_iptv(service_ref, client_ip, node.site_for_ip(client_ip)),
+            profile, service_ref)
+        if served is not None:
+            return served
+        if getattr(handler, "iptv_relay_outcome", "") == peer_relay.UNREACHABLE:
+            if not (node.has_iptv() and peer_relay.iptv_local_fallback()):
+                _note_iptv_failure(handler, 503, "IPTV node unreachable")
+                return False
+            log.info("IPTV node unreachable, using local provider for %s", service_ref,
+                     extra={"component": "iptv"})
+    if not node.has_iptv():
+        return False
     provider_id, item_id = parts[1], parts[2]
     provider = iptv.get_provider(provider_id)
     item = iptv_catalog.get_live_item(provider_id, item_id)
     if not provider or not item:
         return False
-    if profile and profile.get("codec") != "pass":
-        if not _iptv_transcode_slot.acquire(timeout=5):
-            log.info("IPTV transcoder busy, trying next source", extra={"component": "iptv"})
-            _note_iptv_failure(handler, 503)
-            return False
-        try:
-            return _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile)
-        finally:
-            _iptv_transcode_slot.release()
     return _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile)
 
 
+class _SubscriptionReader:
+    """File-like ``read1`` over a shared-stream subscription (transcoder input)."""
+
+    def __init__(self, subscription):
+        self._subscription = subscription
+
+    def read1(self, _size=-1):
+        from e2proxy import stream_share
+        try:
+            return next(self._subscription)
+        except StopIteration:
+            return b""
+        except stream_share.SharedStreamError as error:
+            raise OSError(str(error)) from None
+
+    read = read1
+
+
+def _serve_shared_iptv(handler, key, opener, profile, label):
+    """Join or open the shared upstream ``key`` and serve it (passthrough or transcode).
+
+    Returns True when answered, False to try the next source and None when the
+    IPTV node was unreachable (caller may fall back to the local provider).
+    """
+    from e2proxy import iptv_pool, stream_share
+
+    transcode = bool(profile) and profile.get("codec") != "pass"
+    if transcode and not _iptv_transcode_slot.acquire(timeout=5):
+        log.info("IPTV transcoder busy, trying next source", extra={"component": "iptv"})
+        _note_iptv_failure(handler, 503, "IPTV transcoder busy")
+        return False
+    try:
+        try:
+            subscription = stream_share.subscribe(key, opener)
+        except stream_share.SharedStreamError as error:
+            cause = error.cause
+            if isinstance(cause, peer_relay.RelayError) and cause.outcome != peer_relay.REFUSED:
+                handler.iptv_relay_outcome = cause.outcome
+                return None
+            log.warning("IPTV stream %s could not be opened: %s", label, error,
+                        extra={"component": "iptv"})
+            reason = str(cause) if isinstance(cause, (peer_relay.RelayError,
+                                                      iptv_pool.LimitReached)) else ""
+            _note_iptv_failure(handler, error.status, reason)
+            return False
+        lease = getattr(subscription.hub.source, "lease", None)
+        handle = lease.attach(iptv_pool.consumer_from(handler)) if lease else None
+        try:
+            content_type = subscription.content_type.lower()
+            if (content_type.startswith("text/") or
+                    any(kind in content_type for kind in ("json", "xml", "html", "mpegurl"))):
+                handler.send_text("Provider returned an invalid stream", 502)
+                return True
+            if transcode:
+                return _transcode_iptv_stream(handler, _SubscriptionReader(subscription),
+                                              profile, label)
+            handler.send_response(200)
+            handler.send_header("Content-Type", subscription.content_type)
+            handler.send_header("Cache-Control", "no-cache")
+            handler.send_header("Connection", "close")
+            handler.end_headers()
+            try:
+                for chunk in subscription:
+                    handler.wfile.write(chunk)
+            except (OSError, stream_share.SharedStreamError):
+                pass
+        finally:
+            if handle:
+                lease.detach(handle)
+            subscription.close()
+        return True
+    finally:
+        if transcode:
+            _iptv_transcode_slot.release()
+
+
 def _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile):
-    from e2proxy import iptv_servers, iptv_stream, stream_share
+    from e2proxy import iptv_pool, iptv_servers, iptv_stream
 
     extension = item["extension"]
     if not extension or not extension.isalnum():
@@ -246,72 +340,25 @@ def _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile):
         extension,
     )
     user_agent = handler.headers.get("User-Agent", "e2proxy")
+    name = item.get("name", "")
 
     def open_upstream():
+        lease = iptv_pool.acquire(provider, f"live:{provider_id}:{item_id}", "live",
+                                  item_id, name)
         try:
-            return iptv_servers.open_with_failover(
+            response = iptv_servers.open_with_failover(
                 provider, path, lambda url: iptv_stream.open_stream(url, user_agent))
-        except iptv_stream.StreamOpenError:
-            raise
         except ValueError as error:
+            lease.release()
             raise iptv_stream.StreamOpenError(str(error)) from None
+        except BaseException:
+            iptv_pool.count(provider_id, "provider_errors")
+            lease.release()
+            raise
+        return iptv_pool.LeasedResponse(response, lease)
 
-    if not profile or profile.get("codec") == "pass":
-        try:
-            subscription = stream_share.subscribe(
-                f"iptv:{provider_id}:{item_id}",
-                open_upstream,
-            )
-        except stream_share.SharedStreamError as error:
-            log.warning("IPTV shared stream could not be opened for provider %s: %s",
-                        provider_id, error, extra={"component": "iptv"})
-            _note_iptv_failure(handler, error.status)
-            return False
-        try:
-            content_type = subscription.content_type.lower()
-            if (content_type.startswith("text/") or
-                    any(kind in content_type for kind in
-                        ("json", "xml", "html", "mpegurl"))):
-                handler.send_text("Provider returned an invalid stream", 502)
-                return True
-            handler.send_response(200)
-            handler.send_header("Content-Type", subscription.content_type)
-            handler.send_header("Cache-Control", "no-cache")
-            handler.send_header("Connection", "close")
-            handler.end_headers()
-            try:
-                for chunk in subscription:
-                    handler.wfile.write(chunk)
-            except (BrokenPipeError, ConnectionResetError, stream_share.SharedStreamError):
-                pass
-        finally:
-            subscription.close()
-        return True
-
-    try:
-        response = open_upstream()
-    except iptv_stream.StreamOpenError as error:
-        log.warning("IPTV stream could not be opened for provider %s: %s", provider_id, error,
-                    extra={"component": "iptv"})
-        _note_iptv_failure(handler, error.status)
-        return False
-
-    try:
-        content_type = response.headers.get("Content-Type", "video/mp2t")
-        content_type_lower = content_type.lower()
-        if (content_type_lower.startswith("text/") or
-                any(kind in content_type_lower for kind in ("json", "xml", "html", "mpegurl"))):
-            handler.send_text("Provider returned an invalid stream", 502)
-            return True
-        return _transcode_iptv_stream(handler, response, profile, provider_id)
-    except (BrokenPipeError, ConnectionResetError):
-        pass
-    except OSError as error:
-        log.warning("IPTV stream interrupted for provider %s: %s", provider_id,
-                    type(error).__name__, extra={"component": "iptv"})
-    finally:
-        response.close()
-    return True
+    return _serve_shared_iptv(handler, f"iptv:{provider_id}:{item_id}", open_upstream, profile,
+                              provider_id)
 
 
 def _transcode_iptv_stream(handler, response, profile, provider_id):
@@ -1954,7 +2001,9 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                  if service_ref in source_refs(favorite)), [service_ref])
             sat_fallback = None
             self.iptv_failure_status = None
-            node_sat, node_iptv = node.has_sat(), node.has_iptv()
+            if self.headers.get(peer_relay.RELAY_HEADER) and service_ref.startswith("iptv:"):
+                source_options = [service_ref]  # the relaying node walks the alternatives
+            node_sat, node_iptv = node.has_sat(), iptv_available(self)
             for source_ref in source_options:
                 if source_ref.startswith("iptv:"):
                     if not node_iptv:

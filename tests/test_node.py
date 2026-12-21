@@ -59,6 +59,7 @@ def test_settings_roundtrip_token_is_write_only(server, node_dir):
     {"peers": [{"id": f"p{i}", "url": "http://h"} for i in range(17)]},
     {"sites": {"wien": ["not-a-net"]}}, {"sites": {"wien": ["10.0.0.0/8"] * 33}},
     {"token": "short"}, {"token": "x" * 40 + "\n"},
+    {"iptv_relay": "on"}, {"iptv_relay_fallback": "sat"}, {"iptv_relay": None},
 ])
 def test_invalid_settings_rejected(server, node_dir, data):
     assert http(server + "/api/node/settings", "POST", data)[0] == 400

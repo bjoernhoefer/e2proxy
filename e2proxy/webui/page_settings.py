@@ -292,6 +292,12 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
         <select class="input" id="xtream-provider"></select></div>
       <div class="field"><label class="label" for="xtream-limit" data-i18n="xtream.limit">Advertised tuner limit (not enforced)</label>
         <input class="input" id="xtream-limit" type="number" min="1" max="1000" step="1" value="1"></div>
+      <div class="field"><label class="label" for="xtream-delivery" data-i18n="xtream.delivery">Delivery</label>
+        <select class="input" id="xtream-delivery">
+          <option value="redirect" data-i18n="xtream.delivery_redirect">Redirect to the provider</option>
+          <option value="proxy" data-i18n="xtream.delivery_proxy">Proxy through e2proxy</option>
+        </select>
+        <p class="card-desc" data-i18n="xtream.delivery_hint">Proxy keeps provider credentials off the client and counts every connection against the account limit; the stream then flows through this node.</p></div>
       <button class="btn btn-primary" onclick="saveXtream()" data-i18n="common.save">Save</button>
       <div id="xtream-status" class="card-desc" role="status"></div>
     </div>
@@ -351,6 +357,9 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
         <p class="card-desc" data-i18n="iptv.jellyfin_hint">Leave empty to use the active server, including after a server switch. An alternative overrides it for Xtream gateway redirects. Direct URLs contain credentials; HTTP exposes them beyond WireGuard. HTTPS is recommended.</p></details>
       <div class="field"><label class="label" for="iptv-catalog-limit-live" data-i18n="iptv.limit_live">Channels limit (MiB)</label>
         <input class="input" id="iptv-catalog-limit-live" type="number" min="1" max="256" step="1" value="48"></div>
+      <div class="field"><label class="label" for="iptv-max-connections" data-i18n="iptv.max_connections">Account connection limit (empty = unlimited)</label>
+        <input class="input" id="iptv-max-connections" type="number" min="1" max="100" step="1" placeholder="∞">
+        <p class="card-desc" data-i18n="iptv.max_connections_hint">Provider connections this node opens for the account at once (live, VOD, gateway proxy). The same channel is shared; another channel is refused with 503 while the limit is reached.</p></div>
       <div class="field"><label class="label" for="iptv-catalog-limit-movies" data-i18n="iptv.limit_movies">Movies limit (MiB)</label>
         <input class="input" id="iptv-catalog-limit-movies" type="number" min="1" max="256" step="1" value="48"></div>
       <div class="field"><label class="label" for="iptv-catalog-limit-series" data-i18n="iptv.limit_series">Series limit (MiB)</label>
@@ -1579,6 +1588,7 @@ async function loadXtream() {{
     document.getElementById('xtream-username').value = data.username;
     document.getElementById('xtream-password').value = '';
     document.getElementById('xtream-limit').value = data.max_connections;
+    document.getElementById('xtream-delivery').value = data.delivery || 'redirect';
     const select = document.getElementById('xtream-provider');
     const addOption = (label, value) => {{
       const option = document.createElement('option');
@@ -1608,7 +1618,8 @@ async function saveXtream() {{
         username:document.getElementById('xtream-username').value,
         password:document.getElementById('xtream-password').value,
         provider_id:document.getElementById('xtream-provider').value,
-        max_connections:Number(limit.value)
+        max_connections:Number(limit.value),
+        delivery:document.getElementById('xtream-delivery').value
       }})
     }});
     const data = await response.json();
@@ -1731,6 +1742,7 @@ function selectIptv(p) {{
   document.getElementById('iptv-user').value = p.username;
   document.getElementById('iptv-expires').value = p.expires;
   document.getElementById('iptv-jellyfin-url').value = p.jellyfin_url || '';
+  document.getElementById('iptv-max-connections').value = p.max_connections || '';
   for (const kind of ['live', 'movies', 'series'])
     document.getElementById('iptv-catalog-limit-' + kind).value = p.catalog_limits_mb[kind];
   document.getElementById('iptv-stream').checked = p.stream;
@@ -1759,6 +1771,7 @@ async function saveIptv() {{
     password: document.getElementById('iptv-password').value,
     expires: document.getElementById('iptv-expires').value,
     jellyfin_url: document.getElementById('iptv-jellyfin-url').value,
+    max_connections: Number(document.getElementById('iptv-max-connections').value) || null,
     catalog_limits_mb: Object.fromEntries(['live', 'movies', 'series'].map(kind =>
       [kind, Number(document.getElementById('iptv-catalog-limit-' + kind).value)])),
     stream: document.getElementById('iptv-stream').checked,

@@ -1,14 +1,16 @@
 """Bounded one-to-many fan-out for live transport streams."""
 import collections
 import threading
+import time
 
 from e2proxy.logs import log
 
 
 class SharedStreamError(Exception):
-    def __init__(self, message, status=None):
+    def __init__(self, message, status=None, cause=None):
         super().__init__(message)
         self.status = status
+        self.cause = cause
 
 
 _END = object()
@@ -20,6 +22,12 @@ MAX_SUBSCRIBERS = 64
 SUBSCRIBER_MAX_BYTES = 8 * 1024 * 1024
 MAX_QUEUED_BYTES = 32 * 1024 * 1024
 STARTUP_TIMEOUT = 15
+# IPTV providers often send their timeshift buffer at once (measured: ~26 MiB in
+# 2.5 s). A client behind a slower link (WireGuard) skips that backlog during
+# the first seconds instead of being dropped; later lag still drops it.
+BURST_GRACE_SECONDS = 20
+MAX_BURST_SKIPS = 8
+TS_PACKET = 188
 _hubs = {}
 _hubs_lock = threading.Lock()
 _queued_bytes = 0
@@ -40,9 +48,31 @@ class _Inbox:
         self.size = 0
         self.cond = threading.Condition()
         self.final = False
+        self.created = time.monotonic()
+        self.skips = 0
+        self.skipped_bytes = 0
+        self.resync = False
+
+    def _reserve(self, value):
+        global _queued_bytes
+        with _hubs_lock:
+            fits = (self.size + len(value) <= SUBSCRIBER_MAX_BYTES and
+                    _queued_bytes + len(value) <= MAX_QUEUED_BYTES)
+            if fits:
+                _queued_bytes += len(value)
+        return fits
+
+    def _skip_backlog(self):
+        if (self.skips >= MAX_BURST_SKIPS or
+                time.monotonic() - self.created > BURST_GRACE_SECONDS):
+            return False
+        self.skips += 1
+        self.skipped_bytes += self.size
+        self._discard()
+        self.resync = True
+        return True
 
     def put(self, value):
-        global _queued_bytes
         with self.cond:
             if self.final:
                 return
@@ -50,11 +80,9 @@ class _Inbox:
                 self.items.append(_END)
                 self.final = True
             else:
-                with _hubs_lock:
-                    fits = (self.size + len(value) <= SUBSCRIBER_MAX_BYTES and
-                            _queued_bytes + len(value) <= MAX_QUEUED_BYTES)
-                    if fits:
-                        _queued_bytes += len(value)
+                fits = self._reserve(value)
+                if not fits and self._skip_backlog():
+                    fits = self._reserve(value)
                 if fits:
                     self.items.append(value)
                     self.size += len(value)
@@ -66,17 +94,27 @@ class _Inbox:
 
     def get(self):
         with self.cond:
-            while not self.items:
-                self.cond.wait()
-            item = self.items.popleft()
-            if isinstance(item, bytes):
+            while True:
+                while not self.items:
+                    self.cond.wait()
+                item = self.items.popleft()
+                if not isinstance(item, bytes):
+                    return item
                 self.size -= len(item)
                 _release(len(item))
-            return item
+                if not self.resync:
+                    return item
+                start = _ts_sync(item)
+                if start is None:
+                    continue
+                self.resync = False
+                if start < len(item):
+                    return item[start:]
 
     def close(self):
         with self.cond:
             self._discard()
+            self.items.append(_END)  # wakes a reader blocked in get() (e.g. transcoder feed)
             self.final = True
             self.cond.notify_all()
 
@@ -84,6 +122,15 @@ class _Inbox:
         self.items.clear()
         _release(self.size)
         self.size = 0
+
+
+def _ts_sync(chunk):
+    """Offset of the first packet start confirmed by the following sync bytes."""
+    for start in range(min(TS_PACKET, len(chunk))):
+        if all(chunk[pos] == 0x47
+               for pos in range(start, min(len(chunk), start + 3 * TS_PACKET), TS_PACKET)):
+            return start
+    return None
 
 
 class Subscription:
@@ -108,6 +155,11 @@ class Subscription:
         if self.closed:
             return
         self.closed = True
+        if self.inbox.skipped_bytes:
+            log.info("Shared stream %s: slow client skipped %d KiB of the start burst",
+                     self.hub.key[:40], self.inbox.skipped_bytes // 1024,
+                     extra={"component": "iptv" if self.hub.key.startswith("iptv")
+                                    else "sat"})
         self.inbox.close()
         self.hub.unsubscribe(self.inbox)
 
@@ -148,7 +200,7 @@ class _Hub:
             inbox.close()
             self.unsubscribe(inbox)
             status = getattr(self.error, "status", None)
-            raise SharedStreamError(str(self.error), status=status)
+            raise SharedStreamError(str(self.error), status=status, cause=self.error)
         return Subscription(self, inbox)
 
     def unsubscribe(self, inbox):

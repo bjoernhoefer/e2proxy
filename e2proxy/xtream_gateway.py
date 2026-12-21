@@ -215,9 +215,9 @@ def _media_url(provider, kind, item_id, extension):
         urllib.parse.quote(item_id, safe=""), extension)
 
 
-def _live_url(stream, provider):
+def _live_url(stream, provider, proxy=False):
     ref = stream["_ref"]
-    if ref.startswith("iptv:"):
+    if ref.startswith("iptv:") and not proxy:
         _, _, ident = ref.split(":", 2)
         return _media_url(provider, "live", ident, stream["_extension"])
     return "/stream?" + urllib.parse.urlencode({"ref": ref, "profile": "jellyfin",
@@ -386,6 +386,7 @@ def handle(handler, parsed):
         handler.send_text("Unauthorized", 401)
         return True
     settings = xtream_config.get_settings()
+    proxy_entry = None
     requires_snapshot = path != "/player_api.php" or bool(query.get("action"))
     if requires_snapshot and not _work_slot.acquire(timeout=3):
         handler.send_response(503)
@@ -408,11 +409,12 @@ def handle(handler, parsed):
                 handler.send_text("Invalid media identifier", 400)
                 return True
             provider = _provider(settings)
+            proxy = settings.get("delivery") == "proxy"
             if kind == "live":
                 _, streams = _live_snapshot(provider)
                 stream = next((item for item in streams if item["stream_id"] == int(match[1])), None)
                 if stream:
-                    _send_redirect(handler, _live_url(stream, provider))
+                    _send_redirect(handler, _live_url(stream, provider, proxy))
                 else:
                     handler.send_text("Not found", 404)
             else:
@@ -420,11 +422,19 @@ def handle(handler, parsed):
                 items = movies if kind == "movie" else episodes
                 field = "stream_id" if kind == "movie" else "id"
                 item = next((item for item in items if str(item[field]) == match[1]), None)
-                if item:
+                if not item:
+                    handler.send_text("Not found", 404)
+                elif proxy:
+                    if not _SAFE_EXTENSION.fullmatch(item["container_extension"] or ""):
+                        raise ValueError("Invalid media extension")
+                    from e2proxy import iptv_vod
+
+                    proxy_entry = iptv_vod._File(provider["id"], "movie" if kind == "movie"
+                                                 else "episode", "", item["_item_id"],
+                                                 item["container_extension"].lower(), 0, 0)
+                else:
                     _send_redirect(handler, _media_url(
                         provider, kind, item["_item_id"], item["container_extension"]))
-                else:
-                    handler.send_text("Not found", 404)
     except (ValueError, KeyError) as error:
         from e2proxy.logs import log
         log.warning("Xtream gateway request failed: %s", type(error).__name__)
@@ -432,4 +442,21 @@ def handle(handler, parsed):
     finally:
         if requires_snapshot:
             _work_slot.release()
+    if proxy_entry is not None:
+        _proxy_vod(handler, proxy_entry)
     return True
+
+
+def _proxy_vod(handler, entry):
+    """Stream a selected movie/episode through this node (delivery mode ``proxy``)."""
+    from e2proxy import iptv_vod
+
+    if handler.command == "HEAD":
+        handler.send_response(200)
+        handler.send_header("Content-Type", iptv_vod._CONTENT_TYPES.get(
+            entry.extension, "application/octet-stream"))
+        handler.send_header("Accept-Ranges", "bytes")
+        handler.send_header("Connection", "close")
+        handler.end_headers()
+        return
+    iptv_vod._proxy_file(handler, entry, record=False)

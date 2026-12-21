@@ -221,6 +221,29 @@ def check_shared_stream_stall():
     assert received == 600 * 1316, received
     assert stream_share._queued_bytes == 0
 
+    # A provider start burst skips a lagging client's backlog instead of dropping it.
+    class Burst:
+        left = 200
+
+        def read(self, size):
+            self.left -= 1
+            return b"\x00" * 50 + (b"\x47" + bytes(187)) * 5 if self.left >= 0 else b""
+
+        def close(self):
+            pass
+
+    limit = stream_share.SUBSCRIBER_MAX_BYTES
+    stream_share.SUBSCRIBER_MAX_BYTES = 64 * 1000
+    try:
+        burst = stream_share.subscribe("selftest:burst", Burst)
+        time.sleep(0.2)
+        chunks = list(burst)
+        burst.close()
+    finally:
+        stream_share.SUBSCRIBER_MAX_BYTES = limit
+    assert burst.inbox.skips >= 1 and chunks, burst.inbox.skips
+    assert stream_share._queued_bytes == 0
+
 
 def check_xtream_gateway():
     from e2proxy import epg, iptv, iptv_catalog, iptv_vod, xtream_config, xtream_gateway
@@ -761,6 +784,29 @@ def check_iptv_servers():
     iptv_servers._state.update(saved)
 
 
+def check_iptv_pool():
+    """Account limit refuses a second channel, frees on release; metrics endpoint answers."""
+    from e2proxy import iptv_pool
+
+    provider = {"id": "selftest-pool", "max_connections": 1}
+    lease = iptv_pool.acquire(provider, "live:selftest:1", "live", wait=0)
+    try:
+        try:
+            iptv_pool.acquire(provider, "live:selftest:2", "live", wait=0).release()
+            raise AssertionError("second channel exceeded the account limit")
+        except iptv_pool.LimitReached:
+            pass
+    finally:
+        lease.release()
+    iptv_pool.acquire(provider, "live:selftest:2", "live", wait=0).release()
+    with iptv_pool._cond:
+        iptv_pool._counters.pop("selftest-pool", None)
+    status, body = get("/api/iptv/connections?account=0")
+    assert status == 200 and "providers" in json.loads(body), body[:200]
+    status, body = get("/api/iptv/connections?account=0&format=prometheus")
+    assert status == 200 and "e2proxy_iptv_connections" in body, body[:200]
+
+
 def check_node():
     """Node role is reported, peer info requires the token, settings validate in isolation."""
     from e2proxy import node
@@ -942,7 +988,7 @@ def run_checks():
               ("log-filter", check_log_filter),
               ("webui-selfcheck", check_webui_selfcheck), ("transcode", check_transcode),
               ("iptv-playback", check_iptv_playback), ("iptv-servers", check_iptv_servers),
-              ("iptv-vod", check_iptv_vod),
+              ("iptv-vod", check_iptv_vod), ("iptv-pool", check_iptv_pool),
               ("backup", check_backup), ("node", check_node),
               ("sync", check_sync), ("peer-relay", check_peer_relay)]
     failed = 0

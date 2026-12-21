@@ -16,8 +16,9 @@ from e2proxy.logs import log
 
 _ITERATIONS = 310_000
 _lock = threading.Lock()
+DELIVERY_MODES = ("redirect", "proxy")
 _DEFAULT = {"enabled": False, "username": "", "password_hash": "",
-            "max_connections": 1, "provider_id": ""}
+            "max_connections": 1, "provider_id": "", "delivery": "redirect"}
 
 
 def _valid_hash(value):
@@ -46,7 +47,8 @@ def _read():
 
 def valid(data):
     """True when ``data`` is a complete, well-formed settings record (file or config sync)."""
-    return (isinstance(data, dict) and set(data) == set(_DEFAULT)
+    return (isinstance(data, dict) and set(data) | {"delivery"} == set(_DEFAULT)
+            and data.get("delivery", "redirect") in DELIVERY_MODES
             and type(data["enabled"]) is bool
             and isinstance(data["username"], str) and len(data["username"]) <= 256
             and isinstance(data["provider_id"], str) and len(data["provider_id"]) <= 256
@@ -92,7 +94,8 @@ def verify_credentials(username: str, password: str) -> bool:
 def _public(data):
     return {"enabled": data["enabled"], "username": data["username"],
             "has_password": bool(data["password_hash"]),
-            "max_connections": data["max_connections"], "provider_id": data["provider_id"]}
+            "max_connections": data["max_connections"], "provider_id": data["provider_id"],
+            "delivery": data.get("delivery", "redirect")}
 
 
 def _write(data):
@@ -144,7 +147,7 @@ def save_settings_api(req):
                 return {"ok": False, "error": "Could not read Xtream settings"}, 500
             payload = req.data
             if set(payload) - {"enabled", "username", "password", "provider_id",
-                               "max_connections"}:
+                               "max_connections", "delivery"}:
                 raise ValueError("Invalid settings fields")
             data = dict(old)
             for key in ("username", "provider_id", "password"):
@@ -169,6 +172,10 @@ def save_settings_api(req):
                 if type(limit) is not int or not 1 <= limit <= 1000:
                     raise ValueError("Max connections must be an integer from 1 to 1000")
                 data["max_connections"] = limit
+            if "delivery" in payload:
+                if payload["delivery"] not in DELIVERY_MODES:
+                    raise ValueError("Invalid field: delivery")
+                data["delivery"] = payload["delivery"]
             password = payload.get("password", "")
             if password:
                 salt = secrets.token_bytes(16)

@@ -1245,7 +1245,8 @@ console.log(JSON.stringify({parsed: parsed, edited: nodeParse(), lists: listsBef
     assert out["parsed"] == {"id": "wien", "site": "wien", "role": "sat", "peers": [
         {"id": "vm", "site": "azure", "url": "http://10.203.20.1:8888"}, {"id": "pc", "site": "", "url": "http://h"}],
         "sites": {"pc": ["192.168.188.0/24", "10.203.10.2/32"]},
-        "sync": True, "sync_mode": "seed", "local_profiles": ["Pi", "TV"]}
+        "sync": True, "sync_mode": "seed", "local_profiles": ["Pi", "TV"],
+        "iptv_relay": "auto", "iptv_relay_fallback": "local"}
     assert out["lists"].count('class="provider-row"') == 3 and "<details" in out["lists"] and " open" not in out["lists"]
     assert "10.203.20.1:8888" in out["lists"] and "2 networks" in out["lists"]
     assert out["edited"]["peers"] == [{"id": "pc", "site": "", "url": "http://h"}, {"id": "pc2", "site": "", "url": "http://x"}]

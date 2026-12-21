@@ -312,6 +312,56 @@ def test_xtream_vod_folders_selected_media_and_revocation(server, gateway, monke
     assert _response(server + episode_url)[0] == 404
 
 
+def test_xtream_proxy_delivery_streams_through_this_node(server, gateway, monkeypatch):
+    from e2proxy import iptv_servers, iptv_vod
+
+    settings, provider = gateway[0], gateway[1]
+    requests = []
+
+    class Provider(http_server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", "5")
+            self.end_headers()
+            self.wfile.write(b"movie")
+
+        def log_message(self, *args):
+            pass
+
+    upstream = http_server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    provider["jellyfin_url"] = f"http://127.0.0.1:{upstream.server_port}"
+    settings["delivery"] = "proxy"
+    monkeypatch.setattr(iptv_vod.iptv, "get_provider", lambda pid: provider)
+    monkeypatch.setattr(iptv_vod, "_max_streams", None)
+    monkeypatch.setattr(iptv_servers, "remember", lambda *args: None)
+    monkeypatch.setattr(iptv_vod, "get_vod_snapshot", lambda provider_id: {
+        "folders": [{"id": "movies", "kind": "movie", "name": "Movies"}],
+        "movies": [{"id": "42", "name": "Demo", "extension": "mp4", "folder_ids": ["movies"]}],
+        "series": [], "episodes": []})
+    try:
+        _, categories = _api(server, "get_live_categories")
+        iptv_category = next(c for c in categories if c["category_name"] == "IPTV")
+        _, streams = _api(server, "get_live_streams", category_id=iptv_category["category_id"])
+        status, headers = _response(server + f"/live/gateway/gateway-pass/{streams[0]['stream_id']}.ts")
+        assert status == 302
+        assert headers["Location"].startswith("/stream?ref=iptv%3Adedicated%3A42")
+        assert "profile=jellyfin" in headers["Location"]
+        _, movies = _api(server, "get_vod_streams")
+        path = f"/movie/gateway/gateway-pass/{movies[0]['stream_id']}.mp4"
+        status, headers = _response(server + path, "HEAD")
+        assert status == 200 and headers["Content-Type"] == "video/mp4" and requests == []
+        with urllib.request.urlopen(server + path, timeout=10) as response:
+            assert response.read() == b"movie"
+            assert "provider-pass" not in str(response.headers)
+        assert requests == ["/movie/provider-user/provider-pass/42.mp4"]
+    finally:
+        upstream.shutdown()
+        upstream.server_close()
+
+
 def test_xtream_uses_real_provider_scoped_vod_selections(server, gateway, monkeypatch, tmp_path):
     from e2proxy import iptv, iptv_vod
     from e2proxy.extensions import Request
