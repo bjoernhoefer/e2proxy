@@ -1,5 +1,6 @@
 """Bounded one-to-many fan-out for live transport streams."""
 import collections
+import socket
 import threading
 import time
 
@@ -23,10 +24,11 @@ SUBSCRIBER_MAX_BYTES = 8 * 1024 * 1024
 MAX_QUEUED_BYTES = 32 * 1024 * 1024
 STARTUP_TIMEOUT = 15
 # IPTV providers often send their timeshift buffer at once (measured: ~26 MiB in
-# 2.5 s). A client behind a slower link (WireGuard) skips that backlog during
-# the first seconds instead of being dropped; later lag still drops it.
-BURST_GRACE_SECONDS = 20
-MAX_BURST_SKIPS = 8
+# 2.5 s), and a relay forwards that burst late over WireGuard. A lagging client
+# (slow link, Pi transcoder) skips its backlog and resumes at live instead of
+# being dropped; only one skipping more often than this per window is dropped.
+SKIP_WINDOW_SECONDS = 60
+MAX_SKIPS_PER_WINDOW = 8
 TS_PACKET = 188
 _hubs = {}
 _hubs_lock = threading.Lock()
@@ -41,17 +43,18 @@ def _release(size):
 
 
 class _Inbox:
-    """Per-client queue; a client that falls too far behind is dropped whole."""
+    """Per-client queue; a lagging client skips its backlog, a hopeless one is dropped."""
 
     def __init__(self):
         self.items = collections.deque()
         self.size = 0
         self.cond = threading.Condition()
         self.final = False
-        self.created = time.monotonic()
-        self.skips = 0
+        self.skips = collections.deque()
         self.skipped_bytes = 0
         self.resync = False
+        self.info = {}
+        self.since = time.time()
 
     def _reserve(self, value):
         global _queued_bytes
@@ -63,10 +66,12 @@ class _Inbox:
         return fits
 
     def _skip_backlog(self):
-        if (self.skips >= MAX_BURST_SKIPS or
-                time.monotonic() - self.created > BURST_GRACE_SECONDS):
+        now = time.monotonic()
+        while self.skips and now - self.skips[0] > SKIP_WINDOW_SECONDS:
+            self.skips.popleft()
+        if len(self.skips) >= MAX_SKIPS_PER_WINDOW:
             return False
-        self.skips += 1
+        self.skips.append(now)
         self.skipped_bytes += self.size
         self._discard()
         self.resync = True
@@ -124,6 +129,29 @@ class _Inbox:
         self.size = 0
 
 
+def shutdown_source(source):
+    """Unblock a reader of ``source``: closing a connection whose response is
+    still referenced leaves the socket open, so the reading thread never ends."""
+    for path in (("_sock",), ("sock",), ("fp", "raw", "_sock"), ("_response", "fp", "raw", "_sock")):
+        target = source
+        for name in path:
+            target = getattr(target, name, None)
+        if isinstance(target, socket.socket):
+            try:
+                target.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            return
+
+
+def _close_source(source):
+    try:
+        shutdown_source(source)
+        source.close()
+    except (OSError, ValueError):
+        pass
+
+
 def _ts_sync(chunk):
     """Offset of the first packet start confirmed by the following sync bytes."""
     for start in range(min(TS_PACKET, len(chunk))):
@@ -137,6 +165,7 @@ class Subscription:
     def __init__(self, hub, inbox):
         self.hub = hub
         self.inbox = inbox
+        self.info = inbox.info
         self.content_type = hub.content_type
         self.closed = False
 
@@ -156,18 +185,21 @@ class Subscription:
             return
         self.closed = True
         if self.inbox.skipped_bytes:
-            log.info("Shared stream %s: slow client skipped %d KiB of the start burst",
+            log.info("Shared stream %s: slow client skipped %d KiB of backlog",
                      self.hub.key[:40], self.inbox.skipped_bytes // 1024,
-                     extra={"component": "iptv" if self.hub.key.startswith("iptv")
-                                    else "sat"})
+                     extra={"component": self.hub.component})
         self.inbox.close()
         self.hub.unsubscribe(self.inbox)
 
 
 class _Hub:
-    def __init__(self, key, opener):
+    def __init__(self, key, opener, label=""):
         self.key = key
         self.opener = opener
+        self.label = label or key
+        self.component = "iptv" if "iptv:" in key else "sat"
+        self.started_at = time.time()
+        self.bytes = 0
         self.subscribers = set()
         self.content_type = "video/mp2t"
         self.source = None
@@ -178,8 +210,9 @@ class _Hub:
         self.cancelled = False
         self.lock = threading.Lock()
 
-    def subscribe(self):
+    def subscribe(self, info=None):
         inbox = _Inbox()
+        inbox.info = dict(info or {})
         with self.lock:
             if self.ended:
                 raise SharedStreamError("Shared stream has ended")
@@ -211,10 +244,7 @@ class _Hub:
                 self.cancelled = True
             source = self.source if empty and not self.ended else None
         if source is not None:
-            try:
-                source.close()
-            except (OSError, ValueError):
-                pass
+            _close_source(source)
         if empty:
             _remove_hub(self)
 
@@ -229,10 +259,7 @@ class _Hub:
             source = self.opener()
             with self.lock:
                 if self.cancelled or not self.subscribers:
-                    try:
-                        source.close()
-                    except (OSError, ValueError):
-                        pass
+                    _close_source(source)
                     self.ended = True
                     return
                 self.source = source
@@ -242,16 +269,21 @@ class _Hub:
             self.ready.set()
             while True:
                 chunk = self.source.read(64 * 1024)
-                if not chunk:
+                if not chunk or self.cancelled:
                     break
+                with self.lock:
+                    orphaned = not self.subscribers
+                if orphaned:
+                    break  # last client left while the read blocked
+                self.bytes += len(chunk)
                 self._broadcast(chunk)
         except Exception as exc:
             self.error = exc
             with self.lock:
                 orphaned = not self.subscribers
-            if not orphaned:
+            if not orphaned and not self.cancelled:
                 log.warning("Shared stream %s failed: %s", self.key,
-                            type(exc).__name__, extra={"component": "sat"})
+                            type(exc).__name__, extra={"component": self.component})
         finally:
             self.ready.set()
             with self.lock:
@@ -259,11 +291,20 @@ class _Hub:
                 source, self.source = self.source, None
             self._broadcast(_END)
             if source is not None:
-                try:
-                    source.close()
-                except (OSError, ValueError):
-                    pass
+                _close_source(source)
             _remove_hub(self)
+
+    def stop(self):
+        """End the upstream connection and every client of this hub."""
+        with self.lock:
+            self.cancelled = True
+            source = self.source
+            subscribers = list(self.subscribers)
+        if source is not None:
+            _close_source(source)
+        for inbox in subscribers:
+            inbox.put(_END)
+        _remove_hub(self)
 
 
 def _remove_hub(hub):
@@ -272,23 +313,50 @@ def _remove_hub(hub):
             _hubs.pop(hub.key, None)
 
 
-def subscribe(key, opener):
-    """Open or join one bounded upstream connection."""
+def subscribe(key, opener, info=None, label=""):
+    """Open or join one bounded upstream connection (``info`` describes the client)."""
     while True:
         with _hubs_lock:
             hub = _hubs.get(key)
             if hub is None or hub.ended:
                 if len(_hubs) >= MAX_HUBS:
                     raise SharedStreamError("Too many shared streams", status=503)
-                hub = _Hub(key, opener)
+                hub = _Hub(key, opener, label)
                 _hubs[key] = hub
         try:
-            return hub.subscribe()
+            return hub.subscribe(info)
         except SharedStreamError:
             with _hubs_lock:
                 if _hubs.get(key) is hub:
                     _hubs.pop(key, None)
             raise
+
+
+def active(prefixes=("iptv:", "relay:iptv:")):
+    """Running hubs whose key starts with one of ``prefixes`` (for the WebUI)."""
+    now = time.time()
+    with _hubs_lock:
+        hubs = [hub for hub in _hubs.values()
+                if not hub.ended and hub.key.startswith(tuple(prefixes))]
+    rows = []
+    for hub in hubs:
+        with hub.lock:
+            clients = [dict(inbox.info, since=int(inbox.since)) for inbox in hub.subscribers]
+        rows.append({"key": hub.key, "label": hub.label, "started": int(hub.started_at),
+                     "via": str(getattr(hub.source, "peer_id", "") or ""),
+                     "duration": int(now - hub.started_at), "bytes": hub.bytes,
+                     "clients": clients})
+    return rows
+
+
+def stop(key):
+    """Stop the hub ``key``; True when one was running."""
+    with _hubs_lock:
+        hub = _hubs.get(key)
+    if hub is None or hub.ended:
+        return False
+    hub.stop()
+    return True
 
 
 def copy_subscription(subscription, wfile, write_chunk=None):

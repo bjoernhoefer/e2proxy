@@ -49,12 +49,13 @@ def limit_of(provider):
 
 class Lease:
     __slots__ = ("id", "provider_id", "key", "kind", "item", "name", "started",
-                 "cancel", "consumers", "_consumer_ids")
+                 "cancel", "stop", "consumers", "_consumer_ids")
 
     def __init__(self, provider_id, key, kind, item, name, cancel):
         self.id = next(_ids)
         self.provider_id, self.key, self.kind = provider_id, key, kind
         self.item, self.name, self.cancel = item, name, cancel
+        self.stop = cancel  # WebUI "stop"; live leases replace it with their hub
         self.started = time.time()
         self.consumers = {}
         self._consumer_ids = itertools.count(1)
@@ -257,13 +258,77 @@ def _prometheus(rows, node_id):
     return "\n".join(lines) + "\n"
 
 
-@extensions.route("GET", "/api/iptv/connections")
-def connections_api(req):
+def _allowed(req):
     from e2proxy import node, xtream_gateway
 
-    if not (xtream_gateway._direct_private_client(req.client_ip, req.headers)
-            or node.authorized(req.headers)):
-        return {"ok": False, "error": "Private client or peer token required"}, 403
+    return (xtream_gateway._direct_private_client(req.client_ip, req.headers)
+            or node.authorized(req.headers))
+
+
+_DENIED = {"ok": False, "error": "Private client or peer token required"}, 403
+
+
+def streams():
+    """Provider connections held by this node; relayed peer channels are not local resources."""
+    from e2proxy import stream_share
+
+    names = {p["id"]: p.get("name", p["id"]) for p in iptv.get_providers() if p.get("id")}
+    hubs = {row["key"]: row for row in stream_share.active()}
+    now = time.time()
+    with _cond:
+        leases = list(_leases.values())
+        rows = [{"id": f"lease:{lease.id}", "kind": lease.kind,
+                 "provider": names.get(lease.provider_id, lease.provider_id),
+                 "name": lease.name or lease.item, "item": lease.item,
+                 "started": int(lease.started), "duration": int(now - lease.started),
+                 "via": "", "stoppable": lease.stop is not None,
+                 "clients": [{**c, "since": int(c["since"])} for c in lease.consumers.values()]}
+                for lease in leases]
+    for lease, row in zip(leases, rows):
+        hub = hubs.get("iptv:" + ":".join(lease.key.split(":", 2)[1:])) if (
+            isinstance(lease.key, str) and lease.key.startswith("live:")) else None
+        row["bytes"] = hub["bytes"] if hub else None
+    return sorted(rows, key=lambda row: row["started"])
+
+
+def stop(stream_id):
+    """Stop one entry of ``streams()``; False when it no longer runs."""
+    kind, _, ident = str(stream_id).partition(":")
+    if kind != "lease" or not ident.isdigit():
+        return False
+    with _cond:
+        lease = _leases.get(int(ident))
+        stopper = lease.stop if lease else None
+    if stopper is None:
+        return False
+    log.info("IPTV stream stopped from the WebUI: %s %s", lease.kind, lease.name or lease.item,
+             extra={"component": "iptv"})
+    stopper()
+    return True
+
+
+@extensions.route("GET", "/api/iptv/streams")
+def streams_api(req):
+    if not _allowed(req):
+        return _DENIED
+    return {"ok": True, "streams": streams()}
+
+
+@extensions.route("POST", "/api/iptv/streams/stop")
+def stop_api(req):
+    if not _allowed(req):
+        return _DENIED
+    if not stop((req.data or {}).get("id", "")):
+        return {"ok": False, "error": "Stream is no longer active"}, 404
+    return {"ok": True}
+
+
+@extensions.route("GET", "/api/iptv/connections")
+def connections_api(req):
+    from e2proxy import node
+
+    if not _allowed(req):
+        return _DENIED
     rows = snapshot(refresh_accounts=req.arg("account", "1") != "0")
     node_id = node.settings()["id"]
     if req.arg("format") == "prometheus":

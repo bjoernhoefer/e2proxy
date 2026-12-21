@@ -47,6 +47,20 @@ def _pinned_opener(address):
         urllib.request.ProxyHandler({}), iptv.NoRedirect, HTTPHandler, HTTPSHandler)
 
 
+# Providers block HTTP-library agents (CandyCloud: Python-urllib → 403, while
+# Lavf/VLC/curl/"e2proxy" are redirected), so those are replaced upstream.
+_LIBRARY_AGENTS = ("python-urllib", "python-requests", "go-http-client", "java/",
+                   "okhttp", "aiohttp", "libwww-perl")
+
+
+def upstream_agent(user_agent):
+    """Client User-Agent to forward to a provider; library agents become ``e2proxy``."""
+    agent = "".join(ch for ch in (user_agent or "")[:200] if ch.isprintable()).strip()
+    if not agent or agent.lower().startswith(_LIBRARY_AGENTS):
+        return "e2proxy"
+    return agent
+
+
 def open_stream(url, user_agent, method="GET", range_header=None):
     """Follow up to three provider redirects, never forwarding the original URL."""
     if method not in ("GET", "HEAD"):
@@ -59,7 +73,7 @@ def open_stream(url, user_agent, method="GET", range_header=None):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), iptv.NoRedirect)
     for redirects in range(4):
         try:
-            headers = {"User-Agent": user_agent}
+            headers = {"User-Agent": upstream_agent(user_agent)}
             if range_header:
                 headers["Range"] = range_header
             request = urllib.request.Request(url, headers=headers, method=method)

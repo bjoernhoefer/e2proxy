@@ -695,6 +695,78 @@ window.onerror = message => { document.body.dataset.uiError = message; };
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
                     reason="headless Chrome/Chromium not installed")
+def test_main_page_lists_and_stops_iptv_streams_and_reconnects_player(monkeypatch, tmp_path):
+    """IPTV viewers are visible and resettable from the main page; a dead player reconnects."""
+    from e2proxy.webui import page_main
+
+    monkeypatch.setattr(page_main, "get_favorites", lambda: [])
+    html = page_main.build_web_ui([])
+    stub = """
+<script>
+localStorage.setItem('e2proxy-lang', 'en');
+window.stopCalls = []; window.toasts = []; window.streams = [
+  {id:'lease:7', kind:'live', provider:'CandyCloud', name:'Das Erste <b>', item:'1', via:'',
+   started:0, duration:75, bytes:3145728, stoppable:true,
+   clients:[{node:'vienna', client:'192.168.88.72', app:'webui', since:0, transcode:true, profile:'Web-SD'}]}];
+window.confirm = () => true;
+window.fetch = async (url, options) => {
+  let data = {ok:true};
+  if (url === '/api/iptv/streams') data = {ok:true, streams:window.streams};
+  else if (url === '/api/iptv/streams/stop') {
+    window.stopCalls.push(JSON.parse(options.body).id); window.streams = [];
+  } else if (url.startsWith('/api/channel-bouquets')) data = {ok:true, bouquets:[], missing_names:[]};
+  else if (url === '/api/status') data = {receivers:[]};
+  return {ok:true, json:async () => data};
+};
+</script>
+"""
+    probe = """
+<script>
+window.onerror = message => { document.body.dataset.uiError = message; };
+const realToast = showToast;
+showToast = (msg, type) => { window.toasts.push(type); realToast(msg, type); };
+(async () => {
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const bar = document.getElementById('iptv-bar');
+  const entry = bar.querySelector('[data-iptv]');
+  const listed = bar.classList.contains('show') && entry.textContent.includes('Das Erste <b>')
+    && entry.textContent.includes('1 👁') && !entry.innerHTML.includes('<b>');
+  entry.click();
+  const body = document.getElementById('sm-body').textContent;
+  const modal = document.getElementById('stream-modal').classList.contains('show')
+    && body.includes('192.168.88.72') && body.includes('vienna →') && body.includes('CandyCloud') && body.includes('3.0 MB');
+  document.querySelector('#sm-foot .btn-danger').click();
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const stopped = window.stopCalls.join() === 'lease:7'
+    && !bar.classList.contains('show')
+    && !document.getElementById('stream-modal').classList.contains('show');
+  const row = document.createElement('div');
+  row.dataset.ref = 'iptv%3Ap%3A1'; row.dataset.chname = 'Das Erste';
+  startPlay(row);
+  await new Promise(resolve => setTimeout(resolve, 60000));
+  const src = document.getElementById('player').getAttribute('src');
+  const reconnected = src.includes('&retry=3') && window.toasts.includes('error');
+  document.body.dataset.uiResult = [listed, modal, stopped, reconnected].join(',');
+})().catch(error => { document.body.dataset.uiError = String(error); });
+</script>
+"""
+    page = tmp_path / "main-iptv.html"
+    page.write_text(html.replace("</head>", stub + "</head>").replace("</body>", probe + "</body>"),
+                    encoding="utf-8")
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    result = subprocess.run(
+        [browser, "--headless", "--no-sandbox", "--disable-gpu",
+         "--disable-dev-shm-usage", "--host-resolver-rules=MAP * ~NOTFOUND",
+         f"--user-data-dir={tmp_path / 'chrome'}", "--virtual-time-budget=120000",
+         "--dump-dom", page.as_uri()],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stderr[-1500:]
+    assert 'data-ui-result="true,true,true,true"' in result.stdout, result.stdout[-3000:]
+
+
+@pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
+                    reason="headless Chrome/Chromium not installed")
 def test_log_component_filter_in_browser(monkeypatch, tmp_path):
     from e2proxy.webui import page_settings
 

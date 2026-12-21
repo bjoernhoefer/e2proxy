@@ -1067,6 +1067,18 @@ def test_stream_redirects_are_bounded_and_do_not_reach_private_destinations():
         thread.join()
 
 
+@pytest.mark.parametrize("agent, sent", [
+    ("Python-urllib/3.11", "e2proxy"), ("python-requests/2.31", "e2proxy"), ("", "e2proxy"),
+    (None, "e2proxy"), ("Go-http-client/1.1", "e2proxy"),
+    ("Lavf/60.16.100", "Lavf/60.16.100"), ("VLC/3.0.20 LibVLC/3.0.20", "VLC/3.0.20 LibVLC/3.0.20"),
+    ("Jellyfin-Server/10.10", "Jellyfin-Server/10.10")])
+def test_provider_never_sees_http_library_user_agent(agent, sent):
+    """CandyCloud answers Python-urllib with 403 but streams to players and e2proxy."""
+    from e2proxy import iptv_stream
+
+    assert iptv_stream.upstream_agent(agent) == sent
+
+
 def test_stream_cross_host_redirect_uses_pinned_address_without_forwarding_credentials(monkeypatch):
     import socket
     from e2proxy import iptv_stream
@@ -1168,7 +1180,7 @@ def test_iptv_web_player_uses_selected_profile(server, iptv_store, monkeypatch):
         monkeypatch.setattr(http_proxy, "get_transcode_profile", lambda name: {"codec": "vp8"})
         seen = []
 
-        def transcode(handler, response, profile, provider_id):
+        def transcode(handler, response, profile, provider_id, owner=None):
             seen.append((response.read(), profile, provider_id))
             handler.send_text("converted", 200)
             return True
@@ -1192,6 +1204,25 @@ def test_iptv_web_player_uses_selected_profile(server, iptv_store, monkeypatch):
             assert http(url + "&profile=Web-SD&web_player=1") == (200, "converted")
         finally:
             release.join()
+        # A reconnect of the same browser replaces its own stuck transcode at once;
+        # another client's transcode is never interrupted.
+        killed = []
+        http_proxy._iptv_transcode_slot.acquire()
+        try:
+            http_proxy._iptv_transcode_owner.update(client="192.0.2.9", kill=lambda: killed.append(1))
+            assert http(url + "&profile=Web-SD&web_player=1")[0] == 503
+            assert not killed
+
+            def replace():
+                killed.append(1)
+                http_proxy._iptv_transcode_owner.clear()
+                http_proxy._iptv_transcode_slot.release()
+
+            http_proxy._iptv_transcode_owner.update(client="127.0.0.1", kill=replace)
+            assert http(url + "&profile=Web-SD&web_player=1") == (200, "converted")
+            assert killed == [1]
+        finally:
+            http_proxy._iptv_transcode_owner.clear()
     finally:
         provider.shutdown()
         provider.server_close()

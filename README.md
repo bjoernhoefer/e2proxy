@@ -312,6 +312,24 @@ or with `iptv_relay` = `off`, a node behaves exactly like v9.7 (standalone-safe)
   ≤ every 5 min; `?account=0` skips it). `?format=prometheus` returns the same as Prometheus text
   (`e2proxy_iptv_connections`, `…_connection_limit`, `…_clients`, `…_requests_total{result}`,
   `…_account_connections`, `…_account_max_connections`).
+- **Active IPTV streams / reset (WebUI):** like the SAT receiver bar, the main page shows an IPTV
+  bar with the provider connections this node holds itself (local resources only) – with viewers
+  (node, client, app, transcode), data and runtime. A node that relays IPTV from the IPTV node
+  (e.g. a SAT site) shows no IPTV bar; the IPTV node lists the stream with the relaying node as
+  viewer and stops it there. Click an entry for details and **Stop stream**: it ends the upstream
+  connection and all its viewers and frees the account slot, no container restart needed. API
+  (private client or peer token): `GET /api/iptv/streams`, `POST /api/iptv/streams/stop {"id": "lease:N"}`.
+- **WebUI IPTV transcode:** one browser transcode at a time per node. A reconnect or channel change
+  of the same browser replaces its own previous transcode immediately (before 9.9 the retry got
+  "transcoder busy" for up to 45 s); another client's transcode is never interrupted.
+- **Shared streams:** when the last viewer leaves, the upstream socket is shut down and reading stops
+  immediately (before 9.9 a relayed channel could keep reading forever and block the account). A
+  viewer more than 8 MiB behind (WireGuard, Pi transcoder) skips its backlog and continues live; it
+  is disconnected only after more than 8 skips within 60 s. The WebUI player reconnects up to 3×
+  when playback stalls for 10 s.
+- **Provider User-Agent:** client agents are forwarded, except HTTP-library agents
+  (`Python-urllib`, `python-requests`, `Go-http-client`, …) or none, which become `e2proxy` – some
+  providers (CandyCloud) answer them with 403.
 - ⚠️ OFFEN: catalogue downloads do not use server failover or the pool; on the IPTV node the
   `X-E2proxy-Client` of a shared relayed channel names only the first remote client; relayed streams
   are not counted in the relaying node's usage statistics.

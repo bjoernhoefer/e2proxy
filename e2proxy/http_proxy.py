@@ -179,6 +179,26 @@ from e2proxy import peer_relay
 from e2proxy import sync  # noqa: F401  registers config sync routes (inert until enabled)
 
 _iptv_transcode_slot = threading.BoundedSemaphore(1)
+_iptv_transcode_owner = {}  # client IP and kill() of the running IPTV transcode
+_iptv_transcode_lock = threading.Lock()
+
+
+def _acquire_iptv_transcode(client_ip):
+    """Take the single IPTV transcode slot; the same client's older transcode yields.
+
+    A WebUI reconnect or channel change arrives while the previous ffmpeg of that
+    browser may still wait up to 45 s for input; ending it frees the slot at once.
+    Another client's transcode is never interrupted.
+    """
+    if _iptv_transcode_slot.acquire(blocking=False):
+        return True
+    with _iptv_transcode_lock:
+        owner = dict(_iptv_transcode_owner)
+    if owner.get("client") == client_ip and owner.get("kill"):
+        log.info("IPTV transcode of %s replaced by its new request", client_ip,
+                 extra={"component": "iptv"})
+        owner["kill"]()
+    return _iptv_transcode_slot.acquire(timeout=5)
 
 
 def _note_iptv_failure(handler, status, reason=""):
@@ -232,7 +252,7 @@ def _serve_iptv_stream(handler, service_ref, profile=None):
         served = _serve_shared_iptv(
             handler, "relay:" + service_ref,
             lambda: peer_relay.open_iptv(service_ref, client_ip, node.site_for_ip(client_ip)),
-            profile, service_ref)
+            profile, service_ref, name=_iptv_name(handler, service_ref))
         if served is not None:
             return served
         if getattr(handler, "iptv_relay_outcome", "") == peer_relay.UNREACHABLE:
@@ -269,7 +289,20 @@ class _SubscriptionReader:
     read = read1
 
 
-def _serve_shared_iptv(handler, key, opener, profile, label):
+def _iptv_name(handler, service_ref):
+    """Channel name for the WebUI stream list (request ``name`` or the catalogue)."""
+    name = urllib.parse.parse_qs(urllib.parse.urlsplit(handler.path).query).get("name", [""])[0]
+    if not name and node.has_iptv():
+        from e2proxy import iptv_catalog
+        parts = service_ref.split(":", 2)
+        try:
+            name = (iptv_catalog.get_live_item(parts[1], parts[2]) or {}).get("name", "")
+        except Exception:  # noqa: BLE001 - display only
+            name = ""
+    return "".join(ch for ch in (name or service_ref)[:120] if ch.isprintable())
+
+
+def _serve_shared_iptv(handler, key, opener, profile, label, name=""):
     """Join or open the shared upstream ``key`` and serve it (passthrough or transcode).
 
     Returns True when answered, False to try the next source and None when the
@@ -278,13 +311,15 @@ def _serve_shared_iptv(handler, key, opener, profile, label):
     from e2proxy import iptv_pool, stream_share
 
     transcode = bool(profile) and profile.get("codec") != "pass"
-    if transcode and not _iptv_transcode_slot.acquire(timeout=5):
+    if transcode and not _acquire_iptv_transcode(handler.client_address[0]):
         log.info("IPTV transcoder busy, trying next source", extra={"component": "iptv"})
         _note_iptv_failure(handler, 503, "IPTV transcoder busy")
         return False
     try:
         try:
-            subscription = stream_share.subscribe(key, opener)
+            info = dict(iptv_pool.consumer_from(handler), transcode=transcode,
+                        profile=(profile or {}).get("label", "") if transcode else "")
+            subscription = stream_share.subscribe(key, opener, info=info, label=name)
         except stream_share.SharedStreamError as error:
             cause = error.cause
             if isinstance(cause, peer_relay.RelayError) and cause.outcome != peer_relay.REFUSED:
@@ -305,8 +340,26 @@ def _serve_shared_iptv(handler, key, opener, profile, label):
                 handler.send_text("Provider returned an invalid stream", 502)
                 return True
             if transcode:
-                return _transcode_iptv_stream(handler, _SubscriptionReader(subscription),
-                                              profile, label)
+                def kill():
+                    subscription.close()
+                    proc = owner.get("proc")
+                    if proc and proc.poll() is None:
+                        try:
+                            proc.kill()
+                        except OSError:
+                            pass
+
+                owner = {"client": handler.client_address[0], "kill": kill}
+                with _iptv_transcode_lock:
+                    _iptv_transcode_owner.clear()
+                    _iptv_transcode_owner.update(owner)
+                try:
+                    return _transcode_iptv_stream(handler, _SubscriptionReader(subscription),
+                                                  profile, label, owner=owner)
+                finally:
+                    with _iptv_transcode_lock:
+                        if _iptv_transcode_owner.get("kill") is kill:
+                            _iptv_transcode_owner.clear()
             handler.send_response(200)
             handler.send_header("Content-Type", subscription.content_type)
             handler.send_header("Cache-Control", "no-cache")
@@ -328,7 +381,7 @@ def _serve_shared_iptv(handler, key, opener, profile, label):
 
 
 def _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile):
-    from e2proxy import iptv_pool, iptv_servers, iptv_stream
+    from e2proxy import iptv_pool, iptv_servers, iptv_stream, stream_share
 
     extension = item["extension"]
     if not extension or not extension.isalnum():
@@ -345,6 +398,7 @@ def _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile):
     def open_upstream():
         lease = iptv_pool.acquire(provider, f"live:{provider_id}:{item_id}", "live",
                                   item_id, name)
+        lease.stop = lambda: stream_share.stop(hub_key)
         try:
             response = iptv_servers.open_with_failover(
                 provider, path, lambda url: iptv_stream.open_stream(url, user_agent))
@@ -357,16 +411,18 @@ def _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile):
             raise
         return iptv_pool.LeasedResponse(response, lease)
 
-    return _serve_shared_iptv(handler, f"iptv:{provider_id}:{item_id}", open_upstream, profile,
-                              provider_id)
+    hub_key = f"iptv:{provider_id}:{item_id}"
+    return _serve_shared_iptv(handler, hub_key, open_upstream, profile, provider_id, name=name)
 
 
-def _transcode_iptv_stream(handler, response, profile, provider_id):
+def _transcode_iptv_stream(handler, response, profile, provider_id, owner=None):
     """Feed ffmpeg through a pipe so provider credentials never enter its arguments."""
     try:
         cmd, content_type = build_ffmpeg_cmd(None, "", profile, input_url="pipe:0")
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, bufsize=0)
+        if owner is not None:
+            owner["proc"] = proc
     except (OSError, ValueError) as error:
         log.warning("IPTV transcode could not start for provider %s: %s",
                     provider_id, type(error).__name__, extra={"component": "iptv"})

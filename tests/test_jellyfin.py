@@ -463,7 +463,7 @@ def test_shared_stream_drops_only_lagging_client_without_leak(monkeypatch):
     from e2proxy import stream_share
 
     monkeypatch.setattr(stream_share, "SUBSCRIBER_MAX_BYTES", 64 * 1316)
-    monkeypatch.setattr(stream_share, "BURST_GRACE_SECONDS", 0)
+    monkeypatch.setattr(stream_share, "MAX_SKIPS_PER_WINDOW", 0)
     gate = threading.Event()
 
     class Source(_SmallChunkSource):
@@ -517,7 +517,75 @@ def test_slow_client_skips_provider_start_burst_and_resyncs(monkeypatch):
     received = sum(len(chunk) for chunk in chunks)
     assert 0 < received < 300 * 1040
     assert any(chunk[:1] == b"\x47" for chunk in chunks)
-    assert subscription.inbox.skips >= 1
+    assert len(subscription.inbox.skips) >= 1
+    assert stream_share._queued_bytes == 0
+
+
+def test_lagging_client_keeps_skipping_after_start(monkeypatch):
+    """A Pi transcoder falling behind later skips its backlog instead of being dropped."""
+    from e2proxy import stream_share
+
+    monkeypatch.setattr(stream_share, "SUBSCRIBER_MAX_BYTES", 4 * 188)
+    inbox = stream_share._Inbox()
+    inbox.created = time.monotonic() - 3600  # long after the start burst
+    puts = 0
+    while not inbox.final and puts < 1000:
+        inbox.put(b"\x47" + bytes(187))
+        puts += 1
+    assert inbox.final and len(inbox.skips) == stream_share.MAX_SKIPS_PER_WINDOW
+    assert puts > 4 * stream_share.MAX_SKIPS_PER_WINDOW
+    inbox.close()
+
+
+def test_orphaned_hub_closes_socket_backed_source():
+    """Last client leaving must end the upstream even if its read keeps blocking."""
+    import socket as socket_module
+    from e2proxy import stream_share
+
+    server, client = socket_module.socketpair()
+    reading = threading.Event()
+
+    class Source:
+        def __init__(self):
+            self._sock = client
+            self.file = client.makefile("rb")  # holds the fd like HTTPResponse
+
+        def read(self, size):
+            reading.set()
+            return self.file.read1(size)
+
+        def close(self):
+            pass  # like HTTPConnection.close() with a live response
+
+    server.sendall(b"\x47" + bytes(187))
+    subscription = stream_share.subscribe("orphan", Source)
+    next(iter(subscription))
+    assert reading.wait(2)
+    hub = subscription.hub
+    subscription.close()
+    assert wait_until(lambda: hub.ended)
+    assert "orphan" not in stream_share._hubs
+    server.close()
+    client.close()
+
+
+def test_stop_ends_shared_stream_clients():
+    from e2proxy import stream_share
+
+    subscription = stream_share.subscribe(
+        "iptv:p:1", lambda: _SmallChunkSource(100000, delay=0.001), info={"ip": "10.0.0.5"},
+        label="Das Erste")
+    next(iter(subscription))
+    rows = stream_share.active()
+    assert [(r["key"], r["label"], r["clients"][0]["ip"]) for r in rows] == [
+        ("iptv:p:1", "Das Erste", "10.0.0.5")]
+    assert stream_share.stop("iptv:p:1")
+    assert wait_until(lambda: not stream_share.active())
+    with pytest.raises(StopIteration):
+        while True:
+            next(subscription)
+    subscription.close()
+    assert not stream_share.stop("iptv:p:1")
     assert stream_share._queued_bytes == 0
 
 
