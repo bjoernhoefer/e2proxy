@@ -50,6 +50,77 @@ DUPLICATE_PROGRAMME_SECONDS = 300
 
 epg_cache = {"xml": None, "last_update": 0}
 epg_cache_lock = threading.Lock()
+# Last known SAT events (own receivers or, without them, a peer). Served to peers via
+# /api/node/epg and persisted so a restart (every deploy) keeps them.
+SAT_EVENTS_FILE = f"{DATA_DIR}/epg_sat_events.json"
+MAX_SAT_EVENTS_BYTES = 16 * 1024 * 1024
+_SAT_EVENT_KEYS = ("begin_timestamp", "duration_sec", "title", "shortdesc", "longdesc")
+_sat_events = {}
+_sat_events_lock = threading.Lock()
+
+
+def _load_sat_events():
+    try:
+        if os.path.getsize(SAT_EVENTS_FILE) > MAX_SAT_EVENTS_BYTES:
+            log.warning("SAT EPG cache too large, ignored")
+            return {}
+        with open(SAT_EVENTS_FILE, encoding="utf-8") as file:
+            data = json.load(file)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        log.warning(f"SAT EPG cache unreadable, ignored: {exc}")
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {ref: [ev for ev in evs if isinstance(ev, dict)]
+            for ref, evs in data.items() if isinstance(ref, str) and isinstance(evs, list)}
+
+
+def store_sat_events(events):
+    """Remember ``events`` ({ref: [event]}) in memory and on disk (atomic, 0600)."""
+    global _sat_events
+    compact = {ref: [{key: ev.get(key, "") for key in _SAT_EVENT_KEYS} for ev in evs]
+               for ref, evs in events.items() if evs}
+    with _sat_events_lock:
+        _sat_events = compact
+    tmp = SAT_EVENTS_FILE + ".tmp"
+    try:
+        os.makedirs(os.path.dirname(SAT_EVENTS_FILE), exist_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            json.dump(compact, file, separators=(",", ":"))
+        os.replace(tmp, SAT_EVENTS_FILE)
+    except OSError as exc:
+        log.warning(f"SAT EPG cache could not be saved: {exc}")
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def sat_events_for(refs):
+    """Last known, unfinished SAT events for ``refs`` (receiver event format)."""
+    global _sat_events
+    with _sat_events_lock:
+        if not _sat_events:
+            _sat_events = _load_sat_events()
+        events = _sat_events
+    now = time.time()
+
+    def unfinished(ev):
+        try:
+            return int(ev["begin_timestamp"]) + int(ev["duration_sec"]) > now
+        except (KeyError, TypeError, ValueError):
+            return False
+
+    result = {}
+    for ref in refs:
+        upcoming = [ev for ev in events.get(ref, ()) if unfinished(ev)]
+        if upcoming:
+            result[ref] = [{key: ev.get(key, "") for key in _SAT_EVENT_KEYS} for ev in upcoming]
+    return result
+
 
 def save_epg_to_disk(xml_str):
     """Speichert EPG XML auf Disk für Persistenz über Neustarts."""
@@ -441,7 +512,9 @@ def run_epg_update(triggered_by="manual"):
             except Exception as exc:  # optional source; keep the receiver run going
                 _epg_log(f"IPTV-Provider-EPG fehlgeschlagen: {exc}")
 
-        receivers = [r for r in get_receivers() if is_receiver_usable(r)]
+        # An IPTV-only node never touches a receiver (no zap); SAT EPG comes from peers.
+        receivers = ([r for r in get_receivers() if is_receiver_usable(r)]
+                     if node.has_sat() else [])
         if not receivers:
             _epg_log("Keine Receiver verfügbar — Provider-EPG wird trotzdem verarbeitet")
         # Ausgefallene Receiver überspringen (sonst läuft jedes Bouquet in den Timeout)
@@ -465,13 +538,28 @@ def run_epg_update(triggered_by="manual"):
                 # Merge: mehr Events gewinnen
                 if ref not in merged or len(evs) > len(merged[ref]):
                     merged[ref] = evs
+        sat_target_refs = {ref for ref in target_refs if not ref.startswith("iptv:")}
+        if not receivers and sat_target_refs:
+            peer_events = {}
+            try:
+                from e2proxy import peer_relay
+                peer_events = peer_relay.fetch_peer_epg(sat_target_refs)
+            except Exception as exc:  # optional source
+                _epg_log(f"SAT-EPG von Peer fehlgeschlagen: {exc}")
+            if peer_events:
+                _epg_log(f"SAT-EPG von Peer: {len(peer_events)} Sender")
+                store_sat_events(peer_events)
+            else:
+                peer_events = sat_events_for(sat_target_refs)
+                _epg_log(f"SAT-EPG: kein Peer lieferte Daten — {len(peer_events)} Sender "
+                         "aus dem letzten bekannten Stand behalten")
+            merged.update(peer_events)
         with epg_run_lock:
             epg_run_state["progress"] = 10
 
         # ── Phase 2: Fehlende Sender per Zap nachladen ──────
         with epg_run_lock:
             epg_run_state["phase"] = "Fehlende Sender nachladen (Zap)"
-        sat_target_refs = {ref for ref in target_refs if not ref.startswith("iptv:")}
         missing = [r for r in sat_target_refs if r not in merged or not merged[r]]
         _epg_log(f"{len(missing)} channels without EPG — trying zap reload")
 
@@ -514,6 +602,10 @@ def run_epg_update(triggered_by="manual"):
                     epg_run_state["phase"] = "Abgeschlossen"
                     epg_run_state["last_result"] = "no data — previous EPG kept"
                 return False
+
+        local_sat = {ref: evs for ref, evs in merged.items() if ref in sat_target_refs and evs}
+        if receivers and local_sat:
+            store_sat_events(local_sat)
 
         # ── Phase 4: XMLTV zusammenbauen ────────────────────
         with epg_run_lock:

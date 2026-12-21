@@ -34,7 +34,7 @@ The compose file lives in the repo as
 it never drifts from the deployed configuration:
 
 ```bash
-docker compose -f docker-compose.e2proxy.yml up -d     # pulls ghcr.io/bjoernhoefer/e2proxy:latest (arm64)
+docker compose -f docker-compose.e2proxy.yml up -d     # pulls ghcr.io/bjoernhoefer/e2proxy:latest (arm64 + amd64)
 ```
 
 The image contains ffmpeg and the `e2proxy` package; it is built and rolled out by CI
@@ -192,7 +192,8 @@ download and delete actions; **Create backup now** writes a manual one.
 - **Role** – `both` (default, unchanged behaviour), `sat` (local receivers only: IPTV sources of a
   favorite are skipped, no VOD background jobs and no provider EPG download) or `iptv` (provider
   streams only: no receiver is ever tuned, no receiver watchdog; a favorite without a working IPTV
-  source answers with the last provider refusal or 503). A role change takes effect after restarting the container.
+  source is relayed from a SAT peer (v9.6, see below) or answers with the last provider refusal or
+  503). A role change takes effect after restarting the container.
 - **Peers** – other instances (ID, site, URL; ≤ 16), shown as a collapsible list like the IPTV
   providers: the collapsed row is an overview, expanding it shows the fields and **Remove**;
   **+ Add peer** appends one. **Check peers** calls each peer's `/api/node/info` with the shared
@@ -244,6 +245,35 @@ are configured. Switching it on or off takes effect immediately (no restart).
   log (`/api/node/sync/status`) answer only direct private-network clients.
 - ⚠️ OFFEN: VOD selections and display names live in a SQLite file bound to the local provider
   catalogue and are not synced yet; memory/CPU of sync on the Pi is not yet measured.
+
+### SAT relay and SAT EPG from peers (v9.6, opt-in)
+
+Lets an IPTV-only node (e.g. the Azure VM that Jellyfin uses) serve SAT favorites from a SAT node
+(e.g. the Raspberry Pi in Wien) over WireGuard. Inert – identical to v9.5 – until a peer token
+**and** at least one peer are configured.
+
+- **When:** `/stream` selects a SAT source and this node has no SAT role, **or** it has SAT but no
+  local receiver is free/usable (where it used to answer 503 "All receivers busy" / 429).
+- **Which peer:** peers whose site equals the requesting client's site (Settings → Node → Sites)
+  first, then the others in configured order. Only peers that report role `sat`/`both` on
+  `/api/node/info` are used; the role is probed lazily on the first relay (never at start-up) and
+  cached for 60 s (unreachable peers for 15 s).
+- **How:** `GET {peer}/stream?ref=…&profile=…&name=…` with `Authorization: Bearer <token>` and
+  `X-E2proxy-Relay: <node id>` (5 s connect timeout, no redirects). 429/503/other status or a
+  connect failure → next peer; all failed → the usual 503. On 200 the bytes are copied to the client
+  in 64 KiB chunks (chunked transfer is kept for Plex) – no ffmpeg, no extra buffer; the upstream is
+  closed when the client disconnects. One INFO log line per relay (`component=sat`).
+- **Loop guard:** a request carrying `X-E2proxy-Relay` is never relayed again (served locally or 503).
+- **SAT EPG:** during the EPG run, a node without usable local receivers (role `iptv` or no receiver)
+  asks the first SAT peer that has data via `POST /api/node/epg` (`{"refs": [...]}`, Bearer token,
+  ≤ 2048 refs, ≤ 16 MiB answer, 30 s timeout). The peer answers from the SAT events of its last own
+  EPG run (unfinished programmes only; no receiver access). The last known SAT events are kept in
+  `/data/epg_sat_events.json` (atomic, 0600, ignored when unreadable or > 16 MiB), so a restart keeps
+  them; if no peer delivers data, the node keeps the previous, still unfinished SAT programmes. The events are merged as if they came
+  from a receiver, so SAT-only favorites get a guide in `/epg.xml` and the Xtream gateway XMLTV.
+  Failures are only logged. An `iptv` node no longer queries or zaps local receivers for EPG.
+- ⚠️ OFFEN: relayed streams are not counted in the usage statistics of the relaying node; the peer
+  counts them. Bandwidth: one SAT stream (≈ 5–8 Mbit/s HD) per relayed client over WireGuard.
 
 ### Media Management
 
@@ -914,6 +944,7 @@ Static analysis has limits — it finds missing functions and broken syntax, not
 | `/api/node/settings` | GET/POST | Node ID, site, role, peers, sites; token write-only (`{token}` / `{clear_token: true}`); private direct clients only |
 | `/api/node/info` | GET | Identity of this node for peers (`Authorization: Bearer <token>`, otherwise 401) |
 | `/api/node/peers` | GET | Check all configured peers (status, role, version, latency) |
+| `/api/node/epg` | POST | Cached SAT EPG events for `{"refs": [...]}` (peer token, otherwise 401; ≤ 2048 refs) |
 
 ### Plex DVR (HDHomeRun Emulation)
 
@@ -1136,6 +1167,7 @@ sum by (kind) (count_over_time({container="e2proxy"} |= `DIAG event=ffmpeg_issue
 |------|---------|
 | `/data/config.json` | Configuration |
 | `/data/favorites.json` | Favorite channels |
+| `/data/epg_sat_events.json` | Last known SAT EPG events (own receivers or peer), served to peers; 0600 |
 | `/data/node.json` | Node ID, site, role, peers, sites, peer token (0600, local only) |
 | `/data/e2proxy.log` | System log (daily rotation) |
 | `/data/api_access.log` | API access log |
@@ -1192,7 +1224,7 @@ Rollouts are fully automated following the pi-ops standard
 
 ```
 PR ──▶ test.yml (ruff · pytest · --selfcheck · docker build + selftest.py)
-main ─▶ build-deploy.yml: test ─▶ build arm64 image → ghcr.io/bjoernhoefer/e2proxy@sha256:…
+main ─▶ build-deploy.yml: test ─▶ build arm64 + amd64 image → ghcr.io/bjoernhoefer/e2proxy@sha256:…
                           targets (deploy/targets.json) ─▶ deploy matrix, one job per Pi
                               └─ self-hosted runner on the Pi: pi-deploy (guardrails, selftest, rollback)
 ```
