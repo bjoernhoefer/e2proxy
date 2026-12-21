@@ -193,10 +193,12 @@ download and delete actions; **Create backup now** writes a manual one.
   favorite are skipped, no VOD background jobs and no provider EPG download) or `iptv` (provider
   streams only: no receiver is ever tuned, no receiver watchdog; a favorite without a working IPTV
   source answers with the last provider refusal or 503). A role change takes effect after restarting the container.
-- **Peers** – other instances (`id site url`, ≤ 16); **Check peers** calls each peer's
-  `/api/node/info` with the shared token (3 s timeout, no redirects) and shows reachability,
-  role, version and latency.
-- **Sites** – client networks per site (`site cidr …`, ≤ 16 sites × 32 networks); the most specific
+- **Peers** – other instances (ID, site, URL; ≤ 16), shown as a collapsible list like the IPTV
+  providers: the collapsed row is an overview, expanding it shows the fields and **Remove**;
+  **+ Add peer** appends one. **Check peers** calls each peer's `/api/node/info` with the shared
+  token (3 s timeout, no redirects) and shows reachability, role, version and latency in the row.
+- **Sites** – client networks per site (one CIDR per line; ≤ 16 sites × 32 networks), same
+  collapsible list (overview: name · number of networks); the most specific
   match determines a client's site (used by the upcoming source routing).
 - **Peer token** – 32–256 printable characters, identical on all nodes, write-only (never returned
   or logged). `E2PROXY_NODE_TOKEN` overrides the stored token (e.g. from Azure Key Vault on the VM).

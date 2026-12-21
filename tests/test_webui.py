@@ -1216,7 +1216,8 @@ def test_node_tab_roundtrips_peers_and_sites(tmp_path):
     js = re.search(r"<script>(.*?)</script>", node_ui.SETTINGS_JS, re.S).group(1)
     harness = js + r"""
 const els = {};
-global.document = {getElementById: id => els[id] || (els[id] = {style: {}, value: '', textContent: '', innerHTML: ''})};
+global.document = {getElementById: id => els[id] || (els[id] = {style: {}, value: '', textContent: '', innerHTML: ''}),
+                   querySelectorAll: () => []};
 global.fetch = () => new Promise(() => {});
 nodeRender({id: 'wien', site: 'wien', role: 'sat', has_token: true, token_from_env: false, client_site: 'pc',
   peers: [{id: 'vm', site: 'azure', url: 'http://10.203.20.1:8888'}, {id: 'pc', site: '', url: 'http://h'}],
@@ -1225,7 +1226,13 @@ syncRender({configured: true, enabled: true, initialized: true, last_tick: 1, la
   peers: [{id: 'vm', status: 'error', error: 'timeout'}],
   conflicts: [{time: 1, domain: 'favorites', item: 'fav/<x>', winner: 'vm', loser: 'wien', value: '<b>'},
               {time: 2, domain: 'iptv', item: 'provider/p', winner: 'vm', loser: 'wien', value: null}]});
-console.log(JSON.stringify({parsed: nodeParse(), clear: els['node-clear'].style.display,
+const listsBefore = els['node-peer-list'].innerHTML + els['node-site-list'].innerHTML;
+const parsed = nodeParse();
+nodeAdd('site'); nodeSet('site', 1, 'name', ' porto '); nodeSet('site', 1, 'nets', '10.1.0.0/24\n 10.2.0.0/24,10.3.0.0/24');
+nodeAdd('peer'); nodeSet('peer', 2, 'id', 'pc2'); nodeSet('peer', 2, 'url', 'http://x');
+nodeAdd('peer'); nodeRemove('peer', 0);
+console.log(JSON.stringify({parsed: parsed, edited: nodeParse(), lists: listsBefore, sum: els['node-site-sum-1'].innerHTML,
+                            clear: els['node-clear'].style.display,
                             site: els['node-client-site'].textContent, mode: els['sync-mode-row'].style.display,
                             peers: els['sync-peer-table'].innerHTML, conflicts: els['sync-conflict-table'].innerHTML}));
 """
@@ -1239,6 +1246,12 @@ console.log(JSON.stringify({parsed: nodeParse(), clear: els['node-clear'].style.
         {"id": "vm", "site": "azure", "url": "http://10.203.20.1:8888"}, {"id": "pc", "site": "", "url": "http://h"}],
         "sites": {"pc": ["192.168.188.0/24", "10.203.10.2/32"]},
         "sync": True, "sync_mode": "seed", "local_profiles": ["Pi", "TV"]}
+    assert out["lists"].count('class="provider-row"') == 3 and "<details" in out["lists"] and " open" not in out["lists"]
+    assert "10.203.20.1:8888" in out["lists"] and "2 networks" in out["lists"]
+    assert out["edited"]["peers"] == [{"id": "pc", "site": "", "url": "http://h"}, {"id": "pc2", "site": "", "url": "http://x"}]
+    assert out["edited"]["sites"] == {"pc": ["192.168.188.0/24", "10.203.10.2/32"],
+                                      "porto": ["10.1.0.0/24", "10.2.0.0/24", "10.3.0.0/24"]}
+    assert "porto" in out["sum"] and "3" in out["sum"]
     assert out["clear"] == "" and out["site"] == "pc"
     assert out["mode"] == "none" and "timeout" in out["peers"]
     assert "&lt;b&gt;" in out["conflicts"] and "<b>" not in out["conflicts"] and "•••" in out["conflicts"]
