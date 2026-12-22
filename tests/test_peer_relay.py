@@ -238,6 +238,25 @@ def test_sat_node_fetches_iptv_from_iptv_peer(server, peers, iptv_local):
     assert not wien.streams and not iptv_local
 
 
+def test_relayed_iptv_counts_as_watching_but_recordings_do_not(server, peers, iptv_local, monkeypatch):
+    make, configure = peers
+    cloud = make("cloud", role="iptv")
+    configure("both", [(cloud, "")])
+    booked = []
+    monkeypatch.setattr(http_proxy, "record_usage_session",
+                        lambda ref, name, **kw: booked.append((ref, kw["source"], kw["bytes_sent"])))
+    recording = server + "/stream?source_role=record&ref=" + urllib.parse.quote(IPTV_REF)
+    with urllib.request.urlopen(recording, timeout=10) as response:
+        assert response.read() == b"TS from cloud"
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(cloud.streams[0][0]).query)
+    assert query["source_role"] == ["record"]
+    assert _iptv(server) == (200, b"TS from cloud")
+    deadline = time.time() + 5
+    while not booked and time.time() < deadline:
+        time.sleep(0.02)
+    assert booked == [(IPTV_REF, "IPTV (/stream, via IPTV-Knoten)", len(b"TS from cloud"))]
+
+
 def test_iptv_peer_refusal_skips_local_provider(server, peers, iptv_local):
     make, configure = peers
     cloud = make("cloud", role="iptv", status=503)

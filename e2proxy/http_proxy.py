@@ -114,6 +114,7 @@ from e2proxy.usage import (
     build_usage_report,
     classify_endpoint,
     note_endpoint,
+    client_of,
     record_usage_session,
     reset_usage_stats,
 )
@@ -252,7 +253,8 @@ def _serve_iptv_stream(handler, service_ref, profile=None):
         handler.iptv_relay_outcome = ""
         served = _serve_shared_iptv(
             handler, "relay:" + service_ref,
-            lambda: peer_relay.open_iptv(service_ref, client_ip, node.site_for_ip(client_ip)),
+            lambda: peer_relay.open_iptv(service_ref, client_ip, node.site_for_ip(client_ip),
+                                         recording=_is_recording(handler)),
             profile, service_ref, name=_iptv_name(handler, service_ref))
         if served is not None:
             return served
@@ -270,6 +272,36 @@ def _serve_iptv_stream(handler, service_ref, profile=None):
     if not provider or not item:
         return False
     return _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile)
+
+
+def _is_recording(handler):
+    """True for the recorder's own ffmpeg, which must not count as watching."""
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(getattr(handler, "path", "")).query)
+    return query.get("source_role") == ["record"]
+
+
+class _DeliveryMeter:
+    """Bytes and start time of one delivered IPTV live stream, booked when it ends."""
+
+    def __init__(self):
+        self.started = None
+        self.bytes = 0
+
+    def add(self, size):
+        if self.started is None:
+            self.started = time.time()
+        self.bytes += size
+
+    def book(self, handler, key, name, profile):
+        if self.started is None or _is_recording(handler):
+            return
+        relayed = key.startswith("relay:")
+        via = "/stream" if getattr(handler, "path", "").startswith("/stream") else "OpenWebif"
+        record_usage_session(
+            key.removeprefix("relay:"), name, profile=(profile or {}).get("label", ""),
+            source=f"IPTV ({via}{', via IPTV-Knoten' if relayed else ''})",
+            started_ts=self.started, duration_sec=time.time() - self.started,
+            bytes_sent=self.bytes, **client_of(handler))
 
 
 class _SubscriptionReader:
@@ -314,6 +346,7 @@ def _serve_shared_iptv(handler, key, opener, profile, label, name=""):
     transcode = bool(profile) and profile.get("codec") != "pass"
     # Only real re-encoding (VP8/x264) needs the single transcode slot; a remux is cheap.
     heavy = transcode and profile.get("codec") not in _REMUX_CODECS
+    meter = _DeliveryMeter()
     if heavy and not _acquire_iptv_transcode(handler.client_address[0]):
         log.info("IPTV transcoder busy, trying next source", extra={"component": "iptv"})
         _note_iptv_failure(handler, 503, "IPTV transcoder busy")
@@ -344,7 +377,7 @@ def _serve_shared_iptv(handler, key, opener, profile, label, name=""):
                 return True
             if transcode and not heavy:
                 return _transcode_iptv_stream(handler, _SubscriptionReader(subscription),
-                                              profile, label)
+                                              profile, label, meter=meter)
             if transcode:
                 def kill():
                     subscription.close()
@@ -361,7 +394,7 @@ def _serve_shared_iptv(handler, key, opener, profile, label, name=""):
                     _iptv_transcode_owner.update(owner)
                 try:
                     return _transcode_iptv_stream(handler, _SubscriptionReader(subscription),
-                                                  profile, label, owner=owner)
+                                                  profile, label, owner=owner, meter=meter)
                 finally:
                     with _iptv_transcode_lock:
                         if _iptv_transcode_owner.get("kill") is kill:
@@ -374,12 +407,14 @@ def _serve_shared_iptv(handler, key, opener, profile, label, name=""):
             try:
                 for chunk in subscription:
                     handler.wfile.write(chunk)
+                    meter.add(len(chunk))
             except (OSError, stream_share.SharedStreamError):
                 pass
         finally:
             if handle:
                 lease.detach(handle)
             subscription.close()
+            meter.book(handler, key, name, profile if transcode else None)
         return True
     finally:
         if heavy:
@@ -421,7 +456,7 @@ def _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile):
     return _serve_shared_iptv(handler, hub_key, open_upstream, profile, provider_id, name=name)
 
 
-def _transcode_iptv_stream(handler, response, profile, provider_id, owner=None):
+def _transcode_iptv_stream(handler, response, profile, provider_id, owner=None, meter=None):
     """Feed ffmpeg through a pipe so provider credentials never enter its arguments."""
     try:
         # A remux only needs the H.264 parameter sets: a short probe starts in ~1-2 s
@@ -462,6 +497,7 @@ def _transcode_iptv_stream(handler, response, profile, provider_id, owner=None):
     feeder = threading.Thread(target=feed, daemon=True, name="iptv-transcode-input")
     feeder.start()
     ended_on_eof = False
+    meter = meter or _DeliveryMeter()
     try:
         ready, _, _ = select.select([proc.stdout], [], [], 45)
         first = proc.stdout.read(64 * 1024) if ready else b""
@@ -476,6 +512,7 @@ def _transcode_iptv_stream(handler, response, profile, provider_id, owner=None):
         handler.send_header("Connection", "close")
         handler.end_headers()
         handler.wfile.write(first)
+        meter.add(len(first))
         while True:
             ready, _, _ = select.select([proc.stdout], [], [], 45)
             if not ready:
@@ -487,6 +524,7 @@ def _transcode_iptv_stream(handler, response, profile, provider_id, owner=None):
                 ended_on_eof = True
                 break
             handler.wfile.write(data)
+            meter.add(len(data))
     except (BrokenPipeError, ConnectionResetError, OSError):
         pass
     finally:

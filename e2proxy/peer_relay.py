@@ -144,9 +144,12 @@ class PeerStream:
         self._conn.close()
 
 
-def open_iptv(service_ref, client_ip="", site=""):
+def open_iptv(service_ref, client_ip="", site="", recording=False):
     """Open one IPTV live stream from a peer with role ``iptv`` or raise ``RelayError``."""
     outcome, status, message = NO_PEER, None, ""
+    query = {"ref": service_ref}
+    if recording:
+        query["source_role"] = "record"  # keeps recordings out of the peer's usage statistics
     data, secret = node.settings(), node.token()
     peers = data["peers"] if secret else []
     if site:
@@ -160,7 +163,7 @@ def open_iptv(service_ref, client_ip="", site=""):
         if role not in IPTV_ROLES:
             continue
         try:
-            conn, response = _open_stream(peer, secret, {"ref": service_ref}, client_ip)
+            conn, response = _open_stream(peer, secret, query, client_ip)
         except (OSError, http.client.HTTPException) as error:
             log.warning("IPTV relay: peer %s unreachable: %s", peer["id"], error,
                         extra={"component": "iptv"})

@@ -94,6 +94,12 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v9.11</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-22</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Nutzungs-Auswertung für IPTV.</b> Einstellungen → Auswertung zeigt jetzt auch IPTV: Sehdauer, Verteilung auf Live-TV/Serien/Filme sowie die meistgeschauten IPTV-Sender, Serien (mit zuletzt gesehener Folge) und Filme. Bisherige Werte bleiben als SAT erhalten. Aufnahmen, Größenprüfungen und Zugriffe unter einer Minute (Filme/Serien, z.B. Bibliotheks-Scans) zählen nicht. Leitet das Xtream-Gateway direkt zum Anbieter um, ist diese Nutzung nicht messbar – die Seite weist darauf hin. Grund: bisher wurde nur der SAT-Konsum erfasst.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v9.10</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-21</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Direkt-Stream in der WebUI.</b> Der Browser-Player spielt H.264-Sender jetzt zuerst direkt: das Video wird ohne Neucodierung in fragmentiertes MP4 umverpackt, nur der Ton wird zu AAC (eingebautes Profil <code>web-direct</code>). Start in ~1–3 s statt ~13 s, kaum CPU, kein Transcoder-Slot. Kann der Browser das nicht oder startet der Direkt-Stream nicht, fällt der Player automatisch auf das gewählte Transcodier-Profil zurück („Direkt nicht abspielbar – transcodiere…“). Abgespielt wird über Media Source Extensions mit Puffer: Start ab 4 s Vorrat, bei Leerlauf kurz pausieren und 4 s nachladen, bei mehr als 45 s Rückstand mit 1,05-facher Geschwindigkeit zum Live-Punkt aufholen. Grund: auf dem Pi brauchte die VP8-Transcodierung ~13 s bis zum ersten Bild, auf der VM erreichte sie nur ~1,4 statt der nötigen 2,9 Mbit/s – der Stream ruckelte und brach ab; ein einfaches MP4 im Video-Element blieb in Chrome alle paar Sekunden stehen, obwohl genug Daten (≈ 8 statt 5,4 Mbit/s) ankamen.</div>

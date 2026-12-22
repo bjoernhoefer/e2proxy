@@ -897,7 +897,39 @@ def _send_file_head(handler, entry):
     handler.end_headers()
 
 
-def _proxy_file(handler, entry, record=True):
+def describe_item(provider_id, kind, item_id, series_id=""):
+    """Title for the usage report; episodes are grouped under their series.
+
+    Returns ``{"id", "name", "episode"}`` from the selection, else the catalogue.
+    """
+    episode = ""
+    with closing(_db()) as db:
+        if kind == "episode":
+            row = db.execute(
+                "SELECT series_id,name,season,episode FROM episodes WHERE provider=? AND episode_id=?",
+                (provider_id, item_id)).fetchone()
+            if row:
+                series_id = row[0]
+                episode = f"S{row[2]:02d}E{row[3]:02d} – {row[1]}"
+            if not series_id:
+                return {"id": "episode-" + item_id, "name": "", "episode": ""}
+            item_id = series_id
+        name_kind, table, column, catalog_kind = (
+            ("movie", "movies", "item_id", "movies") if kind == "movie"
+            else ("series", "series_rules", "series_id", "series"))
+        row = (db.execute("SELECT name FROM display_names WHERE provider=? AND kind=? AND item_id=?",
+                          (provider_id, name_kind, item_id)).fetchone()
+               or db.execute(f"SELECT name FROM {table} WHERE provider=? AND {column}=?",
+                             (provider_id, item_id)).fetchone())
+    if not row:
+        with closing(iptv_catalog._db()) as catalog:
+            row = catalog.execute(
+                "SELECT name FROM items WHERE provider=? AND kind=? AND item_id=?",
+                (provider_id, catalog_kind, item_id)).fetchone()
+    return {"id": item_id, "name": row[0] if row else "", "episode": episode}
+
+
+def _proxy_file(handler, entry, record=True, source="Plex (plexfs)"):
     provider = iptv.get_provider(entry.provider)
     if not provider:
         _send_simple(handler, "GET", 404, "Not found")
@@ -916,8 +948,8 @@ def _proxy_file(handler, entry, record=True):
         _send_simple(handler, "GET", 503, "IPTV VOD stream limit reached",
                      (("Retry-After", "5"),))
         return
-    from e2proxy import iptv_pool, iptv_stream
-    connection = handler.connection
+    from e2proxy import iptv_pool, iptv_stream, usage
+    connection, session, sent = handler.connection, None, 0
     try:
         lease = iptv_pool.acquire(provider, ("vod",) + key, entry.kind, entry.item_id,
                                   consumer=iptv_pool.consumer_from(handler),
@@ -961,8 +993,11 @@ def _proxy_file(handler, entry, record=True):
             handler.send_header("Cache-Control", "no-store")
             handler.send_header("Connection", "close")
             handler.end_headers()
+            session = usage.begin_vod(entry.provider, entry.kind, entry.item_id, entry.series_id,
+                                      source=source, **usage.client_of(handler))
             while chunk := response.read1(64 * 1024):
                 handler.wfile.write(chunk)
+                sent += len(chunk)
         except (BrokenPipeError, ConnectionResetError):
             pass
         except OSError as error:
@@ -973,6 +1008,8 @@ def _proxy_file(handler, entry, record=True):
     finally:
         lease.release()
         _release(token)
+        if session:
+            usage.end_vod(session, sent)
 
 
 def _listing_html(url_path, directory):
@@ -1081,7 +1118,9 @@ def serve_preview(handler, params):
     if not re.fullmatch(r"[a-z0-9]{1,10}", extension):
         _send_simple(handler, "GET", 404, "No supported stream format")
         return
-    _proxy_file(handler, _File(provider_id, kind, "", item_id, extension, 0, 0), record=False)
+    series_id = arg("series") if _id(arg("series")) else ""
+    _proxy_file(handler, _File(provider_id, kind, series_id, item_id, extension, 0, 0),
+                record=False, source="WebUI-Vorschau")
 
 
 def _record_probe(provider_id, kind, item_id, error):

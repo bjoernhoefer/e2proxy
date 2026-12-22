@@ -1180,7 +1180,7 @@ def test_iptv_web_player_uses_selected_profile(server, iptv_store, monkeypatch):
         monkeypatch.setattr(http_proxy, "get_transcode_profile", lambda name: {"codec": "vp8"})
         seen = []
 
-        def transcode(handler, response, profile, provider_id, owner=None):
+        def transcode(handler, response, profile, provider_id, owner=None, meter=None):
             seen.append((response.read(), profile, provider_id))
             handler.send_text("converted", 200)
             return True
