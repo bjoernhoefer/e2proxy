@@ -179,6 +179,7 @@ from e2proxy import peer_relay
 from e2proxy import sync  # noqa: F401  registers config sync routes (inert until enabled)
 
 _iptv_transcode_slot = threading.BoundedSemaphore(1)
+_REMUX_CODECS = ("fmp4", "remux", "remux-ac3")
 _iptv_transcode_owner = {}  # client IP and kill() of the running IPTV transcode
 _iptv_transcode_lock = threading.Lock()
 
@@ -311,7 +312,9 @@ def _serve_shared_iptv(handler, key, opener, profile, label, name=""):
     from e2proxy import iptv_pool, stream_share
 
     transcode = bool(profile) and profile.get("codec") != "pass"
-    if transcode and not _acquire_iptv_transcode(handler.client_address[0]):
+    # Only real re-encoding (VP8/x264) needs the single transcode slot; a remux is cheap.
+    heavy = transcode and profile.get("codec") not in _REMUX_CODECS
+    if heavy and not _acquire_iptv_transcode(handler.client_address[0]):
         log.info("IPTV transcoder busy, trying next source", extra={"component": "iptv"})
         _note_iptv_failure(handler, 503, "IPTV transcoder busy")
         return False
@@ -339,6 +342,9 @@ def _serve_shared_iptv(handler, key, opener, profile, label, name=""):
                     any(kind in content_type for kind in ("json", "xml", "html", "mpegurl"))):
                 handler.send_text("Provider returned an invalid stream", 502)
                 return True
+            if transcode and not heavy:
+                return _transcode_iptv_stream(handler, _SubscriptionReader(subscription),
+                                              profile, label)
             if transcode:
                 def kill():
                     subscription.close()
@@ -376,7 +382,7 @@ def _serve_shared_iptv(handler, key, opener, profile, label, name=""):
             subscription.close()
         return True
     finally:
-        if transcode:
+        if heavy:
             _iptv_transcode_slot.release()
 
 
@@ -418,7 +424,11 @@ def _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile):
 def _transcode_iptv_stream(handler, response, profile, provider_id, owner=None):
     """Feed ffmpeg through a pipe so provider credentials never enter its arguments."""
     try:
-        cmd, content_type = build_ffmpeg_cmd(None, "", profile, input_url="pipe:0")
+        # A remux only needs the H.264 parameter sets: a short probe starts in ~1-2 s
+        # instead of waiting for the default 15 s analysis window.
+        probe = (5_000_000, 3_000_000) if profile.get("codec") in _REMUX_CODECS else (None, None)
+        cmd, content_type = build_ffmpeg_cmd(None, "", profile, probesize=probe[0],
+                                             analyzeduration=probe[1], input_url="pipe:0")
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, bufsize=0)
         if owner is not None:

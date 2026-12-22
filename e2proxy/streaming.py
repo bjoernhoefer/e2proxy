@@ -394,6 +394,14 @@ def build_ffmpeg_cmd(rid, service_ref, tp, probesize=None, analyzeduration=None,
         ]
         fmt = ["-f", "mpegts"]
 
+    elif codec == "fmp4":
+        # WebUI direct play: browsers decode H.264 themselves; only the container
+        # (TS → fragmented MP4) and the audio (MP2/AC3 → AAC) change. Cheap enough
+        # for a Pi; sources the browser cannot decode fall back to a transcode.
+        video_args = ["-c:v", "copy"]
+        audio_args = ["-c:a", "aac", "-b:a", abitrate, "-ac", "2", "-ar", "48000"]
+        fmt = ["-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof"]
+
     elif codec == "h264":
         video_args = [
             "-c:v", "libx264",
@@ -435,7 +443,7 @@ def build_ffmpeg_cmd(rid, service_ref, tp, probesize=None, analyzeduration=None,
     else:
         raise ValueError(f"Unbekannter Codec: {codec}")
 
-    content_type = "video/webm" if container == "webm" else "video/mp2t"
+    content_type = {"webm": "video/webm", "mp4": "video/mp4"}.get(container, "video/mp2t")
     return base + video_args + audio_args + fmt + ["-"], content_type
 
 

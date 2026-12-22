@@ -171,8 +171,18 @@ def is_receiver_usable(r, purpose=None):
         return False
     return purpose == "record" or not is_receiver_locked(r)
 
+# Built-in browser profile of the WebUI player: H.264 is copied, audio becomes AAC
+# and fragmented MP4 lets browsers start at the next keyframe without re-encoding.
+WEB_DIRECT_PROFILE = "web-direct"
+BUILTIN_TRANSCODE_PROFILES = {
+    WEB_DIRECT_PROFILE: {"label": "Web direct (fMP4, video copy)", "codec": "fmp4",
+                         "container": "mp4", "abitrate": "128k"},
+}
+
+
 def get_transcode_profile(name):
-    return get_config().get("transcode_profiles", {}).get(name)
+    profile = get_config().get("transcode_profiles", {}).get(name)
+    return profile or BUILTIN_TRANSCODE_PROFILES.get(name)
 
 def get_device_profile(name):
     return get_config().get("device_profiles", {}).get(name)

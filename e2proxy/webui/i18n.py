@@ -110,7 +110,7 @@ const I18N = {
     "sm.active_streams": "Active streams", "sm.no_active": "No active streams",
     "sm.source": "Source", "sm.viewers": "Viewers",
     "sm.stopped": "Stream stopped",
-    "main.reconnecting": "Stream stalled – reconnecting…", "main.stream_failed": "Stream could not be started",
+    "main.reconnecting": "Stream stalled – reconnecting…", "main.transcoding": "Direct play not possible – transcoding…", "main.stream_failed": "Stream could not be started",
     // Hauptseite
     "main.live_tv": "Live TV", "main.all_channels": "All Channels",
     "main.tuner_status": "Tuner Status", "main.free": "free", "main.busy": "busy",
@@ -520,7 +520,7 @@ const I18N = {
     "sm.active_streams": "Aktive Streams", "sm.no_active": "Keine aktiven Streams",
     "sm.source": "Quelle", "sm.viewers": "Zuschauer",
     "sm.stopped": "Stream beendet",
-    "main.reconnecting": "Stream hängt – verbinde neu…", "main.stream_failed": "Stream konnte nicht gestartet werden",
+    "main.reconnecting": "Stream hängt – verbinde neu…", "main.transcoding": "Direkt nicht abspielbar – transcodiere…", "main.stream_failed": "Stream konnte nicht gestartet werden",
     "main.live_tv": "Live TV", "main.all_channels": "Alle Sender",
     "main.tuner_status": "Tuner Status", "main.free": "frei", "main.busy": "belegt",
     "main.quick_record": "Schnellaufnahme", "main.duration_min": "Dauer (Min)",

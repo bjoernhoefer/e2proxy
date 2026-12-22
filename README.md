@@ -326,7 +326,15 @@ or with `iptv_relay` = `off`, a node behaves exactly like v9.7 (standalone-safe)
   immediately (before 9.9 a relayed channel could keep reading forever and block the account). A
   viewer more than 8 MiB behind (WireGuard, Pi transcoder) skips its backlog and continues live; it
   is disconnected only after more than 8 skips within 60 s. The WebUI player reconnects up to 3×
-  when playback stalls for 10 s.
+  when running playback stalls for 10 s; a start gets 15 s (direct) or 45 s (transcode) first.
+- **WebUI direct play (9.10):** browsers that play H.264/AAC MP4 first request the built-in profile
+  `web-direct`: video is copied into fragmented MP4, only audio becomes AAC 128k. It starts in
+  ~1–3 s, uses little CPU and does not occupy the WebUI transcode slot. If it fails to start
+  (e.g. MPEG-2 SAT SD), the player falls back to the selected transcoding profile. A SAT channel
+  relayed from a peer needs the peer on ≥ 9.10 for direct play. Chrome/Edge/Firefox/Safari ≥ 17
+  play it via Media Source Extensions with a jitter buffer (starts with ≥ 4 s buffered, pauses
+  and refills 4 s when it runs dry, drifts back to live at 1.05× when > 45 s behind, never
+  seeks); without MSE the browser plays the MP4 progressively (stutters in Chrome).
 - **Provider User-Agent:** client agents are forwarded, except HTTP-library agents
   (`Python-urllib`, `python-requests`, `Go-http-client`, …) or none, which become `e2proxy` – some
   providers (CandyCloud) answer them with 403.
@@ -648,7 +656,8 @@ times. A different destination must resolve to a public address; HTTPS-to-HTTP
 downgrades and redirect URL userinfo are rejected. The configured provider may
 use plain HTTP, which does not protect credentials or stream traffic on the network.
 The WebUI applies its selected transcoding profile to IPTV without occupying a
-SAT tuner; choose Web-SD or Web-HD rather than passthrough for browser playback.
+SAT tuner; choose Web-SD or Web-HD rather than passthrough for browser playback
+(used only when direct play – the built-in `web-direct` remux – is not possible).
 Plex, OpenWebif and recording requests retain their existing IPTV passthrough.
 Provider URLs are not passed to ffmpeg or logged. HLS playlists are not supported
 by this transport-stream path. Transcoding uses additional CPU and memory.
