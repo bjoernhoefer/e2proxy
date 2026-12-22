@@ -617,6 +617,14 @@ def check_transcode():
     t0 = time.time()
     r = subprocess.run(cmd, capture_output=True, timeout=60)
     assert r.returncode == 0 and len(r.stdout) > 10_000, r.stderr.decode()[-500:]
+    # WebUI direct play: the same TS remuxed to fragmented MP4 without re-encoding.
+    from e2proxy.config import WEB_DIRECT_PROFILE, get_transcode_profile
+    from e2proxy.streaming import build_ffmpeg_cmd
+    remux, ctype = build_ffmpeg_cmd(None, None, get_transcode_profile(WEB_DIRECT_PROFILE),
+                                    input_url="pipe:0")
+    m = subprocess.run(remux, input=r.stdout, capture_output=True, timeout=60)
+    assert ctype == "video/mp4" and m.returncode == 0 and m.stdout[4:8] == b"ftyp", \
+        m.stderr.decode()[-500:]
     return time.time() - t0
 
 

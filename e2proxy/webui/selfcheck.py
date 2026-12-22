@@ -254,7 +254,7 @@ _JS_GLOBALS = {
     "await", "delete", "void", "throw", "else", "do", "try", "finally", "case",
     "yield", "in", "of", "instanceof", "class", "extends", "super", "this", "async",
     # Built-ins
-    "Object", "Array", "String", "Number", "Boolean", "Math", "JSON", "Date",
+    "Object", "Array", "Uint8Array", "String", "Number", "Boolean", "Math", "JSON", "Date",
     "RegExp", "Error", "TypeError", "Promise", "Map", "Set", "WeakMap", "WeakSet",
     "Symbol", "BigInt", "Proxy", "Reflect", "Intl", "parseInt", "parseFloat",
     "isNaN", "isFinite", "encodeURIComponent", "decodeURIComponent", "encodeURI",

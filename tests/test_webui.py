@@ -673,7 +673,8 @@ window.onerror = message => { document.body.dataset.uiError = message; };
     && document.getElementById('toast').className.includes('error')
     && document.querySelector('#group-favorites .group-count').textContent === '1';
   rows[1].querySelector('.ch-name').click();
-  const webProfile = document.getElementById('player').getAttribute('src').includes('&web_player=1');
+  const webProfile = _watch.transcodeUrl.includes('&web_player=1')
+    && (!_watch.direct || _watch.url.includes('web_direct=1') || _watch.url.includes('web-direct'));
   document.body.dataset.uiResult = [already, added, notPlaying, failed, webProfile].join(',');
 })();
 </script>
@@ -742,11 +743,31 @@ showToast = (msg, type) => { window.toasts.push(type); realToast(msg, type); };
     && !document.getElementById('stream-modal').classList.contains('show');
   const row = document.createElement('div');
   row.dataset.ref = 'iptv%3Ap%3A1'; row.dataset.chname = 'Das Erste';
+  _directSupported = () => true;
+  const realLoad = _loadPlayer, loads = [];
+  _loadPlayer = url => { loads.push(url); realLoad(url); };
   startPlay(row);
   await new Promise(resolve => setTimeout(resolve, 60000));
   const src = document.getElementById('player').getAttribute('src');
-  const reconnected = src.includes('&retry=3') && window.toasts.includes('error');
-  document.body.dataset.uiResult = [listed, modal, stopped, reconnected].join(',');
+  // direct play is tried first; its failure falls back to the transcode without
+  // using a retry, then the transcode reconnects three times.
+  const reconnected = loads[0].includes('profile=web-direct') && !loads[1].includes('web-direct')
+    && !loads[1].includes('retry') && src.includes('&retry=3') && window.toasts.includes('error');
+  stopStream();
+  // A slow start is not a stall: direct gets 15 s, a transcode 45 s before a retry.
+  loads.length = 0;
+  _loadPlayer = url => { loads.push(url); _watch.started = false; _watch.loadedAt = Date.now(); };
+  startPlay(row);
+  await new Promise(resolve => setTimeout(resolve, 12000));
+  const waitDirect = loads.length === 1;
+  await new Promise(resolve => setTimeout(resolve, 18000));
+  const fellBack = loads.length === 2 && !loads[1].includes('web-direct');
+  await new Promise(resolve => setTimeout(resolve, 25000));
+  const waitTranscode = loads.length === 2;
+  await new Promise(resolve => setTimeout(resolve, 15000));
+  const slowStart = waitDirect && fellBack && waitTranscode && loads.length === 3
+    && loads[2].includes('&retry=1');
+  document.body.dataset.uiResult = [listed, modal, stopped, reconnected, slowStart].join(',');
 })().catch(error => { document.body.dataset.uiError = String(error); });
 </script>
 """
@@ -757,12 +778,12 @@ showToast = (msg, type) => { window.toasts.push(type); realToast(msg, type); };
     result = subprocess.run(
         [browser, "--headless", "--no-sandbox", "--disable-gpu",
          "--disable-dev-shm-usage", "--host-resolver-rules=MAP * ~NOTFOUND",
-         f"--user-data-dir={tmp_path / 'chrome'}", "--virtual-time-budget=120000",
+         f"--user-data-dir={tmp_path / 'chrome'}", "--virtual-time-budget=200000",
          "--dump-dom", page.as_uri()],
-        capture_output=True, text=True, timeout=60,
+        capture_output=True, text=True, timeout=90,
     )
     assert result.returncode == 0, result.stderr[-1500:]
-    assert 'data-ui-result="true,true,true,true"' in result.stdout, result.stdout[-3000:]
+    assert 'data-ui-result="true,true,true,true,true"' in result.stdout, result.stdout[-3000:]
 
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),

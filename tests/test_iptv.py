@@ -1153,7 +1153,7 @@ def test_stream_rejects_unsafe_redirects_without_disclosing_urls(monkeypatch, lo
 
 
 def test_iptv_web_player_uses_selected_profile(server, iptv_store, monkeypatch):
-    from e2proxy import http_proxy, iptv, iptv_catalog
+    from e2proxy import config, http_proxy, iptv, iptv_catalog
 
     class Provider(http_server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -1194,6 +1194,14 @@ def test_iptv_web_player_uses_selected_profile(server, iptv_store, monkeypatch):
         try:
             assert http(url + "&profile=Web-SD&web_player=1")[0] == 503
             assert http(url + "&profile=Web-SD") == (200, "transport stream")
+            # The WebUI direct-play remux is cheap and does not need the transcode slot.
+            monkeypatch.setattr(http_proxy, "get_device_profile", lambda name: None)
+            monkeypatch.setattr(http_proxy, "get_transcode_profile", config.get_transcode_profile)
+            assert http(url + "&profile=web-direct&web_player=1") == (200, "converted")
+            assert seen[-1][1]["codec"] == "fmp4"
+            monkeypatch.setattr(http_proxy, "get_device_profile",
+                                lambda name: {"transcode_profile": "web"})
+            monkeypatch.setattr(http_proxy, "get_transcode_profile", lambda name: {"codec": "vp8"})
         finally:
             http_proxy._iptv_transcode_slot.release()
         assert http(url + "&profile=Web-SD&web_player=1") == (200, "converted")

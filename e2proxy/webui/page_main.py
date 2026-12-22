@@ -282,7 +282,11 @@ function playChannel(btn) {{ startPlay(btn.closest('.channel-row')); }}
 
 // Live streams over WireGuard or a busy Pi transcoder can stall; the watchdog
 // reconnects when playback makes no progress instead of freezing silently.
+// The player first asks for the built-in "web-direct" profile (H.264 copied into
+// fragmented MP4, no re-encoding) and falls back to the selected transcode profile
+// when the browser cannot play it. Start-up gets its own, longer limit.
 const WATCHDOG_STALL_MS = 10000, WATCHDOG_MAX_RETRIES = 3;
+const DIRECT_START_MS = 15000, TRANSCODE_START_MS = 45000;
 let _watch = null;
 
 function _stopWatchdog() {{
@@ -290,17 +294,134 @@ function _stopWatchdog() {{
   _watch = null;
 }}
 
+function _directSupported() {{
+  const video = document.getElementById('player');
+  return !!(video.canPlayType && video.canPlayType('video/mp4; codecs="avc1.640028, mp4a.40.2"'));
+}}
+
+// Direct play is fed through Media Source Extensions: an endless progressive MP4
+// stutters in Chrome, and MSE lets the player keep a small jitter buffer. After a
+// stall it resumes only with LIVE_REBUFFER_S buffered instead of stopping again at
+// once. Browsers without MSE (older iOS) use the plain progressive URL.
+const LIVE_REBUFFER_S = 4, LIVE_MAX_LAG_S = 45, LIVE_KEEP_S = 30;
+const _MSE = window.ManagedMediaSource || window.MediaSource;
+let _mse = null;
+
+function _mseSupported() {{
+  return !!(_MSE && _MSE.isTypeSupported && _MSE.isTypeSupported('video/mp4; codecs="avc1.640028,mp4a.40.2"'));
+}}
+
+function _stopMse() {{
+  if (!_mse) return;
+  _mse.abort.abort();
+  URL.revokeObjectURL(_mse.objectUrl);
+  _mse = null;
+}}
+
+function _avcType(bytes) {{
+  for (let i = 0; i + 8 < bytes.length; i++) {{
+    if (bytes[i] === 0x61 && bytes[i + 1] === 0x76 && bytes[i + 2] === 0x63 && bytes[i + 3] === 0x43) {{
+      const hex = x => x.toString(16).padStart(2, '0');
+      return 'video/mp4; codecs="avc1.' + hex(bytes[i + 5]) + hex(bytes[i + 6]) + hex(bytes[i + 7]) + ',mp4a.40.2"';
+    }}
+  }}
+  return '';
+}}
+
+function _liveTick(state, sb) {{
+  const video = document.getElementById('player');
+  if (_mse !== state || !video.buffered.length) return;
+  const start = video.buffered.start(0), end = video.buffered.end(video.buffered.length - 1);
+  if (state.rebuffer) {{
+    if (end - Math.max(video.currentTime, start) < LIVE_REBUFFER_S) return;
+    state.rebuffer = false;
+    if (video.currentTime < start) video.currentTime = start;
+    document.getElementById('loading').classList.remove('show');
+    video.play().catch(() => {{}});
+  }} else {{
+    // No seeking (decoders choke on it): drift slowly towards the live edge instead.
+    video.playbackRate = end - video.currentTime > LIVE_MAX_LAG_S ? 1.05 : 1;
+  }}
+  if (!sb.updating && video.currentTime - start > LIVE_KEEP_S) sb.remove(0, video.currentTime - LIVE_KEEP_S / 2);
+}}
+
+function _loadMse(url) {{
+  const video = document.getElementById('player');
+  const ms = new _MSE();
+  const state = {{abort: new AbortController(), objectUrl: URL.createObjectURL(ms), rebuffer: true}};
+  _mse = state;
+  const fail = () => {{ if (_mse === state) {{ _stopMse(); _playerFailed(); }} }};
+  video.disableRemotePlayback = true;
+  video.oncanplay = null;
+  video.onwaiting = () => {{
+    if (_mse !== state || state.rebuffer || !video.buffered.length) return;
+    if (video.buffered.end(video.buffered.length - 1) - video.currentTime > 1) return; // decoder warm-up
+    state.rebuffer = true;
+    video.pause();
+  }};
+  video.src = state.objectUrl;
+  ms.addEventListener('sourceopen', async () => {{
+    try {{
+      const res = await fetch(url, {{signal: state.abort.signal}});
+      if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
+      const reader = res.body.getReader(), queue = [];
+      let sb = null, head = new Uint8Array(0);
+      const pump = () => {{ if (sb && !sb.updating && queue.length && _mse === state) sb.appendBuffer(queue.shift()); }};
+      for (;;) {{
+        const {{value, done}} = await reader.read();
+        if (done || _mse !== state) break;
+        if (sb) {{
+          queue.push(value);
+          if (queue.length > 400) throw new Error('player too slow');
+          pump();
+          continue;
+        }}
+        const joined = new Uint8Array(head.length + value.length);
+        joined.set(head); joined.set(value, head.length); head = joined;
+        const type = _avcType(head);
+        if (!type) {{ if (head.length > 2000000) throw new Error('no H.264'); continue; }}
+        if (!_MSE.isTypeSupported(type)) throw new Error('unsupported ' + type);
+        sb = ms.addSourceBuffer(type);
+        sb.mode = 'sequence'; // ignore provider/relay timestamp jumps
+        sb.addEventListener('updateend', () => {{ _liveTick(state, sb); pump(); }});
+        sb.addEventListener('error', fail);
+        queue.push(head);
+        pump();
+      }}
+      fail(); // the live stream ended: reconnect
+    }} catch (e) {{ fail(); }}
+  }}, {{once: true}});
+}}
+
+function _playerFailed() {{
+  if (_watch && _watch.direct && !_watch.started) {{ _fallbackTranscode(); return; }}
+  if (_watch && _reconnect('error')) return;
+  document.getElementById('loading').classList.remove('show');
+  showToast(t('main.stream_failed'), 'error');
+}}
+
 function _loadPlayer(url) {{
   const video = document.getElementById('player');
+  _stopMse();
+  if (_watch) {{ _watch.started = false; _watch.loadedAt = Date.now(); }}
   video.style.display = 'block';
-  video.src = url;
-  video.oncanplay = () => {{ document.getElementById('loading').classList.remove('show'); video.play().catch(()=>{{}}); }};
+  video.onwaiting = null;
   video.onerror = () => {{
     if (!video.src || video.src === window.location.href) return; // Stop wurde gedrückt
-    if (_watch && _reconnect('error')) return;
-    document.getElementById('loading').classList.remove('show');
-    showToast(t('main.stream_failed'), 'error');
+    _stopMse();
+    _playerFailed();
   }};
+  if (_watch && _watch.direct && _mseSupported()) {{ _loadMse(url); return; }}
+  video.src = url;
+  video.oncanplay = () => {{ document.getElementById('loading').classList.remove('show'); video.play().catch(()=>{{}}); }};
+}}
+
+function _fallbackTranscode() {{
+  _watch.direct = false;
+  _watch.url = _watch.transcodeUrl;
+  document.getElementById('loading').classList.add('show');
+  document.getElementById('loading-text').textContent = t('main.transcoding');
+  _loadPlayer(_watch.url);
 }}
 
 function _reconnect(reason) {{
@@ -309,7 +430,6 @@ function _reconnect(reason) {{
     return false;
   }}
   _watch.retries += 1;
-  _watch.lastProgress = Date.now();
   document.getElementById('loading').classList.add('show');
   document.getElementById('loading-text').textContent = t('main.reconnecting') + ' (' + _watch.retries + '/' + WATCHDOG_MAX_RETRIES + ')';
   showToast(t('main.reconnecting'), 'info');
@@ -317,33 +437,42 @@ function _reconnect(reason) {{
   return true;
 }}
 
-function _startWatchdog(url) {{
+function _startWatchdog(directUrl, transcodeUrl) {{
   _stopWatchdog();
   const video = document.getElementById('player');
-  _watch = {{url, retries: 0, lastProgress: Date.now(), lastTime: -1, stableSince: 0}};
+  const direct = !!directUrl;
+  _watch = {{url: direct ? directUrl : transcodeUrl, transcodeUrl, direct, retries: 0,
+            started: false, loadedAt: Date.now(), lastProgress: 0, lastTime: -1, stableSince: 0}};
   video.ontimeupdate = () => {{
     if (!_watch || video.currentTime === _watch.lastTime) return;
     _watch.lastTime = video.currentTime;
     _watch.lastProgress = Date.now();
+    _watch.started = true;
     if (!_watch.stableSince) _watch.stableSince = Date.now();
     if (_watch.retries && Date.now() - _watch.stableSince > 60000) _watch.retries = 0;
   }};
   _watch.timer = setInterval(() => {{
-    if (!_watch || video.paused && video.readyState >= 2) return; // user pause
-    if (Date.now() - _watch.lastProgress > WATCHDOG_STALL_MS) {{
-      _watch.stableSince = 0;
-      if (!_reconnect('stall')) {{
-        document.getElementById('loading').classList.remove('show');
-        showToast(t('main.stream_failed'), 'error');
-      }}
+    if (!_watch || video.paused && video.readyState >= 2 && !(_mse && _mse.rebuffer)) return; // user pause
+    const now = Date.now();
+    if (!_watch.started) {{
+      if (now - _watch.loadedAt <= (_watch.direct ? DIRECT_START_MS : TRANSCODE_START_MS)) return;
+      if (_watch.direct) {{ _fallbackTranscode(); return; }}
+    }} else if (now - _watch.lastProgress <= WATCHDOG_STALL_MS) return;
+    _watch.stableSince = 0;
+    if (!_reconnect('stall')) {{
+      document.getElementById('loading').classList.remove('show');
+      showToast(t('main.stream_failed'), 'error');
     }}
   }}, 2000);
+  _loadPlayer(_watch.url);
 }}
 
 function startPlay(row) {{
   const ref = row.dataset.ref;
   const name = row.dataset.chname;
-  const url = getStreamUrl(ref, name) + '&web_player=1';
+  const transcodeUrl = getStreamUrl(ref, name) + '&web_player=1';
+  const directUrl = _directSupported() ? PROXY + '/stream?ref=' + ref + '&profile=web-direct'
+    + (name ? '&name=' + encodeURIComponent(name) : '') + '&web_player=1' : '';
   if (activeRow) activeRow.classList.remove('active');
   row.classList.add('active');
   activeRow = row;
@@ -353,8 +482,7 @@ function startPlay(row) {{
   document.getElementById('btn-stop').style.display = 'inline-block';
   document.getElementById('loading').classList.add('show');
   document.getElementById('loading-text').textContent = 'Zappt & verbindet…';
-  _loadPlayer(url);
-  _startWatchdog(url);
+  _startWatchdog(directUrl, transcodeUrl);
 }}
 
 document.getElementById('channel-list').addEventListener('click', e => {{
@@ -364,6 +492,7 @@ document.getElementById('channel-list').addEventListener('click', e => {{
 
 function stopStream() {{
   _stopWatchdog();
+  _stopMse();
   const v = document.getElementById('player');
   v.pause(); v.src = '';
   v.style.display = 'none';
