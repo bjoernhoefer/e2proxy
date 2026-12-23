@@ -902,16 +902,22 @@ IPTV is reported separately (since v9.11): watch time, the split between live TV
 movies, and the most watched IPTV channels, series and movies (episodes are grouped under their
 series). Values recorded before v9.11 are kept and count as SAT. How it is measured:
 - **Live TV** counts from the first delivered byte until the stream ends (from 5 s). Recordings
-  do not count.
+  by e2proxy itself do not count; an external DVR (Plex, Jellyfin) looks like a viewer and does.
+  Channels with the same display name are merged.
 - **Movies/series** (Xtream gateway in `proxy` mode, plexfs, WebUI preview): all requests of one
-  client for the same title form one session. The time with an open transfer plus gaps of up to
-  2 min counts, from 60 s; size probes and short library scans do not. This is delivery time: a
+  client for the same title form one session. The time data flows plus gaps of up to
+  2 min counts, from 60 s and 8 MiB; size probes and short library scans do not, and a paused
+  player adds at most 2 min. This is delivery time: a
   player that buffers a whole file quickly is undercounted, a longer media analysis by Plex or
   Jellyfin counts as watching.
 - With gateway delivery `redirect` (default) players fetch directly from the provider; e2proxy
   sees none of it. The report shows a hint, `proxy` makes this usage measurable.
 - Statistics are local to each node. IPTV relayed through an `iptv` node counts on both nodes – do
-  not add them up. The `iptv` node has the complete picture.
+  not add them up. The `iptv` node counts a relayed channel once, however many viewers share it
+  (the client that opened it decides whether it counts as a recording), and does not see live
+  streams, movies or series that another node fetches directly from the provider.
+- Live streams still open when e2proxy stops are not counted. A damaged `usage_stats.json` is kept
+  as `usage_stats.json.corrupt-<timestamp>`.
 
 ### WebUI internals (self-check + extraction boundary)
 

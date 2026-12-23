@@ -8,6 +8,7 @@ from e2proxy import usage
 from tests.test_iptv_vod import MEDIA, _preview, iptv_store, provider  # noqa: F401 - fixture
 
 SAT = "1:0:1:1:1:1:C00000:0:0:0:"
+MB10 = 10 * 1024 * 1024
 
 
 @pytest.fixture
@@ -26,9 +27,12 @@ def titles(monkeypatch):
         "episode": "" if kind == "movie" else f"E{item}"})
 
 
-def play(start, end, item="1", kind="movie", client="10.0.0.1", size=10):
+def play(start, end, item="1", kind="movie", client="10.0.0.1", size=MB10):
+    """Deliver ``size`` bytes per started minute between start and end."""
     session = usage.begin_vod("p", kind, item, client_ip=client, user_agent="VLC", now=start)
-    usage.end_vod(session, size, now=end)
+    for now in range(start, end, 60):
+        usage.progress_vod(session, size, now=now)
+    usage.end_vod(session, now=end)
 
 
 def test_old_totals_become_sat(store):
@@ -60,15 +64,116 @@ def test_range_requests_merge_into_one_session(store, titles):
     play(1100, 1160)   # 60 s gap is bridged
     play(1460, 1520)   # 300 s pause: same session, pause not counted
     movie, = usage.build_usage_report()["iptv"]["movies"]
-    assert (movie["sessions"], movie["seconds"], movie["bytes"]) == (1, 220, 30)
+    assert (movie["sessions"], movie["seconds"], movie["bytes"]) == (1, 220, 3 * MB10)
     play(3000, 3100)   # long pause: new session
     movie, = usage.build_usage_report()["iptv"]["movies"]
     assert (movie["sessions"], movie["seconds"]) == (2, 320)
 
 
+@pytest.mark.parametrize("gap, seconds", [(120, 320), (121, 200)])
+def test_gap_limit(store, titles, gap, seconds):
+    play(1000, 1100)
+    play(1100 + gap, 1200 + gap)
+    assert usage.build_usage_report()["iptv"]["seconds"] == seconds
+
+
+def test_paused_player_with_open_connection_is_capped(store, titles):
+    session = usage.begin_vod("p", "movie", "1", now=1000)
+    usage.progress_vod(session, MB10, now=1100)
+    usage.progress_vod(session, MB10, now=1100 + 3 * 3600)  # write blocked for three hours
+    usage.end_vod(session, now=1110 + 3 * 3600)
+    assert usage.build_usage_report()["iptv"]["seconds"] == 100 + 120 + 10
+
+
+def test_vod_is_written_by_the_flush_even_while_playing(store, titles):
+    session = usage.begin_vod("p", "movie", "1", now=time.time() - 100)
+    usage.progress_vod(session, MB10)
+    assert not store.exists()
+    usage.flush_usage_stats()
+    assert json.loads(store.read_text())["kinds"]["movie"]["sessions"] == 1
+    usage.end_vod(session)
+    assert usage.build_usage_report()["iptv"]["sessions"] == 1
+
+
+def test_reset_during_playback_starts_a_new_session(store, titles):
+    now = time.time()
+    session = usage.begin_vod("p", "movie", "1", now=now - 100)
+    usage.progress_vod(session, MB10, now=now)
+    usage.flush_usage_stats()
+    usage.reset_usage_stats()
+    usage.progress_vod(session, MB10, now=now + 90)
+    usage.end_vod(session, now=now + 90)
+    iptv = usage.build_usage_report()["iptv"]
+    assert iptv["sessions"] == 1 and iptv["bytes"] == MB10 and 88 <= iptv["seconds"] <= 90
+
+
+@pytest.mark.parametrize("kind, series, key", [
+    ("movie", "", "p:1"), ("episode", "7", "p:7"), ("episode", "", "p:episode-1")])
+def test_failed_title_lookup_keeps_watch_time(store, monkeypatch, kind, series, key):
+    from e2proxy import iptv_vod
+
+    def broken(*args):
+        raise OSError("database is locked")
+    monkeypatch.setattr(iptv_vod, "describe_item", broken)
+    session = usage.begin_vod("p", kind, "1", series, now=1000)
+    usage.progress_vod(session, MB10, now=1100)
+    usage.end_vod(session, now=1100)
+    bucket = usage.get_usage_snapshot()["movies" if kind == "movie" else "series"]
+    assert bucket[key]["seconds"] == 100
+
+
+def test_title_limit_drops_the_oldest(store, titles):
+    for item in range(usage._USAGE_MAX_TITLES + 1):
+        play(1_000_000 + item * 1000, 1_000_100 + item * 1000, item=str(item))
+    movies = usage.get_usage_snapshot()["movies"]
+    assert len(movies) <= 400 and "p:0" not in movies and f"p:{usage._USAGE_MAX_TITLES}" in movies
+
+
+def test_live_minimum_and_name_merge(store):
+    usage.record_usage_session("iptv:a:1", "News", duration_sec=4)
+    assert usage.build_usage_report()["iptv"]["sessions"] == 0
+    usage.record_usage_session("iptv:a:1", "News", duration_sec=5)
+    usage.record_usage_session("iptv:b:9", "News", duration_sec=5)
+    channel, = usage.build_usage_report()["iptv"]["channels"]
+    assert channel["sessions"] == 2
+
+
+def test_sat_total_survives_rollback_to_older_version(store, monkeypatch):
+    usage.record_usage_session(SAT, "ORF 1", duration_sec=600)
+    usage.record_usage_session("iptv:p:1", "News", duration_sec=60)
+    data = json.loads(store.read_text())
+    data["totals"]["seconds"] += 300  # v9.10 books SAT into the totals only
+    data["totals"]["sessions"] += 1
+    store.write_text(json.dumps(data))
+    monkeypatch.setattr(usage, "_usage", None)
+    report = usage.build_usage_report()
+    assert (report["sat"]["sessions"], report["sat"]["seconds"]) == (2, 900)
+    assert report["iptv"]["seconds"] == 60
+
+
+@pytest.mark.parametrize("content", ['{"totals": ', "[]"])
+def test_damaged_file_is_kept_aside(store, content):
+    store.write_text(content)
+    usage.record_usage_session(SAT, "ORF 1", duration_sec=60)
+    kept, = store.parent.glob("usage.json.corrupt-*")
+    assert kept.read_text() == content
+    assert json.loads(store.read_text())["totals"]["seconds"] == 60
+
+
+@pytest.mark.parametrize("settings, expected", [
+    ({"enabled": False, "delivery": "redirect"}, False),
+    ({"enabled": True, "delivery": "redirect"}, True),
+    ({"enabled": True, "delivery": "proxy"}, False)])
+def test_redirect_hint_follows_gateway_settings(store, monkeypatch, settings, expected):
+    from e2proxy import xtream_config
+    monkeypatch.setattr(xtream_config, "get_settings", lambda: settings)
+    assert usage.build_usage_report()["iptv"]["gateway_redirect"] is expected
+
+
 def test_parallel_requests_are_not_counted_twice(store, titles):
     first = usage.begin_vod("p", "movie", "1", now=1000)
     second = usage.begin_vod("p", "movie", "1", now=1010)
+    usage.progress_vod(second, MB10, now=1050)
     usage.end_vod(first, now=1090)
     usage.end_vod(second, now=1100)
     assert usage.build_usage_report()["iptv"]["seconds"] == 100
@@ -76,7 +181,8 @@ def test_parallel_requests_are_not_counted_twice(store, titles):
 
 def test_library_scan_does_not_count(store, titles):
     for item in range(50):
-        play(1000 + item, 1003 + item, item=str(item))
+        play(1000 + item, 1003 + item, item=str(item), size=100_000)
+        play(1100 + item, 1103 + item, item=str(item), size=100_000)  # second probe, gap bridged
     assert usage.build_usage_report()["totals"]["sessions"] == 0
 
 
@@ -96,6 +202,7 @@ def test_episodes_group_by_series_and_survive_restart(store, titles, monkeypatch
 def test_vod_delivery_books_title_and_ignores_probes(server, provider, store, monkeypatch):  # noqa: F811
     from e2proxy import iptv, iptv_vod
     monkeypatch.setattr(usage, "_VOD_MIN_SESSION_SEC", 0)
+    monkeypatch.setattr(usage, "_VOD_MIN_BYTES", 0)
     with iptv_vod._db() as db, db:
         db.execute("INSERT INTO episodes VALUES (?,?,?,?,?,?,?)",
                    (provider["id"], "7", "101", "Pilot", 1, 1, "mp4"))
@@ -111,7 +218,7 @@ def test_vod_delivery_books_title_and_ignores_probes(server, provider, store, mo
     report = usage.build_usage_report()
     series, = report["iptv"]["series"]
     assert (series["name"], series["last_episode"], series["bytes"]) == ("Demo Show", "S01E01 – Pilot", 4)
-    assert report["interfaces"][0]["name"] == "WebUI-Vorschau"
+    assert report["interfaces"][0]["name"] == "WebUI preview"
     assert account["password"] not in json.dumps(usage.get_usage_snapshot())
 
 
@@ -120,6 +227,7 @@ def test_vod_delivery_books_title_and_ignores_probes(server, provider, store, mo
     ("/1:0:1:0", "", ("IPTV (OpenWebif)", "10.0.0.5", "")),
     ("/stream?ref=x", "wien", ("IPTV (/stream)", "192.168.88.20", "e2proxy (wien)")),
     ("/stream?ref=x&source_role=record", "", None),
+    ("/stream?ref=x&preacquired=rx1", "", None),
 ])
 def test_live_meter_labels_and_skips_recordings(monkeypatch, path, relay, expected):
     import types

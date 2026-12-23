@@ -245,16 +245,17 @@ def test_relayed_iptv_counts_as_watching_but_recordings_do_not(server, peers, ip
     booked = []
     monkeypatch.setattr(http_proxy, "record_usage_session",
                         lambda ref, name, **kw: booked.append((ref, kw["source"], kw["bytes_sent"])))
-    recording = server + "/stream?source_role=record&ref=" + urllib.parse.quote(IPTV_REF)
-    with urllib.request.urlopen(recording, timeout=10) as response:
-        assert response.read() == b"TS from cloud"
+    for marker in ("source_role=record", "preacquired=rx1"):
+        recording = f"{server}/stream?{marker}&ref=" + urllib.parse.quote(IPTV_REF)
+        with urllib.request.urlopen(recording, timeout=10) as response:
+            assert response.read() == b"TS from cloud"
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(cloud.streams[0][0]).query)
     assert query["source_role"] == ["record"]
     assert _iptv(server) == (200, b"TS from cloud")
     deadline = time.time() + 5
     while not booked and time.time() < deadline:
         time.sleep(0.02)
-    assert booked == [(IPTV_REF, "IPTV (/stream, via IPTV-Knoten)", len(b"TS from cloud"))]
+    assert booked == [(IPTV_REF, "IPTV (/stream, via IPTV node)", len(b"TS from cloud"))]
 
 
 def test_iptv_peer_refusal_skips_local_provider(server, peers, iptv_local):

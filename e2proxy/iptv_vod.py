@@ -949,7 +949,7 @@ def _proxy_file(handler, entry, record=True, source="Plex (plexfs)"):
                      (("Retry-After", "5"),))
         return
     from e2proxy import iptv_pool, iptv_stream, usage
-    connection, session, sent = handler.connection, None, 0
+    connection, session = handler.connection, None
     try:
         lease = iptv_pool.acquire(provider, ("vod",) + key, entry.kind, entry.item_id,
                                   consumer=iptv_pool.consumer_from(handler),
@@ -997,7 +997,7 @@ def _proxy_file(handler, entry, record=True, source="Plex (plexfs)"):
                                       source=source, **usage.client_of(handler))
             while chunk := response.read1(64 * 1024):
                 handler.wfile.write(chunk)
-                sent += len(chunk)
+                usage.progress_vod(session, len(chunk))
         except (BrokenPipeError, ConnectionResetError):
             pass
         except OSError as error:
@@ -1009,7 +1009,7 @@ def _proxy_file(handler, entry, record=True, source="Plex (plexfs)"):
         lease.release()
         _release(token)
         if session:
-            usage.end_vod(session, sent)
+            usage.end_vod(session)
 
 
 def _listing_html(url_path, directory):
@@ -1120,7 +1120,7 @@ def serve_preview(handler, params):
         return
     series_id = arg("series") if _id(arg("series")) else ""
     _proxy_file(handler, _File(provider_id, kind, series_id, item_id, extension, 0, 0),
-                record=False, source="WebUI-Vorschau")
+                record=False, source="WebUI preview")
 
 
 def _record_probe(provider_id, kind, item_id, error):

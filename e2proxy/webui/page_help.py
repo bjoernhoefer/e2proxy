@@ -96,7 +96,7 @@ def build_help_ui():
         <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v9.11</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-22</span>
-          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Nutzungs-Auswertung für IPTV.</b> Einstellungen → Auswertung zeigt jetzt auch IPTV: Sehdauer, Verteilung auf Live-TV/Serien/Filme sowie die meistgeschauten IPTV-Sender, Serien (mit zuletzt gesehener Folge) und Filme. Bisherige Werte bleiben als SAT erhalten. Aufnahmen, Größenprüfungen und Zugriffe unter einer Minute (Filme/Serien, z.B. Bibliotheks-Scans) zählen nicht. Leitet das Xtream-Gateway direkt zum Anbieter um, ist diese Nutzung nicht messbar – die Seite weist darauf hin. Grund: bisher wurde nur der SAT-Konsum erfasst.</div>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Nutzungs-Auswertung für IPTV.</b> Einstellungen → Auswertung zeigt jetzt auch IPTV: Sehdauer, Verteilung auf Live-TV/Serien/Filme sowie die meistgeschauten IPTV-Sender, Serien (mit zuletzt gesehener Folge) und Filme. Bisherige Werte bleiben als SAT erhalten. Eigene Aufnahmen, Größenprüfungen und Zugriffe unter einer Minute (Filme/Serien, z.B. Bibliotheks-Scans) zählen nicht. Leitet das Xtream-Gateway direkt zum Anbieter um, ist diese Nutzung nicht messbar – die Seite weist darauf hin. Grund: bisher wurde nur der SAT-Konsum erfasst.</div>
         </div>
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">

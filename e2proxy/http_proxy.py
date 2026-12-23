@@ -277,7 +277,7 @@ def _serve_iptv_stream(handler, service_ref, profile=None):
 def _is_recording(handler):
     """True for the recorder's own ffmpeg, which must not count as watching."""
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(getattr(handler, "path", "")).query)
-    return query.get("source_role") == ["record"]
+    return query.get("source_role") == ["record"] or "preacquired" in query
 
 
 class _DeliveryMeter:
@@ -285,11 +285,13 @@ class _DeliveryMeter:
 
     def __init__(self):
         self.started = None
+        self.first = self.last = 0.0
         self.bytes = 0
 
     def add(self, size):
+        self.last = time.monotonic()
         if self.started is None:
-            self.started = time.time()
+            self.started, self.first = time.time(), self.last
         self.bytes += size
 
     def book(self, handler, key, name, profile):
@@ -299,8 +301,8 @@ class _DeliveryMeter:
         via = "/stream" if getattr(handler, "path", "").startswith("/stream") else "OpenWebif"
         record_usage_session(
             key.removeprefix("relay:"), name, profile=(profile or {}).get("label", ""),
-            source=f"IPTV ({via}{', via IPTV-Knoten' if relayed else ''})",
-            started_ts=self.started, duration_sec=time.time() - self.started,
+            source=f"IPTV ({via}{', via IPTV node' if relayed else ''})",
+            started_ts=self.started, duration_sec=self.last - self.first,
             bytes_sent=self.bytes, **client_of(handler))
 
 

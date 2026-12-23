@@ -1533,6 +1533,9 @@ window.fetch = async url => ({ok:true, json:async () => url === '/api/usage/stat
     el('usage-series').textContent.includes('Latest: S01E02 – Two'),
     el('usage-movies').textContent.includes('Unknown title'),
     el('usage-iptv-redirect').style.display === ''];
+  document.body.dataset.role = 'sat';  // relayed IPTV stays visible on a SAT node
+  shown.push([el('usage-card-iptv'), ...el('usage-totals').children]
+    .every(node => getComputedStyle(node).display !== 'none'));
   document.body.dataset.uiResult = shown.join(',');
 })().catch(error => { document.body.dataset.uiError = String(error); });
 </script>
@@ -1549,4 +1552,4 @@ window.fetch = async url => ({ok:true, json:async () => url === '/api/usage/stat
         capture_output=True, text=True, timeout=60,
     )
     assert result.returncode == 0, result.stderr[-1500:]
-    assert 'data-ui-result="true,true,true,true,true,true"' in result.stdout, result.stdout[-3000:]
+    assert 'data-ui-result="true,true,true,true,true,true,true"' in result.stdout, result.stdout[-3000:]

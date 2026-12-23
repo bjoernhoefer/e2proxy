@@ -31,6 +31,8 @@ _USAGE_MIN_SESSION_SEC = 5      # kürzere Zugriffe = Probe/Zapping, nicht "gesc
 _USAGE_MAX_PROGRAMS    = 400    # Obergrenze Sendungs-Aggregat (älteste fliegen raus)
 _USAGE_MAX_TITLES      = 400    # Obergrenze je Aggregat Filme / Serien
 
+_IPTV_KINDS = ("live", "movie", "series")
+
 _usage_lock = threading.Lock()
 _usage = None
 _usage_dirty = [False]
@@ -53,14 +55,25 @@ def _load_usage():
         if os.path.exists(USAGE_STATS_FILE):
             with open(USAGE_STATS_FILE, encoding="utf-8") as f:
                 _usage = json.load(f)
-            if "kinds" not in _usage and (_usage.get("totals") or {}).get("sessions"):
-                _usage["kinds"] = {"sat": dict(_usage["totals"])}  # vor v9.11 nur SAT erfasst
+            if not isinstance(_usage, dict):
+                raise ValueError("kein JSON-Objekt")
             for k, v in _usage_empty().items():
                 _usage.setdefault(k, v)
+            # Ältere Versionen (auch nach einem Rollback) zählen nur SAT und nur in totals.
+            kinds = _usage["kinds"]
+            kinds["sat"] = {
+                key: max(0, _usage["totals"].get(key, 0)
+                         - sum(kinds.get(kind, {}).get(key, 0) for kind in _IPTV_KINDS))
+                for key in ("sessions", "seconds", "bytes")}
         else:
             _usage = _usage_empty()
     except Exception as e:
         log.warning(f"Usage-Stats laden fehlgeschlagen: {e}")
+        if not isinstance(e, OSError):
+            try:  # beschädigte Datei aufheben statt überschreiben
+                os.replace(USAGE_STATS_FILE, f"{USAGE_STATS_FILE}.corrupt-{int(time.time())}")
+            except OSError:
+                pass
         _usage = _usage_empty()
     return _usage
 
@@ -148,8 +161,8 @@ def client_of(handler):
 def _live_favorite(ref):
     """(EPG-Referenz, Anzeigename) des Favoriten, zu dem eine IPTV-Quelle gehört."""
     try:
-        from e2proxy.favorites import load_favorites, source_refs
-        favorite = next((f for f in load_favorites() if ref in source_refs(f)), None)
+        from e2proxy.favorites import get_favorites, source_refs
+        favorite = next((f for f in get_favorites() if ref in source_refs(f)), None)
         if favorite:
             return _norm_ref(favorite.get("ref", "")) or ref, favorite.get("name", "")
     except Exception as e:
@@ -240,10 +253,12 @@ def record_usage_session(service_ref, channel_name, user_agent="", client_ip="",
 
 # ── Filme/Serien (VOD) ────────────────────────────────────
 # Player holen eine Datei in vielen Range-Requests. Alle Requests eines Clients auf
-# denselben Titel bilden eine Sitzung; gezählt wird die Zeit mit offener Übertragung
-# plus kurze Lücken dazwischen. Kurze Zugriffe (Bibliotheks-Scan, ffprobe) bleiben draußen.
+# denselben Titel bilden eine Sitzung; gezählt wird die Zeit, in der Daten fließen, plus
+# kurze Lücken. Kurze Zugriffe (Bibliotheks-Scan, ffprobe) bleiben über Mindestdauer
+# und Mindestmenge draußen.
 _VOD_MIN_SESSION_SEC = 60
-_VOD_BRIDGE_SEC = 120        # Lücke zwischen Requests zählt noch als Sehen
+_VOD_MIN_BYTES = 8 * 1024 * 1024
+_VOD_BRIDGE_SEC = 120        # längster Stillstand, der noch als Sehen zählt
 _VOD_SESSION_GAP_SEC = 600   # längere Pause = neue Sitzung
 
 _vod_lock = threading.Lock()
@@ -257,41 +272,60 @@ def begin_vod(provider, kind, item_id, series_id="", user_agent="", client_ip=""
     key = (client_ip, device or user_agent, provider, kind, item_id)
     with _vod_lock:
         for old, session in list(_vod_sessions.items()):
-            if not session["open"] and now - session["last_end"] > _VOD_SESSION_GAP_SEC:
+            if not session["open"] and now - session["last"] > _VOD_SESSION_GAP_SEC:
                 del _vod_sessions[old]
         session = _vod_sessions.get(key)
         if session is None:
             session = _vod_sessions[key] = {
                 "provider": provider, "kind": kind, "item_id": item_id, "series_id": series_id,
                 "user_agent": user_agent, "client_ip": client_ip, "source": source,
-                "device": device, "open": 0, "since": now, "last_end": now,
+                "device": device, "open": 0, "last": now,
                 "seconds": 0.0, "bytes": 0, "booked": False}
-        if not session["open"]:
-            gap = now - session["last_end"]
-            if 0 < gap <= _VOD_BRIDGE_SEC:
-                session["seconds"] += gap
-            session["since"] = now
+        if session["open"] or now - session["last"] <= _VOD_BRIDGE_SEC:
+            _advance_vod(session, now)
+        session["last"] = now
         session["open"] += 1
     return session
 
 
-def end_vod(session, bytes_sent=0, now=None):
+def _advance_vod(session, now):
+    """Zeit seit der letzten Aktivität anrechnen; Stillstand (Pause) nur begrenzt."""
+    session["seconds"] += min(max(0, now - session["last"]), _VOD_BRIDGE_SEC)
+    session["last"] = now
+
+
+def progress_vod(session, size, now=None):
+    """Ausgelieferten Block verbuchen (nur im Speicher)."""
+    now = time.time() if now is None else now
+    with _vod_lock:
+        _advance_vod(session, now)
+        session["bytes"] += size
+
+
+def end_vod(session, now=None):
     """Ende einer VOD-Übertragung; bucht, sobald die Sitzung lang genug ist."""
+    now = time.time() if now is None else now
+    with _vod_lock:
+        _advance_vod(session, now)
+        session["open"] -= 1
+        if session["open"]:
+            return
+    _settle_vod(session, now)
+
+
+def _settle_vod(session, now):
+    """Noch nicht gebuchte Zeit einer Sitzung übernehmen, wenn sie als Sehen gilt."""
     try:
-        now = time.time() if now is None else now
         with _vod_lock:
-            session["open"] -= 1
-            session["bytes"] += int(bytes_sent or 0)
-            if session["open"]:
-                return
-            session["seconds"] += max(0, now - session["since"])
-            session["last_end"] = now
-            total = int(session["seconds"])
-            if not session["booked"] and total < _VOD_MIN_SESSION_SEC:
+            total, size = int(session["seconds"]), session["bytes"]
+            if session["booked"]:
+                if not total and not size:
+                    return
+            elif total < _VOD_MIN_SESSION_SEC or size < _VOD_MIN_BYTES:
                 return
             first, session["booked"] = not session["booked"], True
             session["seconds"] -= total
-            size, session["bytes"] = session["bytes"], 0
+            session["bytes"] = 0
         _book_vod(session, int(first), total, size, now)
     except Exception as e:
         log.debug(f"Usage-Erfassung (VOD) fehlgeschlagen: {e}")
@@ -300,8 +334,14 @@ def end_vod(session, bytes_sent=0, now=None):
 def _book_vod(session, sessions, seconds, size, now):
     from e2proxy import iptv_vod
 
-    item = iptv_vod.describe_item(session["provider"], session["kind"], session["item_id"],
-                                  session["series_id"])
+    try:
+        item = iptv_vod.describe_item(session["provider"], session["kind"], session["item_id"],
+                                      session["series_id"])
+    except Exception as e:  # der Titel dient nur der Anzeige, die Sehzeit zählt trotzdem
+        log.debug(f"Usage: Titel nicht ermittelbar: {e}")
+        item_id = session["item_id"] if session["kind"] == "movie" else (
+            session["series_id"] or "episode-" + session["item_id"])
+        item = {"id": item_id, "name": "", "episode": ""}
     kind = "movie" if session["kind"] == "movie" else "series"
     dt = datetime.fromtimestamp(now - seconds)
     with _usage_lock:
@@ -333,7 +373,12 @@ def note_endpoint(category):
 
 
 def flush_usage_stats():
-    """Gepufferte Endpoint-Zähler auf Platte schreiben (periodisch/beim Beenden)."""
+    """Laufende VOD-Sitzungen übernehmen und Gepuffertes schreiben (periodisch/beim Beenden)."""
+    now = time.time()
+    with _vod_lock:
+        running = [session for session in _vod_sessions.values() if session["open"]]
+    for session in running:
+        _settle_vod(session, now)
     with _usage_lock:
         if _usage_dirty[0] and _usage is not None:
             _save_usage()
@@ -374,6 +419,8 @@ def classify_endpoint(path, source="proxy"):
         return "M3U-Playlist"
     if p.startswith("/epg.xml") or p.startswith("/xmltv"):
         return "EPG (XMLTV)"
+    if p == "/api/health":
+        return None                          # Healthcheck alle 30 s: keine Nutzung
     if p.startswith("/api/"):
         return "REST-API"
     if p.startswith("/picon") or p.startswith("/logos") or p.startswith("/logo") \
@@ -393,7 +440,7 @@ def reset_usage_stats():
     global _usage
     with _vod_lock:
         for session in _vod_sessions.values():
-            session["booked"] = False
+            session.update(booked=False, seconds=0.0, bytes=0, last=time.time())
     with _usage_lock:
         _usage = _usage_empty()
         _save_usage()
@@ -408,8 +455,6 @@ def _fmt_duration(sec):
 
 
 _WEEKDAYS_DE = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
-
-_IPTV_KINDS = ("live", "movie", "series")
 
 
 def _ranked(rows, total, top):
@@ -431,7 +476,7 @@ def _gateway_redirects():
 
 
 def _iptv_channels(u):
-    """IPTV-Sender; mehrere Quellen desselben Favoriten zählen als ein Sender."""
+    """IPTV-Sender, nach Anzeigename zusammengefasst (Quellen eines Favoriten teilen ihn)."""
     merged = {}
     for ref, row in u.get("channels", {}).items():
         if not ref.startswith("iptv:"):

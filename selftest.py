@@ -1015,7 +1015,9 @@ def check_usage():
         usage.record_usage_session("1:0:1:1:1:1:1:0:0:0", "SAT", duration_sec=60)
         usage.record_usage_session("iptv:test:42", "News", duration_sec=100)
         session = usage.begin_vod("test", "episode", "101", now=1000)
-        usage.end_vod(session, 10, now=1300)
+        for now in range(1060, 1301, 60):
+            usage.progress_vod(session, usage._VOD_MIN_BYTES, now=now)
+        usage.end_vod(session, now=1300)
         report = usage.build_usage_report()
     shares = {row["kind"]: row["share"] for row in report["iptv"]["distribution"]}
     assert shares == {"live": 25.0, "movie": 0.0, "series": 75.0}, shares
