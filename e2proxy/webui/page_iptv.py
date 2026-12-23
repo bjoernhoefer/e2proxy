@@ -101,7 +101,7 @@ function selectedSeries(id) {
 }
 function previewUrl(item) {
   return '/iptv/preview?' + new URLSearchParams({provider:item.provider_id, kind:item.kind,
-    id:item.id, ext:item.extension || ''});
+    id:item.id, ext:item.extension || '', series:item.series_id || ''});
 }
 function stopPreview() {
   const video = $('vod-preview-video');
@@ -556,7 +556,7 @@ function renderDetails(root, item, detail) {
       line.className = 'episode-line';
       line.append(label);
       if (episode.extension)
-        line.append(previewButton({provider_id:item.provider_id, id:episode.id, kind:'episode',
+        line.append(previewButton({provider_id:item.provider_id, id:episode.id, kind:'episode', series_id:item.id,
           extension:episode.extension}, item.name + ' · ' + code + ' · ' + episode.name));
       section.append(line);
       episodeBoxes.push(check);

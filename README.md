@@ -273,8 +273,8 @@ Lets an IPTV-only node (e.g. the Azure VM that Jellyfin uses) serve SAT favorite
   them; if no peer delivers data, the node keeps the previous, still unfinished SAT programmes. The events are merged as if they came
   from a receiver, so SAT-only favorites get a guide in `/epg.xml` and the Xtream gateway XMLTV.
   Failures are only logged. An `iptv` node no longer queries or zaps local receivers for EPG.
-- ⚠️ OFFEN: relayed streams are not counted in the usage statistics of the relaying node; the peer
-  counts them. Bandwidth: one SAT stream (≈ 5–8 Mbit/s HD) per relayed client over WireGuard.
+- ⚠️ OFFEN: relayed SAT streams are not counted in the usage statistics of the relaying node; the
+  peer counts them. Bandwidth: one SAT stream (≈ 5–8 Mbit/s HD) per relayed client over WireGuard.
 
 ### Central IPTV orchestration (v9.8)
 
@@ -339,8 +339,8 @@ or with `iptv_relay` = `off`, a node behaves exactly like v9.7 (standalone-safe)
   (`Python-urllib`, `python-requests`, `Go-http-client`, …) or none, which become `e2proxy` – some
   providers (CandyCloud) answer them with 403.
 - ⚠️ OFFEN: catalogue downloads do not use server failover or the pool; on the IPTV node the
-  `X-E2proxy-Client` of a shared relayed channel names only the first remote client; relayed streams
-  are not counted in the relaying node's usage statistics.
+  `X-E2proxy-Client` of a shared relayed channel names only the first remote client, also in
+  the usage statistics.
 
 ### Media Management
 
@@ -898,6 +898,27 @@ watched repeatedly (i.e. worth a recording timer), and which interfaces (proxy, 
 Plex DVR, EPG, API) are actually used, plus a distribution over hours and weekdays. Programme
 titles are resolved from the EPG cache at the time of viewing.
 
+IPTV is reported separately (since v9.11): watch time, the split between live TV, series and
+movies, and the most watched IPTV channels, series and movies (episodes are grouped under their
+series). Values recorded before v9.11 are kept and count as SAT. How it is measured:
+- **Live TV** counts from the first delivered byte until the stream ends (from 5 s). Recordings
+  by e2proxy itself do not count; an external DVR (Plex, Jellyfin) looks like a viewer and does.
+  Channels with the same display name are merged.
+- **Movies/series** (Xtream gateway in `proxy` mode, plexfs, WebUI preview): all requests of one
+  client for the same title form one session. The time data flows plus gaps of up to
+  2 min counts, from 60 s and 8 MiB; size probes and short library scans do not, and a paused
+  player adds at most 2 min. This is delivery time: a
+  player that buffers a whole file quickly is undercounted, a longer media analysis by Plex or
+  Jellyfin counts as watching.
+- With gateway delivery `redirect` (default) players fetch directly from the provider; e2proxy
+  sees none of it. The report shows a hint, `proxy` makes this usage measurable.
+- Statistics are local to each node. IPTV relayed through an `iptv` node counts on both nodes – do
+  not add them up. The `iptv` node counts a relayed channel once, however many viewers share it
+  (the client that opened it decides whether it counts as a recording), and does not see live
+  streams, movies or series that another node fetches directly from the provider.
+- Live streams still open when e2proxy stops are not counted. A damaged `usage_stats.json` is kept
+  as `usage_stats.json.corrupt-<timestamp>`.
+
 ### WebUI internals (self-check + extraction boundary)
 
 All browser-facing code lives in the `e2proxy/webui/` package: the i18n engine (`I18N_JS`), base
@@ -1012,7 +1033,7 @@ Static analysis has limits — it finds missing functions and broken syntax, not
 | `/api/switch/settings` | POST | Global defaults and/or per-channel override (`{global, ref, no_latency, zap_wait, probesize}`) |
 | `/api/switch/reset` | POST | Reset learned values/stats (`{ref}` or all) |
 | `/api/switch/analyze` | POST | Derive tuning suggestions from the collected statistics. `{"apply": false}` returns a preview, `{"apply": true}` writes the per-channel overrides |
-| `/api/usage/stats` | GET | Aggregated usage report (devices, channels, programmes, interfaces, hours/weekdays) |
+| `/api/usage/stats` | GET | Aggregated usage report (devices, SAT channels, `iptv` with distribution/channels/series/movies, programmes, interfaces, hours/weekdays) |
 | `/api/usage/reset` | POST | Clear the usage store |
 | `/api/logs` | GET | Live logs (`?level=INFO&since=<unix>&n=100`) |
 | `/api/logs/history` | GET | Historical logs from disk (`?hours=6`) |
@@ -1255,7 +1276,7 @@ sum by (kind) (count_over_time({container="e2proxy"} |= `DIAG event=ffmpeg_issue
 | `/data/api_access.log` | API access log |
 | `/data/epg_cache.xml` | EPG disk cache |
 | `/data/switch_stats.json` | Per-channel switch tuning + zap/start statistics |
-| `/data/usage_stats.json` | Aggregated usage report (devices, channels, programmes, interfaces) |
+| `/data/usage_stats.json` | Aggregated usage report (devices, channels, movies, series, programmes, interfaces) |
 | `/data/tmdb_cache.json` | TMDB poster cache |
 | `/data/tvdb_cache.json` | TVDB series cache |
 | `/data/logos/` | Channel logo cache |

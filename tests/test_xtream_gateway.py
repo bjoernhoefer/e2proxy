@@ -313,8 +313,11 @@ def test_xtream_vod_folders_selected_media_and_revocation(server, gateway, monke
 
 
 def test_xtream_proxy_delivery_streams_through_this_node(server, gateway, monkeypatch):
-    from e2proxy import iptv_servers, iptv_vod
+    from e2proxy import iptv_servers, iptv_vod, usage
 
+    begin, sources = usage.begin_vod, []
+    monkeypatch.setattr(usage, "begin_vod", lambda *args, **kw: (
+        sources.append(kw["source"]), begin(*args, **kw))[1])
     settings, provider = gateway[0], gateway[1]
     requests = []
 
@@ -357,6 +360,7 @@ def test_xtream_proxy_delivery_streams_through_this_node(server, gateway, monkey
             assert response.read() == b"movie"
             assert "provider-pass" not in str(response.headers)
         assert requests == ["/movie/provider-user/provider-pass/42.mp4"]
+        assert sources == ["Xtream-Gateway"]
     finally:
         upstream.shutdown()
         upstream.server_close()

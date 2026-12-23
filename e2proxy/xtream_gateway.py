@@ -459,4 +459,4 @@ def _proxy_vod(handler, entry):
         handler.send_header("Connection", "close")
         handler.end_headers()
         return
-    iptv_vod._proxy_file(handler, entry, record=False)
+    iptv_vod._proxy_file(handler, entry, record=False, source="Xtream-Gateway")

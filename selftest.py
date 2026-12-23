@@ -1004,6 +1004,27 @@ def check_jellyfin_sync():
     assert orphans == ([("x", "B")], []), orphans
 
 
+def check_usage():
+    from e2proxy import iptv_vod, usage
+
+    with tempfile.TemporaryDirectory() as d, patch.object(usage, "_usage", None), \
+         patch.object(usage, "USAGE_STATS_FILE", os.path.join(d, "usage.json")), \
+         patch.object(usage, "_vod_sessions", {}), \
+         patch.object(iptv_vod, "describe_item",
+                      return_value={"id": "7", "name": "Demo Show", "episode": "S01E01 – Pilot"}):
+        usage.record_usage_session("1:0:1:1:1:1:1:0:0:0", "SAT", duration_sec=60)
+        usage.record_usage_session("iptv:test:42", "News", duration_sec=100)
+        session = usage.begin_vod("test", "episode", "101", now=1000)
+        for now in range(1060, 1301, 60):
+            usage.progress_vod(session, usage._VOD_MIN_BYTES, now=now)
+        usage.end_vod(session, now=1300)
+        report = usage.build_usage_report()
+    shares = {row["kind"]: row["share"] for row in report["iptv"]["distribution"]}
+    assert shares == {"live": 25.0, "movie": 0.0, "series": 75.0}, shares
+    assert report["sat"]["seconds"] == 60 and report["iptv"]["seconds"] == 400
+    assert report["iptv"]["series"][0]["name"] == "Demo Show"
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="e2proxy-selftest-") as data_dir, \
          patch.dict(os.environ, {"E2PROXY_DATA_DIR": data_dir}):
@@ -1021,7 +1042,7 @@ def run_checks():
               ("log-filter", check_log_filter),
               ("webui-selfcheck", check_webui_selfcheck), ("transcode", check_transcode),
               ("iptv-playback", check_iptv_playback), ("iptv-servers", check_iptv_servers),
-              ("iptv-vod", check_iptv_vod), ("iptv-pool", check_iptv_pool),
+              ("iptv-vod", check_iptv_vod), ("usage", check_usage), ("iptv-pool", check_iptv_pool),
               ("backup", check_backup), ("node", check_node),
               ("sync", check_sync), ("peer-relay", check_peer_relay)]
     failed = 0

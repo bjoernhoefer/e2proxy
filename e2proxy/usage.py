@@ -29,6 +29,9 @@ USAGE_STATS_FILE = f"{DATA_DIR}/usage_stats.json"
 
 _USAGE_MIN_SESSION_SEC = 5      # kürzere Zugriffe = Probe/Zapping, nicht "geschaut"
 _USAGE_MAX_PROGRAMS    = 400    # Obergrenze Sendungs-Aggregat (älteste fliegen raus)
+_USAGE_MAX_TITLES      = 400    # Obergrenze je Aggregat Filme / Serien
+
+_IPTV_KINDS = ("live", "movie", "series")
 
 _usage_lock = threading.Lock()
 _usage = None
@@ -39,6 +42,7 @@ def _usage_empty():
         "since": datetime.now().isoformat(timespec="seconds"),
         "channels": {}, "devices": {}, "interfaces": {},
         "endpoints": {}, "programs": {},
+        "kinds": {}, "movies": {}, "series": {},
         "hours": {}, "weekday": {},
         "totals": {"sessions": 0, "seconds": 0, "bytes": 0},
     }
@@ -51,12 +55,25 @@ def _load_usage():
         if os.path.exists(USAGE_STATS_FILE):
             with open(USAGE_STATS_FILE, encoding="utf-8") as f:
                 _usage = json.load(f)
+            if not isinstance(_usage, dict):
+                raise ValueError("kein JSON-Objekt")
             for k, v in _usage_empty().items():
                 _usage.setdefault(k, v)
+            # Ältere Versionen (auch nach einem Rollback) zählen nur SAT und nur in totals.
+            kinds = _usage["kinds"]
+            kinds["sat"] = {
+                key: max(0, _usage["totals"].get(key, 0)
+                         - sum(kinds.get(kind, {}).get(key, 0) for kind in _IPTV_KINDS))
+                for key in ("sessions", "seconds", "bytes")}
         else:
             _usage = _usage_empty()
     except Exception as e:
         log.warning(f"Usage-Stats laden fehlgeschlagen: {e}")
+        if not isinstance(e, OSError):
+            try:  # beschädigte Datei aufheben statt überschreiben
+                os.replace(USAGE_STATS_FILE, f"{USAGE_STATS_FILE}.corrupt-{int(time.time())}")
+            except OSError:
+                pass
         _usage = _usage_empty()
     return _usage
 
@@ -132,16 +149,67 @@ def epg_title_at(service_ref, ts):
         return ""
 
 
-def _device_key(ua, client_ip):
-    """Ein 'Gerät' = erkannte Software + IP. Genau genug, um Plex vom Handy zu
-    trennen, ohne einzelne Requests fingerprinten zu müssen."""
-    return f"{describe_client(ua)}@{client_ip or '?'}"
+def client_of(handler):
+    """Client eines IPTV-Requests; bei weitergeleiteten Streams der Zuschauer am Partnerknoten."""
+    from e2proxy import iptv_pool
+    consumer = iptv_pool.consumer_from(handler)
+    headers = getattr(handler, "headers", None) or {}
+    return {"client_ip": consumer["client"], "user_agent": headers.get("User-Agent", ""),
+            "device": f"e2proxy ({consumer['node']})" if consumer["node"] else ""}
+
+
+def _live_favorite(ref):
+    """(EPG-Referenz, Anzeigename) des Favoriten, zu dem eine IPTV-Quelle gehört."""
+    try:
+        from e2proxy.favorites import get_favorites, source_refs
+        favorite = next((f for f in get_favorites() if ref in source_refs(f)), None)
+        if favorite:
+            return _norm_ref(favorite.get("ref", "")) or ref, favorite.get("name", "")
+    except Exception as e:
+        log.debug(f"Usage: Favorit nicht ermittelbar: {e}")
+    return ref, ""
+
+
+def _add(bucket, key, defaults, sessions, seconds, size, stamp=None):
+    row = bucket.setdefault(key, {**defaults, "sessions": 0, "seconds": 0, "bytes": 0})
+    row["sessions"] += sessions
+    row["seconds"] += seconds
+    row["bytes"] += size
+    if stamp:
+        row["last"] = stamp
+    return row
+
+
+def _drop_oldest(bucket, limit):
+    if len(bucket) > limit:
+        for key, _ in sorted(bucket.items(), key=lambda kv: kv[1].get("last") or "")[:50]:
+            bucket.pop(key, None)
+
+
+def _book_common(u, kind, dt, device, client_ip, user_agent, profile, source,
+                 sessions, seconds, size):
+    """Summen, Art, Gerät, Schnittstelle und Uhrzeit einbuchen (Lock liegt beim Aufrufer)."""
+    stamp = dt.isoformat(timespec="seconds")
+    u["totals"]["sessions"] += sessions
+    u["totals"]["seconds"] += seconds
+    u["totals"]["bytes"] += size
+    _add(u["kinds"], kind, {}, sessions, seconds, size)
+    label = device or describe_client(user_agent)
+    d = _add(u["devices"], f"{label}@{client_ip or '?'}",
+             {"label": label, "ip": client_ip or "", "ua": (user_agent or "")[:120],
+              "last": None, "profiles": {}}, sessions, seconds, size, stamp)
+    if profile and sessions:
+        d["profiles"][profile] = d["profiles"].get(profile, 0) + 1
+    _add(u["interfaces"], source, {}, sessions, seconds, size)
+    u["hours"][str(dt.hour)] = u["hours"].get(str(dt.hour), 0) + seconds
+    u["weekday"][str(dt.weekday())] = u["weekday"].get(str(dt.weekday()), 0) + seconds
+    return stamp
 
 
 def record_usage_session(service_ref, channel_name, user_agent="", client_ip="",
                          profile="", source="stream", started_ts=None,
-                         duration_sec=0, bytes_sent=0):
-    """Eine abgeschlossene Stream-Sitzung in die Nutzungsstatistik einbuchen."""
+                         duration_sec=0, bytes_sent=0, device=""):
+    """Eine abgeschlossene Live-Sitzung (SAT oder IPTV) in die Nutzungsstatistik einbuchen."""
     try:
         duration_sec = int(duration_sec or 0)
         if duration_sec < _USAGE_MIN_SESSION_SEC:
@@ -149,65 +217,146 @@ def record_usage_session(service_ref, channel_name, user_agent="", client_ip="",
         bytes_sent = int(bytes_sent or 0)
         started_ts = started_ts or time.time()
         ref = _norm_ref(service_ref)
+        kind, epg_ref = "sat", ref
+        if ref.startswith("iptv:"):
+            kind = "live"
+            epg_ref, favorite_name = _live_favorite(ref)
+            channel_name = favorite_name or channel_name
         dt = datetime.fromtimestamp(started_ts)
-        dev = _device_key(user_agent, client_ip)
-        title = epg_title_at(ref, started_ts + duration_sec / 2)
+        title = epg_title_at(epg_ref, started_ts + duration_sec / 2)
 
         with _usage_lock:
             u = _load_usage()
-            t = u["totals"]
-            t["sessions"] += 1
-            t["seconds"] += duration_sec
-            t["bytes"]   += bytes_sent
-
-            c = u["channels"].setdefault(ref, {"name": channel_name or ref[:40],
-                                               "sessions": 0, "seconds": 0, "bytes": 0,
-                                               "last": None})
+            stamp = _book_common(u, kind, dt, device, client_ip, user_agent, profile, source,
+                                 1, duration_sec, bytes_sent)
+            c = _add(u["channels"], ref, {"name": channel_name or ref[:40], "last": None},
+                     1, duration_sec, bytes_sent, stamp)
             if channel_name:
                 c["name"] = channel_name
-            c["sessions"] += 1
-            c["seconds"]  += duration_sec
-            c["bytes"]    += bytes_sent
-            c["last"] = dt.isoformat(timespec="seconds")
-
-            d = u["devices"].setdefault(dev, {"label": describe_client(user_agent),
-                                              "ip": client_ip or "", "ua": (user_agent or "")[:120],
-                                              "sessions": 0, "seconds": 0, "bytes": 0,
-                                              "last": None, "profiles": {}})
-            d["sessions"] += 1
-            d["seconds"]  += duration_sec
-            d["bytes"]    += bytes_sent
-            d["last"] = dt.isoformat(timespec="seconds")
-            if profile:
-                d["profiles"][profile] = d["profiles"].get(profile, 0) + 1
-
-            i = u["interfaces"].setdefault(source, {"sessions": 0, "seconds": 0, "bytes": 0})
-            i["sessions"] += 1
-            i["seconds"]  += duration_sec
-            i["bytes"]    += bytes_sent
-
-            u["hours"][str(dt.hour)]      = u["hours"].get(str(dt.hour), 0) + duration_sec
-            u["weekday"][str(dt.weekday())] = u["weekday"].get(str(dt.weekday()), 0) + duration_sec
 
             if title:
-                pk = f"{ref}|{title}"
-                p = u["programs"].setdefault(pk, {"ref": ref, "channel": channel_name or ref[:40],
+                pk = f"{epg_ref}|{title}"
+                p = u["programs"].setdefault(pk, {"ref": epg_ref, "channel": channel_name or ref[:40],
                                                   "title": title, "count": 0, "seconds": 0,
                                                   "last": None, "slots": {}})
                 p["count"]   += 1
                 p["seconds"] += duration_sec
-                p["last"] = dt.isoformat(timespec="seconds")
+                p["last"] = stamp
                 slot = f"{dt.weekday()}-{dt.hour}"
                 p["slots"][slot] = p["slots"].get(slot, 0) + 1
-                if len(u["programs"]) > _USAGE_MAX_PROGRAMS:
-                    oldest = sorted(u["programs"].items(),
-                                    key=lambda kv: kv[1].get("last") or "")[:50]
-                    for k, _ in oldest:
-                        u["programs"].pop(k, None)
+                _drop_oldest(u["programs"], _USAGE_MAX_PROGRAMS)
             _save_usage()
-        log.debug(f"Usage: {channel_name} {duration_sec}s via {source} ({dev})")
+        log.debug(f"Usage: {channel_name} {duration_sec}s via {source}")
     except Exception as e:
         log.debug(f"Usage-Erfassung fehlgeschlagen: {e}")
+
+
+# ── Filme/Serien (VOD) ────────────────────────────────────
+# Player holen eine Datei in vielen Range-Requests. Alle Requests eines Clients auf
+# denselben Titel bilden eine Sitzung; gezählt wird die Zeit, in der Daten fließen, plus
+# kurze Lücken. Kurze Zugriffe (Bibliotheks-Scan, ffprobe) bleiben über Mindestdauer
+# und Mindestmenge draußen.
+_VOD_MIN_SESSION_SEC = 60
+_VOD_MIN_BYTES = 8 * 1024 * 1024
+_VOD_BRIDGE_SEC = 120        # längster Stillstand, der noch als Sehen zählt
+_VOD_SESSION_GAP_SEC = 600   # längere Pause = neue Sitzung
+
+_vod_lock = threading.Lock()
+_vod_sessions = {}
+
+
+def begin_vod(provider, kind, item_id, series_id="", user_agent="", client_ip="",
+              source="VOD", device="", now=None):
+    """Beginn einer VOD-Übertragung; das Ergebnis gehört an ``end_vod``."""
+    now = time.time() if now is None else now
+    key = (client_ip, device or user_agent, provider, kind, item_id)
+    with _vod_lock:
+        for old, session in list(_vod_sessions.items()):
+            if not session["open"] and now - session["last"] > _VOD_SESSION_GAP_SEC:
+                del _vod_sessions[old]
+        session = _vod_sessions.get(key)
+        if session is None:
+            session = _vod_sessions[key] = {
+                "provider": provider, "kind": kind, "item_id": item_id, "series_id": series_id,
+                "user_agent": user_agent, "client_ip": client_ip, "source": source,
+                "device": device, "open": 0, "last": now,
+                "seconds": 0.0, "bytes": 0, "booked": False}
+        if session["open"] or now - session["last"] <= _VOD_BRIDGE_SEC:
+            _advance_vod(session, now)
+        session["last"] = now
+        session["open"] += 1
+    return session
+
+
+def _advance_vod(session, now):
+    """Zeit seit der letzten Aktivität anrechnen; Stillstand (Pause) nur begrenzt."""
+    session["seconds"] += min(max(0, now - session["last"]), _VOD_BRIDGE_SEC)
+    session["last"] = now
+
+
+def progress_vod(session, size, now=None):
+    """Ausgelieferten Block verbuchen (nur im Speicher)."""
+    now = time.time() if now is None else now
+    with _vod_lock:
+        _advance_vod(session, now)
+        session["bytes"] += size
+
+
+def end_vod(session, now=None):
+    """Ende einer VOD-Übertragung; bucht, sobald die Sitzung lang genug ist."""
+    now = time.time() if now is None else now
+    with _vod_lock:
+        _advance_vod(session, now)
+        session["open"] -= 1
+        if session["open"]:
+            return
+    _settle_vod(session, now)
+
+
+def _settle_vod(session, now):
+    """Noch nicht gebuchte Zeit einer Sitzung übernehmen, wenn sie als Sehen gilt."""
+    try:
+        with _vod_lock:
+            total, size = int(session["seconds"]), session["bytes"]
+            if session["booked"]:
+                if not total and not size:
+                    return
+            elif total < _VOD_MIN_SESSION_SEC or size < _VOD_MIN_BYTES:
+                return
+            first, session["booked"] = not session["booked"], True
+            session["seconds"] -= total
+            session["bytes"] = 0
+        _book_vod(session, int(first), total, size, now)
+    except Exception as e:
+        log.debug(f"Usage-Erfassung (VOD) fehlgeschlagen: {e}")
+
+
+def _book_vod(session, sessions, seconds, size, now):
+    from e2proxy import iptv_vod
+
+    try:
+        item = iptv_vod.describe_item(session["provider"], session["kind"], session["item_id"],
+                                      session["series_id"])
+    except Exception as e:  # der Titel dient nur der Anzeige, die Sehzeit zählt trotzdem
+        log.debug(f"Usage: Titel nicht ermittelbar: {e}")
+        item_id = session["item_id"] if session["kind"] == "movie" else (
+            session["series_id"] or "episode-" + session["item_id"])
+        item = {"id": item_id, "name": "", "episode": ""}
+    kind = "movie" if session["kind"] == "movie" else "series"
+    dt = datetime.fromtimestamp(now - seconds)
+    with _usage_lock:
+        u = _load_usage()
+        stamp = _book_common(u, kind, dt, session["device"], session["client_ip"],
+                             session["user_agent"], "", session["source"],
+                             sessions, seconds, size)
+        bucket = u["movies" if kind == "movie" else "series"]
+        row = _add(bucket, f"{session['provider']}:{item['id']}", {"name": "", "last": None},
+                   sessions, seconds, size, stamp)
+        row["name"] = item["name"] or row["name"]
+        if item["episode"]:
+            row["last_episode"] = item["episode"]
+        _drop_oldest(bucket, _USAGE_MAX_TITLES)
+        _usage_dirty[0] = True  # viele kleine Requests: Schreiben übernimmt der Flush-Loop
 
 
 def note_endpoint(category):
@@ -224,7 +373,12 @@ def note_endpoint(category):
 
 
 def flush_usage_stats():
-    """Gepufferte Endpoint-Zähler auf Platte schreiben (periodisch/beim Beenden)."""
+    """Laufende VOD-Sitzungen übernehmen und Gepuffertes schreiben (periodisch/beim Beenden)."""
+    now = time.time()
+    with _vod_lock:
+        running = [session for session in _vod_sessions.values() if session["open"]]
+    for session in running:
+        _settle_vod(session, now)
     with _usage_lock:
         if _usage_dirty[0] and _usage is not None:
             _save_usage()
@@ -265,6 +419,8 @@ def classify_endpoint(path, source="proxy"):
         return "M3U-Playlist"
     if p.startswith("/epg.xml") or p.startswith("/xmltv"):
         return "EPG (XMLTV)"
+    if p == "/api/health":
+        return None                          # Healthcheck alle 30 s: keine Nutzung
     if p.startswith("/api/"):
         return "REST-API"
     if p.startswith("/picon") or p.startswith("/logos") or p.startswith("/logo") \
@@ -282,6 +438,9 @@ def get_usage_snapshot():
 
 def reset_usage_stats():
     global _usage
+    with _vod_lock:
+        for session in _vod_sessions.values():
+            session.update(booked=False, seconds=0.0, bytes=0, last=time.time())
     with _usage_lock:
         _usage = _usage_empty()
         _save_usage()
@@ -297,14 +456,66 @@ def _fmt_duration(sec):
 
 _WEEKDAYS_DE = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 
+
+def _ranked(rows, total, top):
+    rows = sorted(rows, key=lambda row: row.get("seconds", 0), reverse=True)[:top]
+    for row in rows:
+        row["share"] = round(100.0 * row.get("seconds", 0) / max(1, total), 1)
+        row["duration_human"] = _fmt_duration(row.get("seconds", 0))
+    return rows
+
+
+def _gateway_redirects():
+    """True, wenn das Xtream-Gateway Clients direkt zum Anbieter schickt (nicht messbar)."""
+    try:
+        from e2proxy import xtream_config
+        settings = xtream_config.get_settings()
+        return bool(settings.get("enabled")) and settings.get("delivery") != "proxy"
+    except Exception:
+        return False
+
+
+def _iptv_channels(u):
+    """IPTV-Sender, nach Anzeigename zusammengefasst (Quellen eines Favoriten teilen ihn)."""
+    merged = {}
+    for ref, row in u.get("channels", {}).items():
+        if not ref.startswith("iptv:"):
+            continue
+        name = row.get("name") or ref
+        target = merged.setdefault(name, {"ref": ref, "name": name, "sessions": 0, "seconds": 0,
+                                          "bytes": 0, "last": None})
+        for field in ("sessions", "seconds", "bytes"):
+            target[field] += row.get(field, 0)
+        target["last"] = max(target["last"] or "", row.get("last") or "") or None
+    return list(merged.values())
+
+
+def _iptv_report(u, top):
+    kinds = u.get("kinds", {})
+    rows = {k: kinds.get(k) or {"sessions": 0, "seconds": 0, "bytes": 0} for k in _IPTV_KINDS}
+    total = {f: sum(row[f] for row in rows.values()) for f in ("sessions", "seconds", "bytes")}
+    return {
+        **total, "duration_human": _fmt_duration(total["seconds"]),
+        "bytes_human": human_bytes(total["bytes"]),
+        "gateway_redirect": _gateway_redirects(),
+        "distribution": [
+            {"kind": k, **row, "duration_human": _fmt_duration(row["seconds"]),
+             "share": round(100.0 * row["seconds"] / max(1, total["seconds"]), 1)}
+            for k, row in rows.items()],
+        "channels": _ranked(_iptv_channels(u), rows["live"]["seconds"], top),
+        "movies": _ranked(list(u.get("movies", {}).values()), rows["movie"]["seconds"], top),
+        "series": _ranked(list(u.get("series", {}).values()), rows["series"]["seconds"], top),
+    }
+
+
 def build_usage_report(top=10):
     """Wertet die Rohzähler zu den vier Kernfragen aus."""
     u = get_usage_snapshot()
     tot = u.get("totals", {})
 
-    channels = sorted(
-        ({"ref": r, **v} for r, v in u.get("channels", {}).items()),
-        key=lambda c: c.get("seconds", 0), reverse=True)
+    sat = u.get("kinds", {}).get("sat") or {"sessions": 0, "seconds": 0}
+    channels = _ranked(({"ref": r, **v} for r, v in u.get("channels", {}).items()
+                        if not r.startswith("iptv:")), sat["seconds"], top)
     devices = sorted(
         ({"key": k, **v} for k, v in u.get("devices", {}).items()),
         key=lambda d: d.get("seconds", 0), reverse=True)
@@ -316,9 +527,6 @@ def build_usage_report(top=10):
         key=lambda e: e["count"], reverse=True)
 
     total_sec = max(1, tot.get("seconds", 0))
-    for c in channels:
-        c["share"]        = round(100.0 * c.get("seconds", 0) / total_sec, 1)
-        c["duration_human"] = _fmt_duration(c.get("seconds", 0))
     for d in devices:
         d["share"]        = round(100.0 * d.get("seconds", 0) / total_sec, 1)
         d["duration_human"] = _fmt_duration(d.get("seconds", 0))
@@ -363,7 +571,10 @@ def build_usage_report(top=10):
             "duration_human": _fmt_duration(tot.get("seconds", 0)),
             "bytes_human":    human_bytes(tot.get("bytes", 0)),
         },
-        "channels":    channels[:top],
+        "sat": {"sessions": sat["sessions"], "seconds": sat["seconds"],
+                "duration_human": _fmt_duration(sat["seconds"])},
+        "iptv":        _iptv_report(u, top),
+        "channels":    channels,
         "devices":     devices[:top],
         "interfaces":  interfaces,
         "endpoints":   endpoints[:top],

@@ -23,7 +23,7 @@ from e2proxy.epg import (
     load_epg_from_disk,
     run_epg_update,
 )
-from e2proxy.usage import usage_flush_loop
+from e2proxy.usage import flush_usage_stats, usage_flush_loop
 from e2proxy.recordings import recording_reaper_loop
 from e2proxy.compression import start_compression_scheduler
 from e2proxy.notify import maintenance_notify_loop
@@ -179,6 +179,8 @@ def run():
         server.serve_forever()
     except KeyboardInterrupt:
         log.info("Gestoppt.")
+    finally:
+        flush_usage_stats()
 
 
 def selfcheck():

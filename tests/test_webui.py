@@ -1,5 +1,6 @@
 """WebUI integrity: embedded JS must parse on every page (v4.1 regression:
 a stray escape killed switchTab() and every Settings tab but one)."""
+import json
 import re
 import shutil
 import subprocess
@@ -1496,3 +1497,59 @@ def test_click_receiver_dialog_has_only_stream_and_record(monkeypatch, tmp_path)
     assert checks(edit_fields) == ["f-record", "f-stream"]
     assert checks(add_fields) == ["f-record", "f-stream"]
     assert edit_post[0] == ["rx1", True, False, False]
+
+
+@pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
+                    reason="headless Chrome/Chromium not installed")
+def test_usage_tab_shows_iptv_distribution_and_titles_in_browser(tmp_path):
+    from e2proxy.webui.page_settings import build_settings_ui
+    row = {"sessions": 2, "bytes": 2048, "last": "2026-12-22T20:15:00", "duration_human": "1h 0m"}
+    report = {
+        "since": "2026-12-01T00:00:00", "totals": {"sessions": 3, "duration_human": "4h 0m"},
+        "sat": {"duration_human": "1h 0m"},
+        "channels": [], "devices": [], "suggestions": [], "interfaces": [], "endpoints": [], "hours": {},
+        "iptv": {"sessions": 6, "duration_human": "3h 0m", "gateway_redirect": True,
+                 "distribution": [{"kind": k, "share": s, **row}
+                                  for k, s in (("live", 50.0), ("movie", 20.0), ("series", 30.0))],
+                 "channels": [{"name": "News <b>", "share": 100.0, **row}],
+                 "series": [{"name": "Demo Show", "share": 100.0, "last_episode": "S01E02 – Two", **row}],
+                 "movies": [{"name": "", "share": 100.0, **row}]}}
+    stub = """
+<script>
+localStorage.setItem('e2proxy-lang', 'en');
+window.fetch = async url => ({ok:true, json:async () => url === '/api/usage/stats' ? REPORT : {}});
+</script>
+""".replace("REPORT", json.dumps(report).replace("<", "\\u003c"))
+    probe = """
+<script>
+(async () => {
+  await new Promise(resolve => setTimeout(resolve, 300));
+  loadUsage();
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const el = id => document.getElementById(id);
+  const shown = [el('usage-totals').textContent.includes('IPTV3h 0m'),
+    ['Live TV', 'Movies', 'Series', '30%'].every(s => el('usage-iptv').textContent.includes(s)),
+    el('usage-iptv-channels').textContent.includes('News <b>') && !el('usage-iptv-channels').querySelector('b'),
+    el('usage-series').textContent.includes('Latest: S01E02 – Two'),
+    el('usage-movies').textContent.includes('Unknown title'),
+    el('usage-iptv-redirect').style.display === ''];
+  document.body.dataset.role = 'sat';  // relayed IPTV stays visible on a SAT node
+  shown.push([el('usage-card-iptv'), ...el('usage-totals').children]
+    .every(node => getComputedStyle(node).display !== 'none'));
+  document.body.dataset.uiResult = shown.join(',');
+})().catch(error => { document.body.dataset.uiError = String(error); });
+</script>
+"""
+    page = tmp_path / "usage.html"
+    page.write_text(build_settings_ui().replace("</head>", stub + "</head>")
+                    .replace("</body>", probe + "</body>"), encoding="utf-8")
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    result = subprocess.run(
+        [browser, "--headless", "--no-sandbox", "--disable-gpu",
+         "--disable-dev-shm-usage", "--host-resolver-rules=MAP * ~NOTFOUND",
+         f"--user-data-dir={tmp_path / 'chrome'}", "--virtual-time-budget=5000",
+         "--dump-dom", page.as_uri()],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stderr[-1500:]
+    assert 'data-ui-result="true,true,true,true,true,true,true"' in result.stdout, result.stdout[-3000:]

@@ -801,9 +801,31 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
       <div id="usage-totals" style="margin-top:10px">Lade…</div>
     </div>
 
-    <div class="card">
-      <div class="card-title">📺 <span data-i18n="usage.top_channels">Meistgeschaute Sender</span></div>
+    <div class="card role-sat" id="usage-card-sat">
+      <div class="card-title">📺 <span data-i18n="usage.top_channels">Meistgeschaute SAT-Sender</span></div>
       <div id="usage-channels" style="overflow-x:auto">Lade…</div>
+    </div>
+
+    <div class="card role-iptv" id="usage-card-iptv">
+      <div class="card-title">🌐 <span data-i18n="usage.iptv_title">IPTV-Nutzung</span></div>
+      <p class="card-desc" data-i18n="usage.iptv_hint">Verteilung auf Live-TV, Serien und Filme. Ein Stream zählt, sobald er endet; bei Filmen und Serien zählt die Übertragungszeit ab einer Minute.</p>
+      <p class="card-desc" id="usage-iptv-redirect" style="display:none;color:var(--amber)" data-i18n="usage.iptv_redirect">Das Xtream-Gateway leitet Player direkt zum Anbieter um – diese Nutzung ist hier nicht messbar. Mit Auslieferung „Über e2proxy durchleiten“ wird sie erfasst.</p>
+      <div id="usage-iptv" style="overflow-x:auto">Lade…</div>
+    </div>
+
+    <div class="card role-iptv" id="usage-card-iptv-channels">
+      <div class="card-title">📡 <span data-i18n="usage.top_iptv_channels">Meistgeschaute IPTV-Sender</span></div>
+      <div id="usage-iptv-channels" style="overflow-x:auto">Lade…</div>
+    </div>
+
+    <div class="card role-iptv">
+      <div class="card-title">🎞 <span data-i18n="usage.top_series">Meistgeschaute Serien</span></div>
+      <div id="usage-series" style="overflow-x:auto">Lade…</div>
+    </div>
+
+    <div class="card role-iptv">
+      <div class="card-title">🎬 <span data-i18n="usage.top_movies">Meistgeschaute Filme</span></div>
+      <div id="usage-movies" style="overflow-x:auto">Lade…</div>
     </div>
 
     <div class="card">
@@ -1246,45 +1268,79 @@ function _uHead(cols) {{
   return h + '</tr></thead>';
 }}
 
+function _uRanking(id, rows, nameLabel, emptyMsg) {{
+  const box = document.getElementById(id);
+  if (!box) return;
+  if (!rows || !rows.length) {{ box.innerHTML = _uEmpty(emptyMsg); return; }}
+  let h = '<table style="width:100%;border-collapse:collapse;font-size:11px;font-family:monospace">'
+    + _uHead(['#', nameLabel, t('usage.watchtime'), t('usage.share'), t('usage.sessions'), t('usage.last')])
+    + '<tbody>';
+  rows.forEach((c,i)=>{{
+    const episode = c.last_episode
+      ? `<div style="color:var(--muted);overflow:hidden;text-overflow:ellipsis" title="${{_uEsc(c.last_episode)}}">${{t('usage.last_episode')}}: ${{_uEsc(c.last_episode)}}</div>` : '';
+    h += `<tr style="border-bottom:1px solid var(--border)">`
+      + `<td style="padding:4px 8px 4px 0;color:var(--muted)">${{i+1}}</td>`
+      + `<td style="padding:4px 8px 4px 0;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${{_uEsc(c.name||'')}}">${{_uEsc(c.name||t('usage.unknown'))}}${{episode}}</td>`
+      + `<td style="padding:4px 8px">${{c.duration_human||''}}</td>`
+      + `<td style="padding:4px 8px">${{_uBar(c.share)}} ${{c.share}}%</td>`
+      + `<td style="padding:4px 8px">${{c.sessions||0}}</td>`
+      + `<td style="padding:4px 8px;color:var(--muted)">${{c.last ? new Date(c.last).toLocaleString() : '—'}}</td>`
+      + `</tr>`;
+  }});
+  box.innerHTML = h + '</tbody></table>';
+}}
+
 function loadUsage() {{
   fetch('/api/usage/stats').then(r=>r.json()).then(d=>{{
     const noData = t('usage.nodata');
 
     // Übersicht
     const tt = d.totals || {{}};
+    // Die Rolle blendet eine Seite aus – außer es gibt Nutzung (Relay, früherer Rollenwechsel).
+    const satRole = (d.sat||{{}}).sessions ? '' : 'role-sat';
+    const iptvRole = (d.iptv||{{}}).sessions ? '' : 'role-iptv';
+    document.getElementById('usage-card-sat').classList.toggle('role-sat', !!satRole);
+    for (const id of ['usage-card-iptv', 'usage-card-iptv-channels'])
+      document.getElementById(id).classList.toggle('role-iptv', !!iptvRole);
     const since = d.since ? new Date(d.since).toLocaleString() : '—';
     const tb = document.getElementById('usage-totals');
     if (tb) {{
       tb.innerHTML = `<div style="display:flex;gap:24px;flex-wrap:wrap;font-size:12px;font-family:monospace">`
         + `<div><div style="color:var(--muted)">${{t('usage.sessions')}}</div><div style="font-size:18px">${{tt.sessions||0}}</div></div>`
         + `<div><div style="color:var(--muted)">${{t('usage.watchtime')}}</div><div style="font-size:18px">${{tt.duration_human||'0m'}}</div></div>`
+        + `<div class="${{satRole}}"><div style="color:var(--muted)">SAT</div><div style="font-size:18px">${{(d.sat||{{}}).duration_human||'0m'}}</div></div>`
+        + `<div class="${{iptvRole}}"><div style="color:var(--muted)">IPTV</div><div style="font-size:18px">${{(d.iptv||{{}}).duration_human||'0m'}}</div></div>`
         + `<div><div style="color:var(--muted)">${{t('usage.volume')}}</div><div style="font-size:18px">${{tt.bytes_human||'0 B'}}</div></div>`
         + `<div><div style="color:var(--muted)">${{t('usage.since')}}</div><div style="font-size:18px">${{since}}</div></div>`
         + `</div>`;
     }}
 
-    // Sender
-    const cb = document.getElementById('usage-channels');
-    if (cb) {{
-      const rows = d.channels || [];
-      if (!rows.length) cb.innerHTML = _uEmpty(noData);
+    // Sender, IPTV-Verteilung, Serien, Filme
+    _uRanking('usage-channels', d.channels, t('usage.channel'), noData);
+    const iptv = d.iptv || {{}};
+    const kb = document.getElementById('usage-iptv');
+    if (kb) {{
+      if (!iptv.sessions) kb.innerHTML = _uEmpty(t('usage.iptv_nodata'));
       else {{
         let h = '<table style="width:100%;border-collapse:collapse;font-size:11px;font-family:monospace">'
-          + _uHead(['#', t('usage.channel'), t('usage.watchtime'), t('usage.share'), t('usage.sessions'), t('usage.last')])
+          + _uHead([t('usage.kind'), t('usage.watchtime'), t('usage.share'), t('usage.sessions'), t('usage.volume')])
           + '<tbody>';
-        rows.forEach((c,i)=>{{
+        for (const v of iptv.distribution) {{
           h += `<tr style="border-bottom:1px solid var(--border)">`
-            + `<td style="padding:4px 8px 4px 0;color:var(--muted)">${{i+1}}</td>`
-            + `<td style="padding:4px 8px 4px 0;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${{_uEsc(c.name||'')}}</td>`
-            + `<td style="padding:4px 8px">${{c.duration_human||''}}</td>`
-            + `<td style="padding:4px 8px">${{_uBar(c.share)}} ${{c.share}}%</td>`
-            + `<td style="padding:4px 8px">${{c.sessions||0}}</td>`
-            + `<td style="padding:4px 8px;color:var(--muted)">${{c.last ? new Date(c.last).toLocaleString() : '—'}}</td>`
-            + `</tr>`;
-        }});
-        cb.innerHTML = h + '</tbody></table>';
+            + `<td style="padding:4px 8px 4px 0">${{t('usage.kind_' + v.kind)}}</td>`
+            + `<td style="padding:4px 8px 4px 0">${{v.duration_human}}</td>`
+            + `<td style="padding:4px 8px 4px 0">${{_uBar(v.share)}} ${{v.share}}%</td>`
+            + `<td style="padding:4px 8px 4px 0">${{v.sessions}}</td>`
+            + `<td style="padding:4px 8px 4px 0">${{_uBytes(v.bytes)}}</td></tr>`;
+        }}
+        kb.innerHTML = h + '</tbody></table>';
       }}
     }}
+    const rb = document.getElementById('usage-iptv-redirect');
+    if (rb) rb.style.display = iptv.gateway_redirect ? '' : 'none';
+    _uRanking('usage-iptv-channels', iptv.channels, t('usage.channel'), t('usage.iptv_nodata'));
+    _uRanking('usage-series', iptv.series, t('usage.kind_series'), t('usage.iptv_nodata'));
+    _uRanking('usage-movies', iptv.movies, t('usage.kind_movie'), t('usage.iptv_nodata'));
 
     // Geräte
     const db = document.getElementById('usage-devices');
