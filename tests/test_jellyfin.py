@@ -488,46 +488,86 @@ def test_shared_stream_drops_only_lagging_client_without_leak(monkeypatch):
     assert stream_share._queued_bytes == 0
 
 
-def test_slow_client_skips_provider_start_burst_and_resyncs(monkeypatch):
-    """A provider dumping its buffer must not disconnect a WireGuard client."""
+class _BurstSource:
+    """Provider dumping its timeshift buffer: numbered TS packets as fast as read."""
+
+    def __init__(self, packets):
+        self.total = packets
+        self.sent = 0
+
+    def read(self, size):
+        if self.sent >= self.total:
+            return b""
+        self.sent += 1
+        return b"\x47" + self.sent.to_bytes(4, "big") + bytes(183)
+
+    def close(self):
+        pass
+
+
+def test_start_burst_reaches_slow_client_without_gap(monkeypatch):
+    """v9.12: a hole from the start burst was fatal for Jellyfin's HLS in the browser."""
     from e2proxy import stream_share
 
-    monkeypatch.setattr(stream_share, "SUBSCRIBER_MAX_BYTES", 64 * 1000)
-    packets = bytes([0x47]) + bytes(187)
-    burst_done = threading.Event()
-
-    class Source:
-        sent = 0
-
-        def read(self, size):
-            if self.sent >= 300:
-                burst_done.set()
-                return b""
-            self.sent += 1
-            return b"\x00" * 100 + packets * 5  # unaligned chunks, like socket reads
-
-        def close(self):
-            pass
-
-    subscription = stream_share.subscribe("burst", Source)
-    assert burst_done.wait(5)
-    time.sleep(0.05)
-    chunks = list(subscription)
+    monkeypatch.setattr(stream_share, "SUBSCRIBER_MAX_BYTES", 20 * 188)
+    source = _BurstSource(400)
+    subscription = stream_share.subscribe("burst", lambda: source)
+    time.sleep(0.2)
+    assert source.sent <= 22  # the upstream is paused, not read ahead and discarded
+    received = b"".join(subscription)
     subscription.close()
-    received = sum(len(chunk) for chunk in chunks)
-    assert 0 < received < 300 * 1040
-    assert any(chunk[:1] == b"\x47" for chunk in chunks)
-    assert len(subscription.inbox.skips) >= 1
+    assert received == b"".join(b"\x47" + n.to_bytes(4, "big") + bytes(183)
+                                for n in range(1, 401))
+    assert not subscription.inbox.skips
     assert stream_share._queued_bytes == 0
 
 
-def test_lagging_client_keeps_skipping_after_start(monkeypatch):
-    """A Pi transcoder falling behind later skips its backlog instead of being dropped."""
+def test_hanging_client_holds_up_others_only_briefly(monkeypatch):
+    from e2proxy import stream_share
+
+    monkeypatch.setattr(stream_share, "SUBSCRIBER_MAX_BYTES", 20 * 188)
+    monkeypatch.setattr(stream_share, "SHARED_WAIT_SECONDS", 0.3)
+    gate = threading.Event()
+
+    class Source(_BurstSource):
+        def read(self, size):
+            gate.wait(5)
+            return super().read(size)
+
+    source = Source(150)
+    fast = stream_share.subscribe("hang", lambda: source)
+    hanging = stream_share.subscribe("hang", lambda: source)
+    started = time.monotonic()
+    gate.set()
+    assert sum(len(chunk) for chunk in fast) == 150 * 188
+    assert time.monotonic() - started < 2  # one budget, not one wait per full queue
+    assert not fast.inbox.skips and hanging.inbox.skips
+    fast.close()
+    hanging.close()
+    assert stream_share._queued_bytes == 0
+
+
+def test_closing_a_full_client_releases_the_waiting_upstream(monkeypatch):
     from e2proxy import stream_share
 
     monkeypatch.setattr(stream_share, "SUBSCRIBER_MAX_BYTES", 4 * 188)
+    subscription = stream_share.subscribe("full", lambda: _BurstSource(10 ** 6))
+    time.sleep(0.1)
+    subscription.close()
+    deadline = time.monotonic() + 2
+    while not subscription.hub.ended and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert subscription.hub.ended
+    assert stream_share._queued_bytes == 0
+
+
+def test_client_over_wait_limit_skips_then_is_dropped(monkeypatch):
+    """A client that never catches up resumes at live a few times before it is dropped."""
+    from e2proxy import stream_share
+
+    monkeypatch.setattr(stream_share, "SUBSCRIBER_MAX_BYTES", 4 * 188)
+    monkeypatch.setattr(stream_share, "LONE_WAIT_SECONDS", 0)
     inbox = stream_share._Inbox()
-    inbox.created = time.monotonic() - 3600  # long after the start burst
     puts = 0
     while not inbox.final and puts < 1000:
         inbox.put(b"\x47" + bytes(187))
@@ -535,6 +575,20 @@ def test_lagging_client_keeps_skipping_after_start(monkeypatch):
     assert inbox.final and len(inbox.skips) == stream_share.MAX_SKIPS_PER_WINDOW
     assert puts > 4 * stream_share.MAX_SKIPS_PER_WINDOW
     inbox.close()
+
+
+def test_client_resumes_at_a_packet_start_after_a_skip(monkeypatch):
+    from e2proxy import stream_share
+
+    monkeypatch.setattr(stream_share, "SUBSCRIBER_MAX_BYTES", 2 * 1040)
+    monkeypatch.setattr(stream_share, "LONE_WAIT_SECONDS", 0)
+    inbox = stream_share._Inbox()
+    for _ in range(3):
+        inbox.put(b"\x00" * 100 + (b"\x47" + bytes(187)) * 5)  # unaligned, like socket reads
+    assert len(inbox.skips) == 1
+    assert inbox.get() == (b"\x47" + bytes(187)) * 5
+    inbox.close()
+    assert stream_share._queued_bytes == 0
 
 
 def test_orphaned_hub_closes_socket_backed_source():

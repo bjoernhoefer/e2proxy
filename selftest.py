@@ -221,7 +221,7 @@ def check_shared_stream_stall():
     assert received == 600 * 1316, received
     assert stream_share._queued_bytes == 0
 
-    # A provider start burst skips a lagging client's backlog instead of dropping it.
+    # A provider start burst pauses the upstream: a slow client gets it without a gap.
     class Burst:
         left = 200
 
@@ -241,7 +241,7 @@ def check_shared_stream_stall():
         burst.close()
     finally:
         stream_share.SUBSCRIBER_MAX_BYTES = limit
-    assert len(burst.inbox.skips) >= 1 and chunks, burst.inbox.skips
+    assert not burst.inbox.skips and sum(map(len, chunks)) == 200 * 990, burst.inbox.skips
     assert stream_share._queued_bytes == 0
 
     # WebUI stop ends a stream and its clients; a hub without clients stops reading.

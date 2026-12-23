@@ -24,9 +24,14 @@ SUBSCRIBER_MAX_BYTES = 8 * 1024 * 1024
 MAX_QUEUED_BYTES = 32 * 1024 * 1024
 STARTUP_TIMEOUT = 15
 # IPTV providers often send their timeshift buffer at once (measured: ~26 MiB in
-# 2.5 s), and a relay forwards that burst late over WireGuard. A lagging client
-# (slow link, Pi transcoder) skips its backlog and resumes at live instead of
-# being dropped; only one skipping more often than this per window is dropped.
+# 2.5 s). A full client queue therefore pauses the upstream read (TCP slows the
+# provider down): any discarded data is a hole that browsers playing Jellyfin's
+# HLS remux cannot decode across. A lone client may pause for LONE_WAIT_SECONDS
+# at a time; with several clients each one may hold up the others for at most
+# SHARED_WAIT_SECONDS per window. Only then does it skip its backlog and resume
+# at live, and one skipping more often than allowed per window is dropped.
+LONE_WAIT_SECONDS = 30
+SHARED_WAIT_SECONDS = 3
 SKIP_WINDOW_SECONDS = 60
 MAX_SKIPS_PER_WINDOW = 8
 TS_PACKET = 188
@@ -50,6 +55,7 @@ class _Inbox:
         self.size = 0
         self.cond = threading.Condition()
         self.final = False
+        self.waits = collections.deque()  # (time, seconds) spent holding up others
         self.skips = collections.deque()
         self.skipped_bytes = 0
         self.resync = False
@@ -77,7 +83,34 @@ class _Inbox:
         self.resync = True
         return True
 
-    def put(self, value):
+    def _wait_for_space(self, value, shared):
+        """Pause the caller until ``value`` fits; False once the budget is used up."""
+        started = last = time.monotonic()
+        while self.waits and started - self.waits[0][0] > SKIP_WINDOW_SECONDS:
+            self.waits.popleft()
+        held = sum(seconds for _, seconds in self.waits)
+        spent = 0.0
+        fits = False
+        while not self.final:
+            fits = self._reserve(value)
+            if fits:
+                break
+            others = shared()
+            if last - started >= LONE_WAIT_SECONDS or (
+                    others and held + spent >= SHARED_WAIT_SECONDS):
+                break
+            # Polling: the total limit is also freed by other clients' queues.
+            self.cond.wait(0.05)
+            now = time.monotonic()
+            if others:
+                spent += now - last
+            last = now
+        if spent:
+            self.waits.append((started, spent))
+        return fits
+
+    def put(self, value, shared=lambda: False):
+        """Queue ``value``; ``shared()`` tells whether waiting holds up other clients."""
         with self.cond:
             if self.final:
                 return
@@ -85,7 +118,9 @@ class _Inbox:
                 self.items.append(_END)
                 self.final = True
             else:
-                fits = self._reserve(value)
+                fits = self._reserve(value) or self._wait_for_space(value, shared)
+                if self.final:  # closed or stopped while waiting
+                    return
                 if not fits and self._skip_backlog():
                     fits = self._reserve(value)
                 if fits:
@@ -95,7 +130,7 @@ class _Inbox:
                     self._discard()
                     self.items.append(_DROP)
                     self.final = True
-            self.cond.notify()
+            self.cond.notify_all()
 
     def get(self):
         with self.cond:
@@ -107,6 +142,7 @@ class _Inbox:
                     return item
                 self.size -= len(item)
                 _release(len(item))
+                self.cond.notify_all()
                 if not self.resync:
                     return item
                 start = _ts_sync(item)
@@ -252,7 +288,7 @@ class _Hub:
         with self.lock:
             subscribers = list(self.subscribers)
         for inbox in subscribers:
-            inbox.put(value)
+            inbox.put(value, lambda: len(self.subscribers) > 1)
 
     def _run(self):
         try:

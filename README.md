@@ -324,8 +324,8 @@ or with `iptv_relay` = `off`, a node behaves exactly like v9.7 (standalone-safe)
   "transcoder busy" for up to 45 s); another client's transcode is never interrupted.
 - **Shared streams:** when the last viewer leaves, the upstream socket is shut down and reading stops
   immediately (before 9.9 a relayed channel could keep reading forever and block the account). A
-  viewer more than 8 MiB behind (WireGuard, Pi transcoder) skips its backlog and continues live; it
-  is disconnected only after more than 8 skips within 60 s. The WebUI player reconnects up to 3×
+  viewer more than 8 MiB behind (WireGuard, Pi transcoder) first pauses the upstream (since 9.12, see
+  "Raw SAT/IPTV channels"), then skips its backlog; more than 8 skips within 60 s disconnect it. The WebUI player reconnects up to 3×
   when running playback stalls for 10 s; a start gets 15 s (direct) or 45 s (transcode) first.
 - **WebUI direct play (9.10):** browsers that play H.264/AAC MP4 first request the built-in profile
   `web-direct`: video is copied into fragmented MP4, only audio becomes AAC 128k. It starts in
@@ -514,19 +514,22 @@ answers **410 Gone**; `/epg.xml` ignores the `folder` parameter. Stored
 Xtream gateway below instead.
 
 Raw SAT/IPTV channels share one upstream connection per channel. Each client
-may lag up to 8 MiB behind (about 5–10 s of HD) before it is disconnected;
-all clients together buffer at most 32 MiB. Before v8.4 the limit was 32 socket
-reads (often only ~40 KB), so a brief network stall – e.g. Jellyfin over
-WireGuard probing the stream – ended SAT channels after about one second
-(`reason=client_too_slow`), while IPTV channels redirected directly to the
-provider kept working.
+buffers at most 8 MiB (about 5–10 s of HD), all clients together 32 MiB.
 
 IPTV providers often send their timeshift buffer at once when a stream starts
-(measured: ~26 MiB in 2.5 s). During the first 20 s of a subscription a client
-that falls more than 8 MiB behind therefore skips its backlog and continues at
-the next transport-stream packet (at most 8 skips) instead of being
-disconnected; later lag still disconnects it (v9.8). Before, every client
-behind WireGuard was disconnected by the VM after about one second.
+(measured: 19 MiB in 0.5 s). When a client's buffer is full, e2proxy pauses
+reading, so the provider slows down and nothing is lost (v9.12):
+
+- One viewer: up to 30 s per pause.
+- Several viewers of the same channel: a slow one may hold up the others for at
+  most 3 s per minute.
+
+Only after that does the client skip its backlog and continue at the next
+transport-stream packet; more than 8 skips within 60 s disconnect it. The log
+line `slow client skipped … KiB of backlog` reports this. Before v9.12 the
+start burst was skipped immediately. Jellyfin remuxed the hole into its HLS
+stream and the browser stopped after a few seconds with "A fatal error was
+encountered in the HLS stream" (`FATAL_HLS_ERROR`).
 
 Providers that report `max_connections=1` cannot serve one direct connection
 for Jellyfin while another device already uses the account; they commonly return
