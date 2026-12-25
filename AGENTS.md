@@ -129,6 +129,7 @@ switching tabs must not visibly shift the shared header or navigation.
 | Recorder | optional; API 404 when off; dedupe, skip, keep-last, recovery | `tests/test_recorder.py`, `tests/test_http.py` |
 | Rollout targets | `deploy/targets.json` valid, input sanitised | `tests/test_deploy.py` |
 | Coordinated release | optional immutable multi-architecture image goes to Azure before Pi; exact dispatch run, successful Azure vm deploy step and SHA checked; actual Pi deploy step must succeed, health/version checked by selftest; failures/partial release reported, no cross-host atomicity | `tests/test_coordinated_release.py`, selftest `health`/`version` |
+| Manual promotion | push pause is build-only, explicit dispatch overrides it; prebuilt OCI index and both configs match full main SHA and branch before Pi deploy, no layers; operator verifies Azure without token-backed coordination | `tests/test_deploy.py`, `tests/test_release_image.py` |
 
 ### Resource profile
 - Unified TV: bounded in-memory policy resolution, paginated channel/source views and existing stream pools; no permanent availability polling or new transcoder. Proxy delivery adds network traffic on the traversed gateway/peer links; direct IPTV delivery cannot be measured or stopped locally. Online XMLTV uses bounded streamed refreshes and a cache, not network work when opening the editor.

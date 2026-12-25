@@ -1413,6 +1413,20 @@ for that host in the pi-ops inventory, install a deploy runner with label
 `deploy-e2proxy-<host>`, add the entry. A failing Pi does not block the others. *Run workflow*
 (`workflow_dispatch`) accepts `hosts` = `all`, `none` or `host1,host2`.
 
+**Manual same-image promotion:** set repository variable `E2PROXY_AUTO_ROLLOUT_PAUSED=true`
+to make `main` pushes build-only; explicit dispatches still honor `hosts`. After the
+build publishes its OCI index, an operator may deploy that exact digest to Azure using
+the compatible receiver, wait for its selftest, health and version verification, then
+dispatch `build-deploy.yml` on `main` with `hosts=all` and
+`image_digest=sha256:<64 lowercase hex>`. The producer verifies the anonymous index,
+both linux/arm64 and linux/amd64 image configs, full OCI revision, full build SHA and
+`main` branch against the dispatch's source commit; invalid inputs fail without rebuilding.
+No image layers are downloaded for this verification. Pi deployment still uses unchanged
+pi-deploy. Without the coordination token, the producer **cannot verify Azure**: the
+operator must verify the Azure workflow succeeded for this digest before promoting it.
+The Pi-only result is not a coordinated cross-host success. Remove the pause variable to
+restore automatic push rollout. `hosts=none` remains build-only.
+
 **Optional coordinated Azure release:** once the compatible Azure `e2proxy.yml` receiver is
 installed, set the repository variable `E2PROXY_AZURE_REPOSITORY` to its `owner/repo` and
 the repository secret `AZURE_E2PROXY_WORKFLOW_TOKEN` to a fine-grained token with Actions
