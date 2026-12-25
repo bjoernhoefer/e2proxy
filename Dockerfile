@@ -19,7 +19,8 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 COPY e2proxy/ /app/e2proxy/
 COPY selftest.py /app/selftest.py
-RUN python3 -m compileall -q /app/e2proxy
+RUN python3 -c 'import json, os; json.dump({"branch": os.environ["E2PROXY_BUILD_BRANCH"], "sha": os.environ["E2PROXY_BUILD_SEQ"]}, open("/app/build-info.json", "w"))' \
+ && python3 -m compileall -q /app/e2proxy
 
 EXPOSE 8888
 # /api/health answers without touching receivers (a hung box once made the container "unhealthy").

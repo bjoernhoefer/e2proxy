@@ -94,6 +94,13 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v10.1</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-25</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Optional abgestimmter Rollout.</b> Nach Einrichtung prüft zuerst Azure dasselbe unveränderliche Image, danach folgen die Pi-Rollouts mit den bestehenden Schutzregeln. Der Selftest vergleicht die laufende API-Version mit dem Image-Build. Fehler und unvollständige Rollouts werden gemeldet; ein plattformübergreifender atomarer Rollback ist nicht möglich. Grund: beide Standorte sollen denselben überprüften Stand erhalten.</div>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Manuelle Image-Promotion.</b> Automatische Rollouts lassen sich pausieren; ein vorhandenes Image kann nach Prüfung beider Plattformen und des vollständigen Build-SHA ausdrücklich ausgerollt werden. Ohne Token muss der Azure-Erfolg zuvor manuell geprüft werden. Grund: beide Standorte können denselben Build erhalten, auch wenn die automatische Koordination noch nicht eingerichtet ist.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v10.0</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-25</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Medien Management vereinheitlicht Fernsehsender.</b> Ein Sender bündelt SAT- und IPTV-Quellen; Bouquets und separate Jellyfin/Plex/Enigma-Freigaben bleiben erhalten. Eine kompakte Senderliste mit Detailansicht, bewusster Zusammenführung und Quellenregeln ersetzt die lange Favoritenverwaltung. Profilverbote gelten vor Standortprioritäten: „nur IPTV“ fällt niemals auf SAT zurück. Senderlogos und ausdrücklich gewähltes SAT-/XMLTV-EPG bleiben unabhängig von der Videoquelle; Routingstrategien werden bei aktiviertem Sync geteilt. Direktzustellung bleibt möglich, kontrolliertes Start-Failover benötigt Proxy. Grund: dieselben Programme mehrerer Anbieter und Standorte sollen einmal gepflegt und nachvollziehbar zugestellt werden. Bestehende Referenzen bleiben kompatibel; VOD und vorreservierte Aufnahmen bleiben unverändert.</div>

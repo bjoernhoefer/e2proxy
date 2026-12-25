@@ -1403,7 +1403,7 @@ Rollouts are fully automated following the pi-ops standard
 ```
 PR ──▶ test.yml (ruff · pytest · --selfcheck · docker build + selftest.py)
 main ─▶ build-deploy.yml: test ─▶ build arm64 + amd64 image → ghcr.io/bjoernhoefer/e2proxy@sha256:…
-                          targets (deploy/targets.json) ─▶ deploy matrix, one job per Pi
+                          optional Azure deploy + verification ─▶ deploy matrix, one job per Pi
                               └─ self-hosted runner on the Pi: pi-deploy (guardrails, selftest, rollback)
 ```
 
@@ -1412,6 +1412,43 @@ rollout target (`host`, `runner_label`, `deploy_user`, `enabled`). To add a Pi: 
 for that host in the pi-ops inventory, install a deploy runner with label
 `deploy-e2proxy-<host>`, add the entry. A failing Pi does not block the others. *Run workflow*
 (`workflow_dispatch`) accepts `hosts` = `all`, `none` or `host1,host2`.
+
+**Manual same-image promotion:** set repository variable `E2PROXY_AUTO_ROLLOUT_PAUSED=true`
+to make `main` pushes build-only; explicit dispatches still honor `hosts`. After the
+build publishes its OCI index, an operator may deploy that exact digest to Azure using
+the compatible receiver, wait for its selftest, health and version verification, then
+dispatch `build-deploy.yml` on `main` with `hosts=all` and
+`image_digest=sha256:<64 lowercase hex>`. The producer verifies the anonymous index,
+both linux/arm64 and linux/amd64 image configs, full OCI revision, full build SHA and
+`main` branch against the dispatch's source commit; invalid inputs fail without rebuilding.
+No image layers are downloaded for this verification. Pi deployment still uses unchanged
+pi-deploy. Without the coordination token, the producer **cannot verify Azure**: the
+operator must verify the Azure workflow succeeded for this digest before promoting it.
+The Pi-only result is not a coordinated cross-host success. Remove the pause variable to
+restore automatic push rollout. `hosts=none` remains build-only.
+
+**Optional coordinated Azure release:** once the compatible Azure `e2proxy.yml` receiver is
+installed, set the repository variable `E2PROXY_AZURE_REPOSITORY` to its `owner/repo` and
+the repository secret `AZURE_E2PROXY_WORKFLOW_TOKEN` to a fine-grained token with Actions
+read/write only on that target repository. Neither is needed for Pi-only operation. With
+coordination enabled, a missing token fails the release before deploying. A dispatch passes
+`action=deploy`, the immutable multi-architecture `image`, full source `expected_sha` and
+unique `release_id` (`run_id-run_attempt`); the receiver run must be named
+`e2proxy-release-<release_id>`. Azure must deploy and verify that exact image and SHA,
+its selftest, health and version before any Pi job starts. Pi's existing pi-deploy runs
+the same image and selftest, including health and the running API's build identity. The
+producer checks the successful Azure `vm` job and `e2proxy deploy` step for the actual
+run attempt; run discovery is bounded by the current producer build job's start time
+(read through the source repository's Actions API). The final job also rejects skipped
+or unsuccessful Pi deploy steps. Current pi-deploy accepts only
+40-character Git SHAs. `hosts=none` is build-only and never dispatches Azure.
+
+This is **not an atomic cross-host transaction**. Each platform handles its own rollback on
+failure; Azure can already be updated when a Pi fails or is superseded. Timeouts or
+cancellation can leave an Azure run still executing: inspect both workflow runs and the
+actual target versions before retrying. Re-run all jobs rather than only failed jobs: the
+result check requires Azure confirmation for the current attempt. ⚠️ OFFEN: set up the target credential and validate
+the receiver and real rollout before enabling coordination.
 
 Verify a rollout: `curl -s http://<pi>:8888/api/version` (build id = git sha), also shown under
 Settings → About and in the Help page header.

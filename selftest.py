@@ -24,6 +24,7 @@ from unittest.mock import patch
 
 BASE = os.environ.get("E2PROXY_SELFTEST_URL", "http://127.0.0.1:8888")
 LOGO_BASE = os.environ.get("E2PROXY_SELFTEST_LOGO_URL", "http://127.0.0.1:8889")
+BUILD_INFO = pathlib.Path("/app/build-info.json")
 
 
 def get(path, timeout=5):
@@ -42,6 +43,22 @@ def check_health():
             if time.time() > deadline:
                 raise
             time.sleep(2)
+
+
+def check_version():
+    from e2proxy.version import BUILD_BRANCH, BUILD_SEQ, INTERNAL_VERSION, VERSION
+
+    if BUILD_INFO.exists() or pathlib.Path(__file__).resolve() == pathlib.Path("/app/selftest.py"):
+        info = json.loads(BUILD_INFO.read_text())
+        assert os.environ.get("E2PROXY_BUILD_SEQ") == info["sha"], "container build SHA was overridden"
+        assert BUILD_BRANCH == info["branch"] and BUILD_SEQ == info["sha"][:7], "container build was overridden"
+        expected = f"{VERSION}+{info['branch'].split('/')[-1]}.{info['sha'][:7]}"
+    else:
+        expected = INTERNAL_VERSION
+
+    status, body = get("/api/version")
+    assert status == 200 and json.loads(body).get("internal_version") == expected, \
+        "running API version differs from this container's build"
 
 
 def check_ui():
@@ -1040,7 +1057,8 @@ def main():
 
 
 def run_checks():
-    checks = [("health", check_health), ("ui", check_ui), ("iptv-settings", check_iptv_settings),
+    checks = [("health", check_health), ("version", check_version), ("ui", check_ui),
+              ("iptv-settings", check_iptv_settings),
               ("iptv-favorite", check_iptv_favorite), ("openwebif-favorites", check_openwebif_favorites),
               ("jellyfin", check_jellyfin_contract),
               ("xtream", check_xtream_gateway), ("jellyfin-sync", check_jellyfin_sync),

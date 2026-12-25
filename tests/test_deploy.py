@@ -7,7 +7,7 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "deploy"))
-from resolve_targets import resolve  # noqa: E402
+from resolve_targets import main, resolve  # noqa: E402
 
 T = [{"host": "pi-a", "runner_label": "deploy-e2proxy", "deploy_user": "pi"},
      {"host": "pi-b", "runner_label": "deploy-e2proxy-pi-b", "deploy_user": "pi", "enabled": False}]
@@ -32,3 +32,18 @@ def test_invalid_input_rejected(requested, targets):
 def test_shipped_targets_file_is_valid():
     targets = json.loads((ROOT / "deploy" / "targets.json").read_text())["targets"]
     assert resolve("all", targets)
+
+
+@pytest.mark.parametrize("event,paused,expected", [
+    ("push", "true", []),
+    ("workflow_dispatch", "true", ["pi-a"]),
+    ("push", "false", ["pi-a"]),
+])
+def test_pause_only_affects_automatic_pushes(monkeypatch, tmp_path, capsys, event, paused, expected):
+    path = tmp_path / "targets.json"
+    path.write_text(json.dumps({"targets": T}))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+    monkeypatch.setenv("AUTO_ROLLOUT_PAUSED", paused)
+    assert main(["resolve_targets.py", "all", str(path)]) == 0
+    matrix = json.loads(capsys.readouterr().out.removeprefix("matrix="))
+    assert [target["host"] for target in matrix] == expected

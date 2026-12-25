@@ -6,6 +6,7 @@ Prints ``matrix=<json list>`` (GITHUB_OUTPUT format). Validates every entry so a
 typo in deploy/targets.json fails the run before anything touches a Pi.
 """
 import json
+import os
 import pathlib
 import re
 import sys
@@ -37,7 +38,10 @@ def resolve(requested, targets):
 def main(argv):
     path = pathlib.Path(argv[2] if len(argv) > 2 else pathlib.Path(__file__).with_name("targets.json"))
     try:
-        chosen = resolve(argv[1] if len(argv) > 1 else "all", json.loads(path.read_text())["targets"])
+        requested = argv[1] if len(argv) > 1 else "all"
+        if os.environ.get("GITHUB_EVENT_NAME") == "push" and os.environ.get("AUTO_ROLLOUT_PAUSED") == "true":
+            requested = "none"
+        chosen = resolve(requested, json.loads(path.read_text())["targets"])
     except (ValueError, KeyError, json.JSONDecodeError) as e:
         print(f"::error::{e}", file=sys.stderr)
         return 1

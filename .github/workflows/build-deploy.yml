@@ -18,6 +18,9 @@ on:
       hosts:
         description: "Rollout hosts: 'all' (enabled entries of deploy/targets.json), 'none', or comma-separated host ids"
         default: all
+      image_digest:
+        description: "Optional prebuilt OCI index digest (sha256:...); main only"
+        required: false
 
 permissions:
   contents: read
@@ -37,30 +40,51 @@ jobs:
     uses: ./.github/workflows/test.yml
 
   build:
-    needs: test
+    needs: [test, targets]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+      actions: read
     outputs:
-      digest: ${{ steps.build.outputs.digest }}
+      digest: ${{ steps.image.outputs.digest }}
+      coordinated_release: ${{ steps.azure.outputs.release_id }}
     steps:
       - uses: actions/checkout@v4
+      - name: Validate promotion input
+        if: inputs.image_digest != ''
+        env:
+          DIGEST: ${{ inputs.image_digest }}
+          IMAGE_OWNER: ${{ github.repository_owner }}
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+          EXPECTED_SHA: ${{ github.sha }}
+          EXPECTED_BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "::error::Promotion requires main."; exit 1; }
+          python3 deploy/verify_release_image.py
       - uses: docker/setup-qemu-action@v3
+        if: inputs.image_digest == ''
       - uses: docker/setup-buildx-action@v3
+        if: inputs.image_digest == ''
       - uses: docker/login-action@v3
+        if: inputs.image_digest == ''
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
+        if: inputs.image_digest == ''
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE }}
           tags: |
             type=sha,format=long
             type=raw,value=main
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
       - id: build
+        if: inputs.image_digest == ''
         uses: docker/build-push-action@v6
         with:
           context: ${{ env.CONTEXT }}
@@ -74,12 +98,22 @@ jobs:
             GIT_BRANCH=${{ github.ref_name }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Select immutable image
+        id: image
+        env:
+          PROMOTED: ${{ inputs.image_digest }}
+          BUILT: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          digest="${PROMOTED:-$BUILT}"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Invalid image digest"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       # The Pis pull without credentials (pi-deploy runs `docker pull`), so fail here – before any
       # deploy job – if the package is not public. GitHub offers no API to change package
       # visibility; it is a one-time switch in the package settings.
       - name: Verify the image is pullable anonymously
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.image.outputs.digest }}
           OWNER: ${{ github.repository_owner }}
         run: |
           repo="${IMAGE#ghcr.io/}"
@@ -92,6 +126,20 @@ jobs:
             exit 1
           fi
           echo "::notice::${IMAGE} is public – the Pis can pull without login"
+      - name: Coordinate Azure before Pi rollout
+        id: azure
+        if: github.ref == 'refs/heads/main' && needs.targets.outputs.matrix != '[]' && vars.E2PROXY_AZURE_REPOSITORY != ''
+        env:
+          AZURE_REPOSITORY: ${{ vars.E2PROXY_AZURE_REPOSITORY }}
+          AZURE_TOKEN: ${{ secrets.AZURE_E2PROXY_WORKFLOW_TOKEN }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+          RELEASE_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          SOURCE_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export IMAGE_REF="${IMAGE}@${DIGEST}"
+          python3 deploy/coordinated_release.py azure
+          echo "release_id=$RELEASE_ID" >> "$GITHUB_OUTPUT"
 
   targets:
     runs-on: ubuntu-latest
@@ -102,6 +150,7 @@ jobs:
       - id: resolve
         env:
           REQUESTED: ${{ inputs.hosts }}
+          AUTO_ROLLOUT_PAUSED: ${{ vars.E2PROXY_AUTO_ROLLOUT_PAUSED }}
         run: python3 deploy/resolve_targets.py "${REQUESTED:-all}" >> "$GITHUB_OUTPUT"
 
   deploy:
@@ -152,3 +201,41 @@ jobs:
             75) echo "::error::Pi guardrail refused the rollout (RAM/CPU/temperature/disk/undervoltage) – nothing changed. Re-run later."; exit 1 ;;
             *)  echo "::error::Rollout failed (rc=$rc) – pi-deploy rolled back. See 'journalctl -t pi-deploy' on the Pi."; exit 1 ;;
           esac
+
+  release-result:
+    if: always() && github.ref == 'refs/heads/main'
+    needs: [build, targets, deploy]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Report release outcome
+        env:
+          AZURE_REPOSITORY: ${{ vars.E2PROXY_AZURE_REPOSITORY }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          TARGET_RESULT: ${{ needs.targets.result }}
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+          TARGETS: ${{ needs.targets.outputs.matrix }}
+          GITHUB_TOKEN: ${{ github.token }}
+          COORDINATED_RELEASE: ${{ needs.build.outputs.coordinated_release }}
+          PROMOTED: ${{ inputs.image_digest }}
+        run: |
+          set -euo pipefail
+          if [[ "$TARGET_RESULT" != success || "$BUILD_RESULT" != success ]]; then
+            echo "::error::Build, target selection, or Azure coordination failed; Pi was not deployed."
+            exit 1
+          fi
+          if [[ "$TARGETS" == '[]' ]]; then
+            echo "::notice::Build only: no rollout requested."
+          elif [[ -z "$AZURE_REPOSITORY" ]]; then
+            [[ "$DEPLOY_RESULT" == success ]] || { echo "::error::Pi-only deployment failed."; exit 1; }
+            if [[ -n "$PROMOTED" ]]; then python3 deploy/coordinated_release.py pi; fi
+            echo "::notice::Pi-only deployment completed; Azure coordination is disabled."
+          else
+            [[ "$COORDINATED_RELEASE" == "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]] || { echo "::error::Azure was not verified for this attempt; release status is partial or uncertain."; exit 1; }
+            [[ "$DEPLOY_RESULT" == success ]] || { echo "::error::Azure succeeded but Pi deployment failed; release is partial."; exit 1; }
+            python3 deploy/coordinated_release.py pi
+            echo "::notice::Coordinated Azure and Pi release completed."
+          fi
