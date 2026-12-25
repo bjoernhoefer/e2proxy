@@ -385,6 +385,15 @@ references fail explicitly rather than relaxing restrictions. A targeted relay
 asks the chosen node for one concrete source; authenticated relay requests
 cannot start another cross-node routing loop.
 
+Policy-controlled relays require the peer to advertise `media_source_v1` in its
+authenticated node information. Older peers are rejected before opening a
+stream: their legacy favorite fallback could violate a hard source restriction.
+Exact requests use the separate `/stream/source` endpoint, so a peer rolled
+back after a cached capability probe cannot silently use its legacy `/stream`
+fallback. Upgrade all nodes used by a source policy; existing unconfigured
+legacy relays continue to work. Capability and role share the existing 60 s
+probe cache.
+
 The controlled live path is shared by HTTP/WebUI, OpenWebif, Plex/HDHR and
 Xtream. Recordings with a preacquired tuner retain their existing path.
 Start failures release their reservations before the next allowed source.

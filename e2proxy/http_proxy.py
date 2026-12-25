@@ -2085,15 +2085,20 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             return
 
         # ── Stream ────────────────────────────────────────
-        if path == "/stream":
+        if path in ("/stream", "/stream/source"):
             if "ref" not in params and "channel" not in params:
                 self.send_text("Missing: ref", 400)
                 return
 
             from e2proxy import live_sources
+            if path == "/stream/source":
+                params["media_source"] = ["1"]
             if live_sources.try_serve(self, params,
                                       params.get("profile", [get_default_profile()])[0],
                                       client_ip):
+                return
+            if path == "/stream/source":
+                self.send_text("Invalid exact-source request", 400)
                 return
 
             # Hängender Consumer (z.B. Aufnahme-ffmpeg mit Disk-Stall) darf den Handler

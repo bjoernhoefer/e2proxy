@@ -100,6 +100,7 @@ def test_info_requires_peer_token(server, node_dir, monkeypatch):
             status, body = error.code, None
         assert status == expected
     assert body["role"] == "both" and "version" in body and "token" not in body
+    assert node.MEDIA_SOURCE_CAPABILITY in body["capabilities"]
 
 
 def test_peer_check_reports_status(server, node_dir, monkeypatch):

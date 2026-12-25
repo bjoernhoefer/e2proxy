@@ -20,17 +20,22 @@ class Peer(http_server.BaseHTTPRequestHandler):
         srv = self.server
         if self.path == "/api/node/info":
             ok = self.headers.get("Authorization") == "Bearer " + TOKEN
-            body = json.dumps({"id": srv.peer_id, "role": srv.role}).encode()
+            body = json.dumps({"id": srv.peer_id, "role": srv.role,
+                               "capabilities": getattr(srv, "capabilities", [])}).encode()
             self.send_response(200 if ok else 401)
             self.end_headers()
             self.wfile.write(body)
+            return
+        if getattr(srv, "legacy_protocol", False) and self.path.startswith("/stream/source?"):
+            self.send_response(404)
+            self.end_headers()
             return
         srv.streams.append((self.path, dict(self.headers)))
         if srv.status != 200:
             self.send_response(srv.status)
             self.end_headers()
             return
-        body = b"TS from " + srv.peer_id.encode()
+        body = getattr(srv, "stream_body", b"TS from " + srv.peer_id.encode())
         if getattr(srv, "chunked", False):
             self.protocol_version = "HTTP/1.1"
             self.send_response(200)
@@ -126,6 +131,54 @@ def test_iptv_only_node_relays_sat_favorite(server, peers, sat_favorite):
     assert query["ref"] == [SAT_REF] and query["name"] == ["Das Erste"]
     assert headers["Authorization"] == "Bearer " + TOKEN
     assert headers[peer_relay.RELAY_HEADER] == "vm"
+
+
+@pytest.mark.parametrize("supported", [False, True])
+def test_sat_only_policy_requires_exact_source_peer(server, peers, monkeypatch, supported):
+    from e2proxy import source_policy, unified_channels
+
+    make, configure = peers
+    remote = make("remote")
+    remote.capabilities = [node.MEDIA_SOURCE_CAPABILITY] if supported else []
+    remote.stream_body = b"SAT exact source" if supported else b"IPTV legacy favorite fallback"
+    configure("iptv", [(remote, "")])
+    favorite = {"ref": SAT_REF, "name": "SAT-only", "channel_id": "sat-only"}
+    monkeypatch.setattr(unified_channels, "find_channel", lambda value: favorite)
+    monkeypatch.setattr(source_policy, "configured", lambda: True)
+    monkeypatch.setattr(source_policy, "resolve", lambda *args: {
+        "candidates": [{"ref": SAT_REF, "node_id": "remote"}],
+        "policy_id": "sat-only", "error": ""})
+    status, body = _stream(server)
+    if supported:
+        assert (status, body) == (200, b"SAT exact source")
+        assert len(remote.streams) == 1
+        assert remote.streams[0][0].startswith("/stream/source?")
+        assert "media_source=1" in remote.streams[0][0]
+    else:
+        assert status == 503 and b"IPTV" not in body
+        assert remote.streams == []
+
+
+def test_stale_peer_capability_cannot_enable_legacy_source_fallback(server, peers, monkeypatch):
+    from e2proxy import source_policy, unified_channels
+
+    make, configure = peers
+    remote = make("remote")
+    remote.capabilities = [node.MEDIA_SOURCE_CAPABILITY]
+    configure("iptv", [(remote, "")])
+    assert peer_relay._peer_role(node.settings()["peers"][0], TOKEN) == "both"
+    remote.capabilities = []
+    remote.legacy_protocol = True
+    remote.stream_body = b"IPTV legacy favorite fallback"
+    monkeypatch.setattr(unified_channels, "find_channel", lambda value: {
+        "ref": SAT_REF, "name": "SAT-only", "channel_id": "sat-only"})
+    monkeypatch.setattr(source_policy, "configured", lambda: True)
+    monkeypatch.setattr(source_policy, "resolve", lambda *args: {
+        "candidates": [{"ref": SAT_REF, "node_id": "remote"}],
+        "policy_id": "sat-only", "error": ""})
+    status, body = _stream(server)
+    assert status == 502 and b"IPTV" not in body
+    assert remote.streams == []
 
 
 def test_chunked_peer_stream_stays_chunked(server, peers, sat_favorite):

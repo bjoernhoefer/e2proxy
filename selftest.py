@@ -865,6 +865,7 @@ def check_node():
         node._write(node.validate({"id": "selftest", "role": "sat",
                                    "sites": {"pc": ["192.168.188.0/24"]}}))
         assert node.role() == "sat" and not node.has_iptv()
+        assert node.MEDIA_SOURCE_CAPABILITY in node.identity()["capabilities"]
         assert node.site_for_ip("192.168.188.13") == "pc" and node.site_for_ip("8.8.8.8") == ""
     node._cache.update(mtime=None, data=None)
 

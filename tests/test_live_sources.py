@@ -134,6 +134,12 @@ def test_targeted_peer_does_not_probe_other_peers(monkeypatch):
         "id": "wien", "peers": [{"id": "other", "url": "http://other.invalid"},
                                 {"id": "porto", "url": "http://porto.invalid"}]})
     monkeypatch.setattr(peer_relay.node, "token", lambda: "secret")
+    probed = []
+    monkeypatch.setattr(peer_relay.node, "_check_peer", lambda peer, secret:
+                        probed.append(peer["id"]) or {
+                            "status": "ok", "role": "both",
+                            "capabilities": [peer_relay.node.MEDIA_SOURCE_CAPABILITY]})
+    monkeypatch.setattr(peer_relay, "_roles", {})
     called = []
 
     class Response:
@@ -151,5 +157,6 @@ def test_targeted_peer_does_not_probe_other_peers(monkeypatch):
     outcome, status = peer_relay.relay_source(
         Handler(), {"node_id": "porto", "ref": "1:0:1:1:", "receiver": "rx2"}, "pass", "ARD")
     assert (outcome, status) == (peer_relay.REFUSED, 503)
+    assert probed == ["porto"]
     assert called == [("porto", {"ref": "1:0:1:1:", "profile": "pass",
                                 "media_source": "1", "name": "ARD", "receiver": "rx2"}), "closed"]

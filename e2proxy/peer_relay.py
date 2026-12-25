@@ -44,21 +44,27 @@ _known_roles = {}  # last role a peer reported successfully (survives outages)
 _roles_lock = threading.Lock()
 
 
-def _peer_role(peer, secret):
-    """Role reported by the peer's /api/node/info, cached; None when unreachable."""
+def _peer_status(peer, secret):
+    """Cache role and exact-source support from one authenticated peer probe."""
     key = (peer["id"], peer["url"])
     now = time.monotonic()
     with _roles_lock:
         hit = _roles.get(key)
         if hit and hit[0] > now:
-            return hit[1]
+            return hit[1], hit[2]
     result = node._check_peer(peer, secret)
     role = result.get("role") if result.get("status") == "ok" else None
+    exact_source = bool(role and node.MEDIA_SOURCE_CAPABILITY in result.get("capabilities", []))
     with _roles_lock:
-        _roles[key] = (now + (ROLE_TTL if role else FAILED_ROLE_TTL), role)
+        _roles[key] = (now + (ROLE_TTL if role else FAILED_ROLE_TTL), role, exact_source)
         if role:
             _known_roles[key] = role
-    return role
+    return role, exact_source
+
+
+def _peer_role(peer, secret):
+    """Role reported by the peer's /api/node/info, cached; None when unreachable."""
+    return _peer_status(peer, secret)[0]
 
 
 def _known_role(peer):
@@ -95,7 +101,8 @@ def _open_stream(peer, secret, query, client=""):
                "User-Agent": "e2proxy-relay"}
     if client:
         headers[CLIENT_HEADER] = client
-    conn.request("GET", (parts.path or "") + "/stream?" + urllib.parse.urlencode(query),
+    path = "/stream/source" if query.get("media_source") == "1" else "/stream"
+    conn.request("GET", (parts.path or "") + path + "?" + urllib.parse.urlencode(query),
                  headers=headers)
     return conn, conn.getresponse()
 
@@ -209,6 +216,16 @@ def _relay(handler, query, roles, component, label, target_id=""):
     else:
         targets = _sat_peers(node.site_for_ip(client_ip), roles)
     for peer, secret in targets:
+        if target_id:
+            role, exact_source = _peer_status(peer, secret)
+            if role is None:
+                outcome = UNREACHABLE
+                continue
+            if not exact_source:
+                log.warning("LIVE relay: peer %s lacks exact-source support; upgrade the peer",
+                            peer["id"], extra={"component": component})
+                outcome, status = REFUSED, 503
+                continue
         try:
             conn, response = _open_stream(peer, secret, query, client_ip)
         except (OSError, http.client.HTTPException) as error:
