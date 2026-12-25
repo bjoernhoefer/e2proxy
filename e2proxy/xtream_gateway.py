@@ -89,19 +89,24 @@ def _live_snapshot(provider):
             ref = next((value for value in ordered
                         if not value.startswith("iptv:")
                         or (provider_id and value.startswith(f"iptv:{provider_id}:"))), None)
+            from e2proxy import source_policy
+            routed = source_policy.configured()
+            if ref is None and routed:
+                ref = next(iter(ordered), None)
             if not ref:
                 continue
             extension = "ts"
             if ref.startswith("iptv:"):
                 _, _, item_id = ref.split(":", 2)
-                item = iptv_catalog.get_live_item(provider_id, item_id)
+                item = iptv_catalog.get_live_item(ref.split(":", 2)[1], item_id)
                 if not item:
                     raise ValueError("Selected live stream is absent from the provider catalogue")
                 extension = item.get("extension") or "ts"
                 if not _SAFE_EXTENSION.fullmatch(extension):
                     raise ValueError("Invalid selected live stream extension")
-            ident = _stable_id("live", folder["id"], favorite["ref"], ref)
-            key = (folder["id"], favorite["ref"], ref)
+            identity_ref = (favorite.get("export_source_refs") or {}).get(folder["id"], ref)
+            ident = _stable_id("live", folder["id"], favorite["ref"], identity_ref)
+            key = (folder["id"], favorite["ref"], identity_ref)
             if ident in seen and seen[ident] != key:
                 raise ValueError("Live stream identifier collision")
             seen[ident] = key
@@ -116,7 +121,8 @@ def _live_snapshot(provider):
                             "_epg_id": ref_to_tvg_id(favorite["ref"]),
                             "_epg_link": (ref_to_tvg_id(favorite["epg_ref"])
                                           if favorite.get("epg_ref") else ""),
-                            "_ref": ref, "_extension": extension})
+                            "_ref": ref, "_extension": extension,
+                            "_favorite": favorite})
             if len(streams) > MAX_ITEMS:
                 raise ValueError("Too many selected live channels")
     return categories, streams
@@ -216,6 +222,12 @@ def _media_url(provider, kind, item_id, extension):
 
 
 def _live_url(stream, provider, proxy=False):
+    from e2proxy import source_policy
+
+    favorite = stream.get("_favorite", {})
+    if source_policy.configured() and favorite.get("channel_id"):
+        return "/stream?" + urllib.parse.urlencode(
+            {"channel": favorite["channel_id"], "profile": "jellyfin", "name": stream["name"]})
     ref = stream["_ref"]
     if ref.startswith("iptv:") and not proxy:
         _, _, ident = ref.split(":", 2)
@@ -414,7 +426,37 @@ def handle(handler, parsed):
                 _, streams = _live_snapshot(provider)
                 stream = next((item for item in streams if item["stream_id"] == int(match[1])), None)
                 if stream:
-                    _send_redirect(handler, _live_url(stream, provider, proxy))
+                    from e2proxy import live_sources, source_policy
+
+                    if source_policy.configured():
+                        favorite = stream["_favorite"]
+                        if proxy:
+                            live_sources.try_serve(
+                                handler, {"channel": [favorite["channel_id"]]}, "jellyfin",
+                                handler.client_address[0])
+                        else:
+                            plan = source_policy.resolve(
+                                favorite, "jellyfin", handler.client_address[0])
+                            if plan["error"] or not plan["candidates"]:
+                                handler.send_text(plan["error"] or "No allowed source", 503)
+                            else:
+                                selected = plan["candidates"][0]
+                                if selected["ref"].startswith("iptv:"):
+                                    _, provider_id, item_id = selected["ref"].split(":", 2)
+                                    direct_provider = iptv.get_provider(provider_id)
+                                    item = iptv_catalog.get_live_item(provider_id, item_id)
+                                    if not direct_provider or not item:
+                                        handler.send_text("Selected IPTV source unavailable", 503)
+                                    else:
+                                        _send_redirect(handler, _media_url(
+                                            direct_provider, "live", item_id,
+                                            item.get("extension") or "ts"))
+                                else:
+                                    live_sources.try_serve(
+                                        handler, {"channel": [favorite["channel_id"]]},
+                                        "jellyfin", handler.client_address[0])
+                    else:
+                        _send_redirect(handler, _live_url(stream, provider, proxy))
                 else:
                     handler.send_text("Not found", 404)
             else:

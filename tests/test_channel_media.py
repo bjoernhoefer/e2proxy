@@ -163,3 +163,170 @@ def test_guide_filter_dedupes_and_uses_linked_sat_guide_for_new_favorite():
     assert filtered.count("Magnum") == 1  # own programmes win and are not doubled
     assert "SAT B" not in filtered and "Other" not in filtered
     assert 'channel="iptv_p_2"' in filtered and filtered.count("SAT A") == 1
+
+
+def test_explicit_guide_overrides_playback_sources(monkeypatch, tmp_path):
+    import hashlib
+    from e2proxy import epg, online_epg
+    monkeypatch.setattr(online_epg, "DATA_DIR", str(tmp_path))
+    online_epg.save_feeds([{"id": "f", "name": "Feed", "url": "https://example.test/guide"}])
+    online_epg._atomic_json(online_epg._cache_path("f"), {
+        "updated": 4000000000, "url_hash": hashlib.sha256(b"https://example.test/guide").hexdigest(),
+        "channels": [], "programmes": {
+            "online": ['<programme channel="online"><title>Online chosen</title></programme>']}})
+    favorites = [
+        {"ref": "iptv:p:1", "name": "A", "epg_selection": {"mode": "sat", "ref": "1:0:1:A:"}},
+        {"ref": "iptv:p:2", "name": "B", "epg_selection": {"mode": "online", "feed_id": "f", "channel_id": "online"}},
+    ]
+    monkeypatch.setattr(epg, "load_favorites", lambda: favorites)
+    monkeypatch.setattr(epg, "get_logo_for_xmltv", lambda name: "")
+    channels = [{"ref": f["ref"], "name": f["name"], "source": "iptv", "provider_id": "p", "epg_id": "prov"}
+                for f in favorites]
+    xml = epg.build_merged_xmltv(channels, {"1:0:1:A:": _sat("A"), "iptv:p:1": _sat("WRONG"),
+                                              "iptv:p:2": _sat("WRONG")}, {}, {}, False)
+    assert 'channel="iptv_p_1"' in xml and ">SAT A<" in xml
+    assert 'channel="iptv_p_2"' in xml and "Online chosen" in xml
+    assert "WRONG" not in xml
+
+
+def test_explicit_logo_name_overrides_channel_name(logo_db, monkeypatch):
+    from e2proxy import channel_media
+    monkeypatch.setattr(channel_media, "_iptv_item", lambda ref: {"name": "Das Erste HD"})
+    favorite = {"ref": "iptv:p:1", "name": "A", "logo_name": "ORF 1 HD"}
+    assert "ORF_1_HD" in channel_media.favorite_logo_url(favorite, {}) or "orf1.png" in channel_media.favorite_logo_url(favorite, {})
+
+
+def test_filtered_guide_never_uses_legacy_link_for_explicit_online(monkeypatch):
+    from e2proxy import epg
+    monkeypatch.setattr(epg, "load_favorites", lambda: [{"ref": "iptv:p:1", "name": "A",
+        "epg_ref": "1:0:1:A:", "epg_selection": {"mode": "online", "feed_id": "f", "channel_id": "x"}}])
+    xml = "<tv>" + _programme("1_0_1_A", "20261215060000", "Unselected") + "</tv>"
+    result = epg.filter_epg_xml(xml, {"iptv_p_1"}, {"iptv_p_1": "1_0_1_A"})
+    assert "Unselected" not in result
+
+
+def test_overview_explicit_sat_reports_stale_cache(monkeypatch, tmp_path):
+    from e2proxy import channel_media, epg
+    monkeypatch.setattr(epg, "SAT_EVENTS_FILE", str(tmp_path / "sat.json"))
+    monkeypatch.setattr(epg, "_sat_stale_refs", set())
+    monkeypatch.setattr(epg, "_sat_events", {})
+    epg.store_sat_events({"1:0:1:A:": _sat("A")})
+    epg._set_sat_stale({"1:0:1:A:"}, {"1:0:1:A:"})
+    status = channel_media._selected_epg_status({"mode": "sat", "ref": "1:0:1:A:"}, {})
+    assert status == "stale"
+    monkeypatch.setattr(epg, "_sat_stale_refs", None)
+    assert epg.sat_events_stale("1:0:1:A:")
+
+
+def test_missing_feed_is_distinct_and_never_uses_old_target_guide(monkeypatch, tmp_path):
+    from e2proxy import channel_media, epg, online_epg
+    monkeypatch.setattr(online_epg, "DATA_DIR", str(tmp_path))
+    favorite = {"ref": "iptv:p:1", "name": "A", "epg_selection": {
+        "mode": "online", "feed_id": "absent", "channel_id": "news"}}
+    monkeypatch.setattr(channel_media, "load_favorites", lambda: [favorite])
+    monkeypatch.setattr(channel_media, "_iptv_item", lambda ref: {})
+    monkeypatch.setattr(epg, "load_favorites", lambda: [favorite])
+    row = channel_media.overview()[0]
+    assert row["epg_status"] == "missing_feed" and not row["has_epg"]
+    xml = '<tv><channel id="iptv_p_1"><display-name>A</display-name></channel>' + _programme(
+        "iptv_p_1", "20261215060000", "Old provider") + '</tv>'
+    assert "Old provider" not in epg.filter_epg_xml(xml, {"iptv_p_1"})
+
+
+def test_filter_materializes_explicit_sat_without_old_target(monkeypatch, tmp_path):
+    from e2proxy import epg
+    monkeypatch.setattr(epg, "SAT_EVENTS_FILE", str(tmp_path / "sat.json"))
+    monkeypatch.setattr(epg, "_sat_events", {})
+    epg.store_sat_events({"1:0:1:A:": _sat("A")})
+    monkeypatch.setattr(epg, "load_favorites", lambda: [{"ref": "iptv:p:1", "name": "A",
+        "epg_selection": {"mode": "sat", "ref": "1:0:1:A:"}}])
+    xml = "<tv>" + _programme("iptv_p_1", "20261215060000", "Old provider") + "</tv>"
+    result = epg.filter_epg_xml(xml, {"iptv_p_1"})
+    assert "Old provider" not in result and ">SAT A<" in result
+    assert '<channel id="iptv_p_1">' in result
+
+
+def test_cache_patch_changes_guide_without_fetch(monkeypatch, tmp_path):
+    from e2proxy import epg, online_epg
+    import hashlib
+    monkeypatch.setattr(online_epg, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(epg, "EPG_CACHE_FILE", str(tmp_path / "guide.xml"))
+    online_epg.save_feeds([{"id": "f", "name": "Feed", "url": "https://example.test/guide"}])
+    online_epg._atomic_json(online_epg._cache_path("f"), {
+        "updated": 4000000000, "url_hash": hashlib.sha256(b"https://example.test/guide").hexdigest(),
+        "channels": [], "programmes": {"x": ['<programme channel="x"><title>New online</title></programme>']}})
+    favorite = {"ref": "iptv:p:1", "name": "A", "epg_selection": {
+        "mode": "online", "feed_id": "f", "channel_id": "x"}}
+    monkeypatch.setattr(epg, "load_favorites", lambda: [favorite])
+    original = '<tv><channel id="iptv_p_1"><display-name>A</display-name></channel>' + _programme(
+        "iptv_p_1", "20261215060000", "Old provider") + '</tv>'
+    monkeypatch.setitem(epg.epg_cache, "xml", original)
+    assert epg.apply_explicit_selections_to_cache()
+    assert "New online" in epg.epg_cache["xml"] and "Old provider" not in epg.epg_cache["xml"]
+    assert "New online" in (tmp_path / "guide.xml").read_text()
+
+
+def test_filter_materializes_explicit_iptv_selection(monkeypatch, tmp_path):
+    from e2proxy import epg, iptv_catalog
+    favorite = {"ref": "1:0:1:A:", "name": "A", "epg_selection": {
+        "mode": "iptv", "ref": "iptv:p:2"}}
+    monkeypatch.setattr(epg, "load_favorites", lambda: [favorite])
+    monkeypatch.setattr(iptv_catalog, "get_live_item", lambda provider, item: {"epg_id": "selected"})
+    monkeypatch.setattr(iptv_catalog, "load_epg_meta", lambda provider: {})
+    provider = tmp_path / "provider.xml"
+    provider.write_text("<tv>" + _programme("selected", "20261215060000", "Selected IPTV") + "</tv>")
+    monkeypatch.setattr(iptv_catalog, "epg_path", lambda provider_id: str(provider))
+    xml = "<tv>" + _programme("1_0_1_A_", "20261215060000", "Old SAT") + "</tv>"
+    filtered = epg.filter_epg_xml(xml, {"1_0_1_A_"})
+    assert "Selected IPTV" in filtered and "Old SAT" not in filtered
+
+
+def test_selection_cache_scheduler_coalesces_and_retries(monkeypatch):
+    import threading
+    import time
+    from e2proxy import epg
+    started, release, completed = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def apply():
+        calls.append(len(calls))
+        if len(calls) == 1:
+            started.set()
+            assert release.wait(5)
+            return False
+        if len(calls) >= 3:
+            completed.set()
+        return True
+
+    monkeypatch.setattr(epg, "apply_explicit_selections_to_cache", apply)
+    monkeypatch.setitem(epg.epg_cache, "xml", "<tv/>")
+    monkeypatch.setattr(epg, "_selection_update_running", False)
+    monkeypatch.setattr(epg, "_selection_update_pending", False)
+    epg.schedule_explicit_selections_update()
+    assert started.wait(5)
+    epg.schedule_explicit_selections_update()
+    epg.schedule_explicit_selections_update()
+    release.set()
+    assert completed.wait(5)
+    deadline = time.monotonic() + 5
+    while epg._selection_update_running and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not epg._selection_update_running and len(calls) == 3
+
+
+def test_selection_scheduler_recovers_from_thread_start_failure(monkeypatch):
+    from e2proxy import epg
+    monkeypatch.setattr(epg, "_selection_update_running", False)
+    monkeypatch.setattr(epg, "_selection_update_pending", False)
+
+    class BrokenThread:
+        def __init__(self, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("no threads")
+
+    monkeypatch.setattr(epg.threading, "Thread", BrokenThread)
+    epg.schedule_explicit_selections_update()
+    assert not epg._selection_update_running
+    assert epg._selection_update_pending

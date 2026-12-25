@@ -281,6 +281,9 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
     iptv_panel = f"""
   <div class="tab-panel" id="tab-iptv">
     <div class="card">
+      <a class="btn" href="/iptv?tab=channels#sources" data-i18n="media.feeds">Online EPG feeds</a>
+    </div>
+    <div class="card">
       <div class="card-title" data-i18n="xtream.title">Xtream gateway</div>
       <p class="card-desc" data-i18n="xtream.warning">The selected provider can also be used for streaming and recording. Direct connections share its slots and cannot be enforced by e2proxy. Redirects contain provider credentials; HTTP exposes them beyond WireGuard. Use HTTPS if available and keep the gateway private.</p>
       <div class="field"><label><input id="xtream-enabled" type="checkbox"> <span data-i18n="xtream.enabled">Enable gateway</span></label></div>
@@ -298,6 +301,7 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
           <option value="proxy" data-i18n="xtream.delivery_proxy">Proxy through e2proxy</option>
         </select>
         <p class="card-desc" data-i18n="xtream.delivery_hint">Proxy keeps provider credentials off the client and counts every connection against the account limit; the stream then flows through this node.</p></div>
+      <p class="card-desc" data-i18n="media.delivery_explain">Direct delivery cannot observe provider failures or stream duration, or control failover after redirect. Proxy delivery retains control.</p>
       <button class="btn btn-primary" onclick="saveXtream()" data-i18n="common.save">Save</button>
       <div id="xtream-status" class="card-desc" role="status"></div>
     </div>

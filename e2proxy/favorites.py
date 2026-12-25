@@ -2,9 +2,11 @@
 import json
 import os
 import hashlib
+import glob
 import re
 import tempfile
 import threading
+import time
 
 from e2proxy.paths import FAVORITES_FILE
 from e2proxy.logs import log
@@ -56,6 +58,17 @@ def normalize_ref(ref):
         if not ref.endswith(":"):
             ref += ":"
     return ref
+
+
+def channel_id(ref):
+    """Stable catalog identity for a legacy reference."""
+    return hashlib.sha256(ref.encode("utf-8")).hexdigest()
+
+
+def find_by_ref(favorites, ref):
+    """Find a channel by an active source or a merged legacy identity."""
+    return next((fav for fav in favorites if ref in source_refs(fav)
+                 or ref in fav.get("legacy_refs", [])), None)
 
 
 def _folder_id_for_name(name):
@@ -117,9 +130,15 @@ def _migrate_favorites(raw):
     }
     assigned_numbers = set()
     next_number = max(used_numbers, default=0) + 1
+    from e2proxy import xtream_config  # lazy: avoid import cycles
+    provider_id = xtream_config.get_settings().get("provider_id", "")
     for favorite in raw:
         if not isinstance(favorite, dict):
             raise ValueError("Invalid favorite entry")
+        ref = favorite.get("ref")
+        if isinstance(ref, str) and ref and not favorite.get("channel_id"):
+            favorite["channel_id"] = channel_id(ref)
+            changed = True
         memberships = favorite.get("folders")
         if not isinstance(memberships, list):
             memberships = [DEFAULT_FOLDER_ID]
@@ -153,6 +172,23 @@ def _migrate_favorites(raw):
         if not isinstance(folder_sources, dict):
             favorite["folder_sources"] = {}
             changed = True
+        export_refs = favorite.get("export_source_refs")
+        if not isinstance(export_refs, dict):
+            export_refs = {}
+            favorite["export_source_refs"] = export_refs
+            changed = True
+        for folder in favorite["folders"]:
+            if folder in export_refs:
+                continue
+            override = favorite.get("folder_sources", {}).get(folder)
+            primary = normalize_ref(favorite.get("ref", ""))
+            ordered = ([override] if override else list(dict.fromkeys([primary, *source_refs(favorite)])))
+            selected = next((value for value in ordered if isinstance(value, str) and value
+                             and (not value.startswith("iptv:")
+                                  or (provider_id and value.startswith(f"iptv:{provider_id}:")))), None)
+            if selected:
+                export_refs[folder] = selected
+                changed = True
         # Favorites from before v8.0 stay visible in Jellyfin until switched off.
         if type(favorite.get("jellyfin")) is not bool:
             favorite["jellyfin"] = True
@@ -197,12 +233,19 @@ def _migrate_favorites(raw):
 def load_favorites(*, strict=False):
     try:
         if os.path.exists(FAVORITES_FILE):
-            with open(FAVORITES_FILE, 'r') as f:
-                favorites = json.load(f)
-            if _migrate_favorites(favorites):
-                save_favorites(favorites)
-            return favorites
-    except Exception as e:
+            try:
+                with open(FAVORITES_FILE, encoding="utf-8") as f:
+                    favorites = json.load(f)
+                if _migrate_favorites(favorites):
+                    save_favorites(favorites)
+                return favorites
+            except (ValueError, UnicodeError):
+                if not strict:
+                    os.replace(FAVORITES_FILE, f"{FAVORITES_FILE}.corrupt-{time.time_ns()}")
+                raise
+        if glob.glob(FAVORITES_FILE + ".corrupt-*"):
+            raise ValueError("Favorites file was quarantined")
+    except (OSError, ValueError, UnicodeError) as e:
         log.warning(f"Favoriten laden fehlgeschlagen: {e}")
         if strict:
             raise

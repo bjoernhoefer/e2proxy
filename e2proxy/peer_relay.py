@@ -108,6 +108,17 @@ def relay(handler, service_ref, profile, name=""):
     return _relay(handler, query, SAT_ROLES, "sat", name or service_ref)[0] == SERVED
 
 
+def relay_source(handler, source, profile, name="", web_player=False):
+    """Ask exactly one configured node for one source, never a second routing plan."""
+    query = {"ref": source["ref"], "profile": profile, "media_source": "1", "name": name}
+    if source.get("receiver"):
+        query["receiver"] = source["receiver"]
+    if web_player:
+        query["web_player"] = "1"
+    return _relay(handler, query, SAT_ROLES, "live", name or source["ref"],
+                  target_id=source["node_id"])
+
+
 def iptv_relay_active():
     """True when IPTV should be fetched from a dedicated IPTV peer."""
     data = node.settings()
@@ -186,12 +197,18 @@ def open_iptv(service_ref, client_ip="", site="", recording=False):
     raise RelayError(outcome, status, message)
 
 
-def _relay(handler, query, roles, component, label):
+def _relay(handler, query, roles, component, label, target_id=""):
     if handler.headers.get(RELAY_HEADER):
         return NO_PEER, None
     client_ip = handler.client_address[0]
     outcome, status = NO_PEER, None
-    for peer, secret in _sat_peers(node.site_for_ip(client_ip), roles):
+    if target_id:
+        token = node.token()
+        targets = ((peer, token) for peer in node.settings()["peers"]
+                   if token and peer["id"] == target_id)
+    else:
+        targets = _sat_peers(node.site_for_ip(client_ip), roles)
+    for peer, secret in targets:
         try:
             conn, response = _open_stream(peer, secret, query, client_ip)
         except (OSError, http.client.HTTPException) as error:

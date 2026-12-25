@@ -57,6 +57,41 @@ MAX_SAT_EVENTS_BYTES = 16 * 1024 * 1024
 _SAT_EVENT_KEYS = ("begin_timestamp", "duration_sec", "title", "shortdesc", "longdesc")
 _sat_events = {}
 _sat_events_lock = threading.Lock()
+_sat_stale_refs = None
+_selection_update_lock = threading.Lock()
+_selection_update_running = False
+_selection_update_pending = False
+
+
+def sat_events_stale(ref):
+    global _sat_stale_refs
+    with _sat_events_lock:
+        if _sat_stale_refs is None:
+            try:
+                with open(SAT_EVENTS_FILE + ".stale", encoding="utf-8") as file:
+                    data = json.load(file)
+                _sat_stale_refs = set(data) if isinstance(data, list) else set()
+            except (OSError, ValueError, TypeError):
+                _sat_stale_refs = set()
+        return ref in _sat_stale_refs
+
+
+def _set_sat_stale(refs, stale):
+    global _sat_stale_refs
+    sat_events_stale("")
+    with _sat_events_lock:
+        _sat_stale_refs.difference_update(refs)
+        _sat_stale_refs.update(stale)
+        try:
+            os.makedirs(os.path.dirname(SAT_EVENTS_FILE), exist_ok=True)
+            path = SAT_EVENTS_FILE + ".stale"
+            temp = path + ".tmp"
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as file:
+                json.dump(sorted(_sat_stale_refs), file)
+            os.replace(temp, path)
+        except OSError as exc:
+            log.warning("SAT EPG freshness could not be saved: %s", exc)
 
 
 def _load_sat_events():
@@ -99,7 +134,7 @@ def store_sat_events(events):
             pass
 
 
-def sat_events_for(refs):
+def sat_events_for(refs, include_expired=False):
     """Last known, unfinished SAT events for ``refs`` (receiver event format)."""
     global _sat_events
     with _sat_events_lock:
@@ -116,7 +151,7 @@ def sat_events_for(refs):
 
     result = {}
     for ref in refs:
-        upcoming = [ev for ev in events.get(ref, ()) if unfinished(ev)]
+        upcoming = [ev for ev in events.get(ref, ()) if include_expired or unfinished(ev)]
         if upcoming:
             result[ref] = [{key: ev.get(key, "") for key in _SAT_EVENT_KEYS} for ev in upcoming]
     return result
@@ -179,10 +214,14 @@ def apply_custom_logos_to_epg_cache():
 
     by_file = {}
     old_icons = {}
+    selected_logos = {
+        normalize_ref(f.get("ref", "")).rstrip("/").replace(":", "_"): f["logo_name"]
+        for f in load_favorites() if f.get("logo_name")
+    }
 
     def _repl(m):
         cid, name_esc = m.group(1), m.group(2)
-        name = _unescape(name_esc)
+        name = selected_logos.get(cid) or _unescape(name_esc)
         logo = _xmltv_logo(name)
         by_file.setdefault(logo_cache_filename(name), logo)
         if m.group(3) and logo:
@@ -485,7 +524,8 @@ def run_epg_update(triggered_by="manual"):
 
     try:
         favs = load_favorites()
-        fav_refs = {normalize_ref(f["ref"]) for f in favs}
+        fav_refs = {normalize_ref(f["ref"]) for f in favs
+                    if (f.get("epg_selection") or {}).get("mode", "auto") == "auto"}
         with channel_cache_lock:
             all_channels = list(channel_cache.get("channels", []))
         from e2proxy.iptv_catalog import get_live_channels
@@ -497,7 +537,20 @@ def run_epg_update(triggered_by="manual"):
         # SAT channels whose EPG is borrowed by other favorites (IPTV mirrors).
         target_refs.update(normalize_ref(f["epg_ref"]).rstrip("/") for f in favs
                            if isinstance(f.get("epg_ref"), str) and f["epg_ref"]
+                           and (f.get("epg_selection") or {}).get("mode", "auto") == "auto"
                            and not f["epg_ref"].startswith("iptv:"))
+        auto_target_refs = set(target_refs)
+        target_refs.update(normalize_ref(s["ref"]).rstrip("/") for f in favs
+                           if (s := f.get("epg_selection") or {}).get("mode") == "sat"
+                           and isinstance(s.get("ref"), str) and s["ref"])
+
+        from e2proxy import online_epg
+        if triggered_by != "startup":
+            for feed_id, ids in online_epg.selected_by_feed(favs).items():
+                try:
+                    online_epg.refresh(feed_id, ids)
+                except Exception:
+                    _epg_log(f"Online-EPG {feed_id}: refresh failed; cached data retained")
 
         # The provider guide is a large download: never at start-up, otherwise only
         # when older than 20 h or when favorites need channels it does not hold.
@@ -539,6 +592,12 @@ def run_epg_update(triggered_by="manual"):
                 if ref not in merged or len(evs) > len(merged[ref]):
                     merged[ref] = evs
         sat_target_refs = {ref for ref in target_refs if not ref.startswith("iptv:")}
+        cached_sat = sat_events_for(sat_target_refs)
+        explicit_sat_refs = {normalize_ref(s["ref"]).rstrip("/") for f in favs
+                             if (s := f.get("epg_selection") or {}).get("mode") == "sat"
+                             and isinstance(s.get("ref"), str) and s["ref"]}
+        cached_sat.update(sat_events_for(explicit_sat_refs, include_expired=True))
+        fresh_sat = {ref for ref in sat_target_refs if merged.get(ref)}
         if not receivers and sat_target_refs:
             peer_events = {}
             try:
@@ -547,6 +606,7 @@ def run_epg_update(triggered_by="manual"):
             except Exception as exc:  # optional source
                 _epg_log(f"SAT-EPG von Peer fehlgeschlagen: {exc}")
             if peer_events:
+                fresh_sat.update(peer_events)
                 _epg_log(f"SAT-EPG von Peer: {len(peer_events)} Sender")
                 store_sat_events(peer_events)
             else:
@@ -573,15 +633,23 @@ def run_epg_update(triggered_by="manual"):
             evs = zap_and_fetch_epg(rx, ref, wait_sec=30)
             if evs:
                 merged[ref] = evs
+                fresh_sat.add(ref)
                 _epg_log(f"  → {len(evs)} events reloaded")
             with epg_run_lock:
                 epg_run_state["done"] = idx + 1
                 epg_run_state["progress"] = 10 + int(10 * (idx + 1) / max(len(missing), 1))
 
+        for ref, events in cached_sat.items():
+            if not merged.get(ref):
+                merged[ref] = events
+        if sat_target_refs:
+            _set_sat_stale(sat_target_refs, {ref for ref in cached_sat if ref not in fresh_sat})
+
         # ── Phase 3: Rytec Online-Fallback ──────────────────
         with epg_run_lock:
             epg_run_state["phase"] = "Online-Quelle (Rytec)"
-        still_missing = [r for r in sat_target_refs if r not in merged or not merged[r]]
+        still_missing = [r for r in sat_target_refs & auto_target_refs
+                         if r not in merged or not merged[r]]
         rytec_progs = {}
         if still_missing:
             _epg_log(f"{len(still_missing)} Sender noch ohne EPG — lade Rytec")
@@ -593,7 +661,13 @@ def run_epg_update(triggered_by="manual"):
         # es durch ein leeres XMLTV zu ersetzen — sonst ist der Guide bis zum
         # nächsten erfolgreichen Lauf leer (Startup-Run mit ausgeschalteter Box).
         provider_epg = _provider_epg_available(all_channels)
-        if not any(merged.values()) and not rytec_progs and not provider_epg:
+        online_data = False
+        for feed_id, ids in online_epg.selected_by_feed(favs).items():
+            data = online_epg.cache(feed_id).get("programmes", {})
+            if any(data.get(channel_id) for channel_id in ids):
+                online_data = True
+                break
+        if not any(merged.values()) and not rytec_progs and not provider_epg and not online_data:
             with epg_cache_lock:
                 have_old = "<programme" in (epg_cache.get("xml") or "")
             if have_old:
@@ -690,8 +764,22 @@ def build_merged_xmltv(all_channels, merged_events, rytec_progs, ref_to_name, fe
         return dt.strftime("%Y%m%d%H%M%S +0000")
 
     # Priority per favorite: Xtream provider → (linked) SAT → online source.
+    favorites = load_favorites()
+    selections = {normalize_ref(f.get("ref", "")).rstrip("/"): f.get("epg_selection") or {}
+                  for f in favorites}
     providers, provider_covered = _provider_epg_channels(all_channels, merged_events)
     merged_events = apply_epg_links(merged_events, provider_covered)
+    original_events = dict(merged_events)
+    # Explicit selections never inherit the currently playing source's guide.
+    for ref, selection in selections.items():
+        mode = selection.get("mode", "auto")
+        if mode in ("online", "iptv"):
+            merged_events.pop(ref, None)
+        elif mode == "sat":
+            source = normalize_ref(selection.get("ref") or "").rstrip("/")
+            merged_events.pop(ref, None)
+            if original_events.get(source):
+                merged_events[ref] = original_events[source]
     favorite_refs = set()
     try:
         favorite_refs = {normalize_ref(f["ref"]).rstrip("/") for f in load_favorites()}
@@ -700,11 +788,17 @@ def build_merged_xmltv(all_channels, merged_events, rytec_progs, ref_to_name, fe
 
     # Channels
     channel_ref_to_name = {ch["ref"].rstrip("/"): ch["name"] for ch in all_channels}
+    favorite_by_ref = {normalize_ref(f.get("ref", "")).rstrip("/"): f for f in favorites}
+    for fav in favorites:
+        ref = normalize_ref(fav.get("ref", "")).rstrip("/")
+        if ref:
+            channel_ref_to_name.setdefault(ref, fav.get("name", ref))
     for ref_raw, ch_name in channel_ref_to_name.items():
         safe_id = ref_raw.replace(":", "_")
         lines.append(f'  <channel id="{safe_id}">')
         lines.append(f'    <display-name>{esc(ch_name)}</display-name>')
-        logo_url = _xmltv_logo(ch_name)
+        favorite = favorite_by_ref.get(ref_raw, {})
+        logo_url = _xmltv_logo(favorite.get("logo_name") or ch_name)
         if logo_url:
             lines.append(f'    <icon src="{logo_url}"/>')
         lines.append('  </channel>')
@@ -810,10 +904,11 @@ def build_merged_xmltv(all_channels, merged_events, rytec_progs, ref_to_name, fe
 
     # Rytec-Fallback für Sender ohne Receiver-Events
     if rytec_progs:
-        import xml.etree.ElementTree as ET
         for ref_raw, ch_name in channel_ref_to_name.items():
             if merged_events.get(ref_raw) or ref_raw in provider_covered:
                 continue  # hat schon EPG
+            if selections.get(ref_raw, {}).get("mode", "auto") != "auto":
+                continue
             if ref_raw.startswith("iptv:") and ref_raw not in favorite_refs:
                 continue
             rytec_id = RYTEC_CHANNEL_MAP.get(ch_name)
@@ -833,6 +928,22 @@ def build_merged_xmltv(all_channels, merged_events, rytec_progs, ref_to_name, fe
                 lines.append('  </programme>')
 
     _append_provider_epg(lines, providers)
+    from e2proxy import online_epg
+    online_caches = {}
+    for ref, selection in selections.items():
+        if selection.get("mode") != "online":
+            continue
+        try:
+            feed_id = selection.get("feed_id", "")
+            if feed_id not in online_caches:
+                online_caches[feed_id] = online_epg.cache(feed_id)
+            programmes = online_caches[feed_id].get("programmes", {})
+            for xml in programmes.get(selection.get("channel_id", ""), []):
+                element = ET.fromstring(xml)
+                element.set("channel", ref.replace(":", "_"))
+                lines.append("  " + ET.tostring(element, encoding="unicode"))
+        except (ValueError, ET.ParseError):
+            continue
     lines.append('</tv>')
     return "\n".join(lines)
 
@@ -870,9 +981,16 @@ def _provider_epg_channels(channels, merged_events=None):
         target = normalize_ref(favorite.get("ref", "")).rstrip("/")
         if not target:
             continue
-        refs = list(dict.fromkeys([target, *source_refs(favorite)]))
+        selection = favorite.get("epg_selection") or {}
+        mode = selection.get("mode", "auto")
+        all_refs = list(dict.fromkeys([target, *source_refs(favorite)]))
+        claimed.update(all_refs)
+        if mode in ("sat", "online"):
+            continue
+        refs = ([normalize_ref(selection.get("ref") or "").rstrip("/")]
+                if mode == "iptv" else all_refs)
         claimed.update(refs)
-        if not target.startswith("iptv:") and merged_events.get(target):
+        if mode == "auto" and not target.startswith("iptv:") and merged_events.get(target):
             continue
         for ref in refs:
             if not ref.startswith("iptv:") or ref.count(":") < 2:
@@ -1037,6 +1155,71 @@ def get_epg_xml(force_refresh=False):
         return epg_cache["xml"]
 
 
+def _explicit_programmes(favorites):
+    """Render explicit choices using cached data only, keyed by XMLTV channel ID."""
+    from datetime import timezone
+    from e2proxy import online_epg
+
+    result, online_caches, iptv_targets = {}, {}, set()
+    for favorite in favorites:
+        selection = favorite.get("epg_selection") or {}
+        mode = selection.get("mode", "auto")
+        raw_target = normalize_ref(favorite.get("ref", "")).rstrip("/")
+        target = raw_target.replace(":", "_")
+        if not target or mode == "auto":
+            continue
+        result[target] = []
+        if mode == "online":
+            try:
+                feed_id = selection.get("feed_id", "")
+                if feed_id not in online_caches:
+                    online_caches[feed_id] = online_epg.cache(feed_id)
+                events = online_caches[feed_id].get("programmes", {}).get(
+                    selection.get("channel_id", ""), ())
+                for event in events:
+                    node = ET.fromstring(event)
+                    node.set("channel", target)
+                    result[target].append(ET.tostring(node, encoding="unicode"))
+            except (ValueError, ET.ParseError):
+                continue
+        elif mode == "sat":
+            ref = normalize_ref(selection.get("ref") or "").rstrip("/")
+            for event in sat_events_for({ref}, include_expired=True).get(ref, ()):
+                try:
+                    start = int(event["begin_timestamp"])
+                    stop = start + int(event["duration_sec"])
+                    node = ET.Element("programme", {
+                        "channel": target,
+                        "start": datetime.fromtimestamp(start, timezone.utc).strftime("%Y%m%d%H%M%S +0000"),
+                        "stop": datetime.fromtimestamp(stop, timezone.utc).strftime("%Y%m%d%H%M%S +0000"),
+                    })
+                    for key, tag in (("title", "title"), ("shortdesc", "sub-title"), ("longdesc", "desc")):
+                        if event.get(key):
+                            ET.SubElement(node, tag).text = event[key]
+                    result[target].append(ET.tostring(node, encoding="unicode"))
+                except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                    continue
+        elif mode == "iptv":
+            iptv_targets.add(raw_target)
+    if iptv_targets:
+        providers, _ = _provider_epg_channels([])
+        selected = {}
+        for provider, ids in providers.items():
+            for source_id, targets in ids.items():
+                targets = [ref for ref in targets if ref in iptv_targets]
+                if targets:
+                    selected.setdefault(provider, {})[source_id] = targets
+        lines = []
+        _append_provider_epg(lines, selected)
+        for line in lines:
+            try:
+                node = ET.fromstring(line)
+                result.setdefault(node.get("channel"), []).append(line.strip())
+            except ET.ParseError:
+                continue
+    return result
+
+
 def filter_epg_xml(xml, channel_ids, links=None):
     """Return XMLTV containing only selected stable channel IDs, without duplicates.
 
@@ -1046,19 +1229,39 @@ def filter_epg_xml(xml, channel_ids, links=None):
     wanted = set(channel_ids)
     links = {target: link for target, link in (links or {}).items()
              if target in wanted and link and link != target}
+    favorites = load_favorites()
+    for favorite in favorites:
+        selection = favorite.get("epg_selection") or {}
+        mode = selection.get("mode", "auto")
+        target = normalize_ref(favorite.get("ref", "")).rstrip("/").replace(":", "_")
+        if target not in wanted or mode == "auto":
+            continue
+        links.pop(target, None)
     linked_ids = set(links.values())
-    held, covered, seen = {}, set(), {}
+    explicit_favorites = [favorite for favorite in favorites
+                          if normalize_ref(favorite.get("ref", "")).rstrip("/").replace(":", "_")
+                          in wanted | linked_ids
+                          and (favorite.get("epg_selection") or {}).get("mode", "auto") != "auto"]
+    explicit = _explicit_programmes(explicit_favorites)
+    held, covered, seen, declared = {}, set(), {}, set()
     lines = ['<?xml version="1.0" encoding="UTF-8"?>',
              '<tv generator-info-name="e2proxy" generator-info-url="http://github.com">']
     try:
-        for _, element in ET.iterparse(io.StringIO(xml), events=("end",)):
-            if element.tag == "channel":
+        root = None
+        for event, element in ET.iterparse(io.StringIO(xml), events=("start", "end")):
+            if root is None and event == "start":
+                root = element
+            elif event != "end":
+                continue
+            elif element.tag == "channel":
                 if element.get("id") in wanted:
+                    declared.add(element.get("id"))
                     lines.append("  " + ET.tostring(element, encoding="unicode"))
                 element.clear()
+                root.clear()
             elif element.tag == "programme":
                 channel = element.get("channel")
-                if ((channel in wanted or channel in linked_ids)
+                if (channel not in explicit and (channel in wanted or channel in linked_ids)
                         and not _duplicate_programme(seen, channel, element)):
                     element.tail = None
                     if channel in wanted:
@@ -1067,8 +1270,30 @@ def filter_epg_xml(xml, channel_ids, links=None):
                     if channel in linked_ids:
                         held.setdefault(channel, []).append(ET.tostring(element, encoding="unicode"))
                 element.clear()
+                root.clear()
     except ET.ParseError as exc:
         raise ValueError("Invalid cached XMLTV") from exc
+    for favorite in explicit_favorites:
+        target = normalize_ref(favorite.get("ref", "")).rstrip("/").replace(":", "_")
+        if target not in wanted or target in declared:
+            continue
+        node = ET.Element("channel", {"id": target})
+        ET.SubElement(node, "display-name").text = favorite.get("name") or target
+        logo = get_logo_for_xmltv(favorite.get("logo_name") or favorite.get("name", ""))
+        if logo:
+            ET.SubElement(node, "icon", {"src": logo})
+        lines.insert(2, "  " + ET.tostring(node, encoding="unicode"))
+        declared.add(target)
+    for target, programmes in explicit.items():
+        for programme in programmes:
+            node = ET.fromstring(programme)
+            if _duplicate_programme(seen, target, node):
+                continue
+            if target in wanted:
+                covered.add(target)
+                lines.append("  " + programme)
+            if target in linked_ids:
+                held.setdefault(target, []).append(programme)
     for target, link in links.items():
         if target in covered:
             continue
@@ -1078,3 +1303,70 @@ def filter_epg_xml(xml, channel_ids, links=None):
             lines.append("  " + ET.tostring(node, encoding="unicode"))
     lines.append("</tv>")
     return "\n".join(lines)
+
+
+def apply_explicit_selections_to_cache():
+    """Update an existing guide after metadata edits, without network or tuner work."""
+    with epg_cache_lock:
+        xml = epg_cache.get("xml")
+    if not xml:
+        return False
+    try:
+        channel_ids = set()
+        root = None
+        for event, element in ET.iterparse(io.StringIO(xml), events=("start", "end")):
+            if root is None and event == "start":
+                root = element
+            elif event == "end" and element.tag in ("channel", "programme"):
+                if element.tag == "channel" and element.get("id"):
+                    channel_ids.add(element.get("id"))
+                element.clear()
+                root.clear()
+        channel_ids.update(
+            normalize_ref(f.get("ref", "")).rstrip("/").replace(":", "_")
+            for f in load_favorites()
+            if (f.get("epg_selection") or {}).get("mode", "auto") != "auto" and f.get("ref")
+        )
+        updated = filter_epg_xml(xml, channel_ids)
+    except (ValueError, ET.ParseError):
+        return False
+    with epg_cache_lock:
+        if epg_cache.get("xml") != xml:
+            return False
+        epg_cache["xml"] = updated
+        save_epg_to_disk(updated)
+    return True
+
+
+def schedule_explicit_selections_update():
+    """Coalesce cache-only guide updates following metadata or feed changes."""
+    global _selection_update_pending, _selection_update_running
+    with _selection_update_lock:
+        _selection_update_pending = True
+        if _selection_update_running:
+            return
+        _selection_update_running = True
+
+    def worker():
+        global _selection_update_pending, _selection_update_running
+        while True:
+            with _selection_update_lock:
+                if not _selection_update_pending:
+                    _selection_update_running = False
+                    return
+                _selection_update_pending = False
+            try:
+                if not apply_explicit_selections_to_cache():
+                    with epg_cache_lock:
+                        have_cache = bool(epg_cache.get("xml"))
+                    if have_cache:
+                        apply_explicit_selections_to_cache()
+            except Exception:
+                log.exception("Could not update cached explicit EPG selections")
+
+    try:
+        threading.Thread(target=worker, daemon=True, name="epg-selection-patch").start()
+    except RuntimeError:
+        with _selection_update_lock:
+            _selection_update_running = False
+        log.exception("Could not start cached EPG selection update")

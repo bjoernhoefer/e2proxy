@@ -1115,6 +1115,11 @@ class OpenWebifHandler(http.server.BaseHTTPRequestHandler):
                 return
         sref = m.group(1) if m else rest
         iptv_ref = _owif_sref_to_iptv(sref)
+        from e2proxy import live_sources
+        profile_id, _ = self._pick_profile()
+        if live_sources.try_serve(self, {"ref": [iptv_ref or sref]}, profile_id,
+                                  self.client_address[0]):
+            return
         if iptv_ref:
             from e2proxy.http_proxy import _serve_iptv_stream, iptv_available, send_iptv_failure
             from e2proxy.favorites import source_refs

@@ -290,8 +290,6 @@ input{background:var(--surface2);border:1px solid var(--border);color:var(--text
 .logo-box{width:72px;height:44px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;background:var(--surface2);border:1px solid var(--border);border-radius:6px;cursor:pointer;padding:3px;}
 .logo-box img{max-width:100%;max-height:100%;object-fit:contain;}
 .logo-box.empty{border-style:dashed;}
-.logo-box.empty::before{content:'+';color:var(--muted);font-size:20px;}
-.logo-box.tile.empty::before{content:'';}
 .logo-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;max-height:45vh;overflow:auto;padding:2px;}
 .logo-box.tile{width:auto;height:84px;flex-direction:column;gap:4px;}
 .logo-box.tile img{max-height:48px;}
@@ -302,5 +300,5 @@ input{background:var(--surface2);border:1px solid var(--border);color:var(--text
 dialog{margin:auto;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:17px;width:min(92vw,820px);}
 dialog::backdrop{background:rgba(0,0,0,.6);}
 """
-    body = body.replace("<main>", iptv_nav("logos") + '<main class="media-workspace-content">', 1)
+    body = body.replace("<main>", iptv_nav("channels") + '<main class="media-workspace-content">', 1)
     return html_page("Media Management · Logos & EPG", body, style + IPTV_WORKSPACE_CSS)

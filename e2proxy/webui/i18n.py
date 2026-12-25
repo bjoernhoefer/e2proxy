@@ -849,6 +849,10 @@ const I18N = {
     "comp.profile_quality": "Qualität (H.265 medium, ~65% kleiner)",
   }
 };
+Object.assign(I18N.en, {"media.tv":"TV", "media.sources":"Sources", "media.rules":"Rules",
+  "media.feeds":"Online EPG feeds", "media.delivery_explain":"Direct delivery cannot observe provider failures or stream duration, or control failover after redirect. Proxy delivery retains control."});
+Object.assign(I18N.de, {"media.tv":"TV", "media.sources":"Quellen", "media.rules":"Regeln",
+  "media.feeds":"Online-EPG-Feeds", "media.delivery_explain":"Bei direkter Zustellung sind Providerfehler und Streamdauer nicht sichtbar; nach dem Redirect ist kein Failover steuerbar. Der Proxy behält die Kontrolle."});
 
 function getLang() {
   let l = localStorage.getItem('e2proxy-lang');

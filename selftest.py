@@ -46,7 +46,8 @@ def check_health():
 
 def check_ui():
     for path in ("/", "/settings", "/epg-browser", "/iptv",
-                 "/iptv?tab=channels", "/iptv?tab=logos", "/iptv?tab=settings"):
+                 "/iptv?tab=channels", "/iptv?tab=logos", "/iptv?tab=settings",
+                 "/iptv?tab=rules"):
         status, body = get(path, timeout=15)
         assert status == 200 and "</html>" in body.lower(), f"{path}: {status}"
         if path == "/":
@@ -64,7 +65,7 @@ def check_ui():
             assert 'class="media-workspace-nav"' in body and 'media-workspace-content' in body, \
                 "media management layout missing"
             assert 'data-i18n="hub.title">Media Management' in body, "media management title missing"
-            for tab in ("vod", "channels", "logos", "settings"):
+            for tab in ("channels", "vod", "settings", "rules"):
                 assert f'href="/iptv?tab={tab}"' in body, "IPTV workspace navigation missing"
         if path == "/iptv?tab=logos":
             assert 'id="cm-logo-dialog"' in body and 'id="cm-epg-dialog"' in body, "logo/EPG picker missing"
@@ -84,12 +85,18 @@ def check_ui():
                 assert f'id="iptv-catalog-limit-{kind}"' in body, "category limit missing"
             assert 'id="iptv-jellyfin-mode"' not in body and 'id="iptv-jellyfin-url"' in body
         if path == "/iptv?tab=channels":
-            assert "/api/favorites" in body
-            assert "addSource(" in body and 'class="fav-name"' in body, "channel rename missing"
-            assert 'class="fav-jellyfin"' in body, "Jellyfin channel toggle missing"
-            assert 'id="favorites-editor"' in body and "loadSectionPage(" in body, "bouquet browser missing"
-            assert 'id="folder-manager"' in body and 'class="fav-folder"' in body, "folder manager missing"
-            assert "fav-plex" in body and "fav-enigma" in body, "independent export controls missing"
+            assert "/api/media/channels" in body, "unified channel list missing"
+            assert "/api/media/channel/merge" in body, "explicit channel merge missing"
+            assert "/api/channel-media/logos" in body, "sender logo picker missing"
+            assert "/api/folders" in body, "bouquet editor missing"
+        if path == "/iptv?tab=rules":
+            assert "/api/media/rules" in body and "/simulate" in body, "source rule simulator missing"
+
+
+def check_unified_channels():
+    from e2proxy import source_policy
+
+    source_policy.run_selftest()
 
 
 def check_iptv_settings():
@@ -1037,7 +1044,7 @@ def run_checks():
               ("jellyfin", check_jellyfin_contract),
               ("xtream", check_xtream_gateway), ("jellyfin-sync", check_jellyfin_sync),
               ("iptv-catalog", check_iptv_catalog), ("iptv-xmltv", check_iptv_xmltv),
-              ("channel-media", check_channel_media),
+              ("channel-media", check_channel_media), ("unified-channels", check_unified_channels),
               ("plex-lineup", check_plex_lineup), ("plex-logos", check_plex_logos),
               ("log-filter", check_log_filter),
               ("webui-selfcheck", check_webui_selfcheck), ("transcode", check_transcode),

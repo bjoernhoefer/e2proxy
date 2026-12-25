@@ -165,11 +165,13 @@ from e2proxy.webui.page_epg import build_epg_browser
 from e2proxy.webui.page_settings import build_settings_ui
 from e2proxy.webui.page_iptv import build_iptv_ui
 from e2proxy.webui.page_channel_media import build_channel_media_ui
+from e2proxy.webui.page_media import build_media_rules_ui
 from e2proxy import receivers
 import e2proxy.backup  # noqa: F401  (registers the /api/backups routes)
 from e2proxy import interfaces
 from e2proxy import extensions
 import e2proxy.channel_media  # noqa: F401  registers logo / EPG link routes
+import e2proxy.unified_channels  # noqa: F401  registers the unified sender workspace
 import e2proxy.iptv  # noqa: F401  registers IPTV settings routes
 import e2proxy.iptv_catalog  # noqa: F401  registers catalogue routes
 import e2proxy.iptv_vod  # noqa: F401  registers IPTV VOD routes
@@ -375,8 +377,8 @@ def _serve_shared_iptv(handler, key, opener, profile, label, name=""):
             content_type = subscription.content_type.lower()
             if (content_type.startswith("text/") or
                     any(kind in content_type for kind in ("json", "xml", "html", "mpegurl"))):
-                handler.send_text("Provider returned an invalid stream", 502)
-                return True
+                _note_iptv_failure(handler, 502, "Provider returned an invalid stream")
+                return False
             if transcode and not heavy:
                 return _transcode_iptv_stream(handler, _SubscriptionReader(subscription),
                                               profile, label, meter=meter)
@@ -473,8 +475,8 @@ def _transcode_iptv_stream(handler, response, profile, provider_id, owner=None, 
     except (OSError, ValueError) as error:
         log.warning("IPTV transcode could not start for provider %s: %s",
                     provider_id, type(error).__name__, extra={"component": "iptv"})
-        handler.send_text("IPTV transcoding could not start", 502)
-        return True
+        _note_iptv_failure(handler, 502, "IPTV transcoding could not start")
+        return False
 
     def feed():
         try:
@@ -506,8 +508,8 @@ def _transcode_iptv_stream(handler, response, profile, provider_id, owner=None, 
         if not first:
             log.warning("IPTV transcode produced no data for provider %s", provider_id,
                         extra={"component": "iptv"})
-            handler.send_text("IPTV transcoding produced no data", 502)
-            return True
+            _note_iptv_failure(handler, 502, "IPTV transcoding produced no data")
+            return False
         handler.send_response(200)
         handler.send_header("Content-Type", content_type)
         handler.send_header("Cache-Control", "no-cache")
@@ -1239,7 +1241,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
 
         if path == "/iptv":
             tab = params.get("tab", ["vod"])[0]
-            if not node.has_iptv() and tab not in ("channels", "logos"):
+            if not node.has_iptv() and tab not in ("channels", "logos", "rules"):
                 tab = "channels"
             if tab == "channels":
                 self.send_html(build_favorites_ui([]))
@@ -1247,6 +1249,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 self.send_html(build_channel_media_ui())
             elif tab == "settings":
                 self.send_html(build_settings_ui(iptv_mode=True))
+            elif tab == "rules":
+                self.send_html(build_media_rules_ui())
             else:
                 self.send_html(build_iptv_ui())
             return
@@ -2082,8 +2086,14 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
 
         # ── Stream ────────────────────────────────────────
         if path == "/stream":
-            if "ref" not in params:
+            if "ref" not in params and "channel" not in params:
                 self.send_text("Missing: ref", 400)
+                return
+
+            from e2proxy import live_sources
+            if live_sources.try_serve(self, params,
+                                      params.get("profile", [get_default_profile()])[0],
+                                      client_ip):
                 return
 
             # Hängender Consumer (z.B. Aufnahme-ffmpeg mit Disk-Stall) darf den Handler

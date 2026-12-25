@@ -179,6 +179,36 @@ def favorites_apply(changes, _fetch=None):
         for fav in favs:
             if isinstance(fav, dict) and isinstance(fav.get("ref"), str):
                 current.setdefault(fav["ref"], fav)
+        # Older peers do not know these fields. Never silently erase local catalog
+        # identity, source bindings, or metadata when they send a legacy favorite.
+        extension_fields = ("channel_id", "source_bindings", "legacy_refs", "epg_selection", "logo_name",
+                            "export_source_refs")
+        for ref, value in list(updates.items()):
+            if value is None:
+                continue
+            value = dict(value)
+            for key in extension_fields:
+                if key not in value and key in current.get(ref, {}):
+                    value[key] = current[ref][key]
+            if any(key in value for key in extension_fields):
+                from e2proxy import unified_channels
+                try:
+                    accepted = {"ref", "name", "channel_number", "folders", "folder_sources", "sources",
+                                "source_bindings", "jellyfin", "plex", "enigma", "custom_name", "epg_ref",
+                                "epg_selection", "logo_name", "group", "category", "channel_id", "legacy_refs",
+                                "export_source_refs"}
+                    unified_channels._validate_channel({k: v for k, v in value.items() if k in accepted},
+                                                       current.get(ref), allow_alias_update=True)
+                except (ValueError, TypeError):
+                    failed.append("fav/" + ref)
+                    del updates[ref]
+                    continue
+            updates[ref] = value
+        refresh_epg = any(
+            (value is None and ref in current)
+            or (value is not None and any(value.get(key) != current.get(ref, {}).get(key)
+                                          for key in ("epg_selection", "epg_ref", "logo_name")))
+            for ref, value in updates.items())
         order = changes.get(ORDER)
         keys = _ordered(current, order if isinstance(order, list) else list(current), updates)
         if len(keys) > 5000:
@@ -187,7 +217,46 @@ def favorites_apply(changes, _fetch=None):
         favorites.migrate_favorite_data(merged)
         if not favorites.save_favorites(merged):
             return list(changes)
+    if refresh_epg:
+        from e2proxy import unified_channels
+        unified_channels.schedule_epg_refresh()
     return failed
+
+
+# ── routing policies (no node settings or credentials) ──────
+
+def policies_export():
+    from e2proxy import source_policy
+    if not source_policy.configured():
+        return {}
+    data = source_policy.load()
+    local = set(node.settings().get("local_profiles", []))
+    data["profile_policies"] = {name: ident for name, ident in data["profile_policies"].items()
+                                if name not in local}
+    return {"settings": data}
+
+
+def policies_apply(changes, _fetch=None):
+    from e2proxy import source_policy
+    if set(changes) - {"settings"}:
+        return list(changes)
+    if "settings" not in changes:
+        return []
+    try:
+        incoming = changes["settings"]
+        if incoming is None:
+            incoming = source_policy.empty()
+        incoming = source_policy.validate(incoming)
+        current = source_policy.load()
+        local = set(node.settings().get("local_profiles", []))
+        incoming["profile_policies"] = {
+            **{name: ident for name, ident in incoming["profile_policies"].items() if name not in local},
+            **{name: ident for name, ident in current["profile_policies"].items() if name in local},
+        }
+        source_policy.save(incoming)
+    except (ValueError, OSError):
+        return ["settings"]
+    return []
 
 
 # ── custom logos + aliases ───────────────────────────────────
@@ -421,6 +490,7 @@ def default_domains():
         Domain("profiles", profiles_export, profiles_apply, local=_profile_local),
         Domain("folders", folders_export, folders_apply),
         Domain("favorites", favorites_export, favorites_apply),
+        Domain("policies", policies_export, policies_apply),
         Domain("logos", logos_export, logos_apply, blob=logos_blob),
         Domain("iptv", providers_export, providers_apply, roles=IPTV_ROLES, secret=True),
         Domain("xtream", xtream_export, xtream_apply, roles=IPTV_ROLES, secret=True),

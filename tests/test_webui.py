@@ -48,11 +48,11 @@ def test_iptv_workspace_routes_keep_shared_navigation_and_settings_isolated(serv
     from conftest import http
     _, main = http(server + "/")
     assert 'data-i18n="nav.iptv">Media Management' in main
-    for tab, control in (("vod", "vod-provider"), ("channels", "favorites-editor"),
+    for tab, control in (("vod", "vod-provider"), ("channels", "media-list"),
                          ("logos", "cm-list"), ("settings", "iptv-providers")):
         status, body = http(server + "/iptv?tab=" + tab)
         assert status == 200 and f'id="{control}"' in body
-        for name in ("vod", "channels", "logos", "settings"):
+        for name in ("channels", "vod", "settings", "rules"):
             assert f'href="/iptv?tab={name}"' in body
         assert 'aria-current="page"' in body
         assert body.count('class="media-workspace-nav"') == 1
@@ -70,16 +70,15 @@ def test_media_workspace_navigation_has_same_rendered_geometry(tmp_path, monkeyp
     import functools
     import http.server
     import threading
-    from e2proxy.webui import base, page_favorites
+    from e2proxy.webui import base
 
     monkeypatch.setattr(base, "_role", lambda: "both")
-    monkeypatch.setattr(page_favorites, "get_favorites", lambda: [])
-    monkeypatch.setattr(page_favorites, "get_channel_folders", lambda: [])
     pages = _pages()
     frames = []
     stub = """<script>localStorage.setItem('e2proxy-lang', 'en');
       window.fetch = async () => ({ok:true,json:async () => ({ok:true,providers:[],
-        movies:[],series:[],folders:[],refresh:{running:false},items:[]})});</script>"""
+        movies:[],series:[],folders:[],channels:[],total:0,more:false,
+        policies:[],profiles:[],nodes:[],refresh:{running:false},items:[]})});</script>"""
     for page in ("iptv", "favorites", "iptv-logos", "iptv-settings"):
         source = pages[page]().replace("</head>", stub + "</head>")
         (tmp_path / f"{page}.html").write_text(source, encoding="utf-8")
@@ -90,7 +89,6 @@ async function check() {
   const frames = [...document.querySelectorAll('iframe')];
   await Promise.all(frames.map(f => f.contentDocument.querySelector('.media-workspace-nav') ?
     Promise.resolve() : new Promise(resolve => f.addEventListener('load', resolve))));
-  const headings = ['h2', '.media-workspace-content > .fav-panel > summary', 'h2', '.card-title'];
   const values = frames.map((f, index) => {
     const doc = f.contentDocument, win = f.contentWindow;
     function box(selector) {
@@ -100,13 +98,16 @@ async function check() {
     return [box('.media-workspace-title'), box('.media-workspace-tabs'),
       ...[...doc.querySelectorAll('.media-workspace-tabs a')].map(a => {
         const r = a.getBoundingClientRect(); return [r.x, r.y, r.width, r.height];
-      }), box('.media-workspace-content').slice(0, 3), box(headings[index]).slice(4)];
+      }), box('.media-workspace-content').slice(0, 3)];
   });
   document.body.dataset.aligned = String(values.every(v => JSON.stringify(v) === JSON.stringify(values[0])));
   const favorites = frames[1].contentDocument;
-  const save = favorites.querySelector('button[onclick="saveFavorites()"]').getBoundingClientRect();
   const header = favorites.querySelector('.header-right').getBoundingClientRect();
-  document.body.dataset.saveVisible = String(save.left >= header.left && save.right <= header.right);
+  document.body.dataset.actionsVisible = String(
+    [...favorites.querySelectorAll('.header-right .btn')].every(button => {
+      const r = button.getBoundingClientRect();
+      return r.left >= header.left && r.right <= header.right;
+    }));
   document.body.dataset.measurements = JSON.stringify(values);
 }
 check();
@@ -131,7 +132,7 @@ check();
         thread.join()
     assert result.returncode == 0, result.stderr[-1500:]
     assert 'data-aligned="true"' in result.stdout, result.stdout[-3000:]
-    assert 'data-save-visible="true"' in result.stdout, result.stdout[-3000:]
+    assert 'data-actions-visible="true"' in result.stdout, result.stdout[-3000:]
 
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
