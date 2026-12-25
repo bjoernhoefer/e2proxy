@@ -604,7 +604,12 @@ def wanted_epg(provider_id):
     prefix = f"iptv:{provider_id}:"
     ids, keys = set(), set()
     for favorite in load_favorites():
-        refs = [normalize_ref(favorite.get("ref", "")), *source_refs(favorite)]
+        selection = favorite.get("epg_selection") or {}
+        mode = selection.get("mode", "auto")
+        if mode in ("sat", "online"):
+            continue
+        refs = ([normalize_ref(selection.get("ref", ""))] if mode == "iptv" else
+                [normalize_ref(favorite.get("ref", "")), *source_refs(favorite)])
         for ref in dict.fromkeys(refs):
             if not ref.startswith(prefix):
                 continue

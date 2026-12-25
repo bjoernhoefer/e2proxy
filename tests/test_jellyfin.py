@@ -729,14 +729,20 @@ def test_shared_iptv_opens_only_one_provider_connection(monkeypatch):
     assert all(handler.wfile.data == b"stream" for handler in handlers)
 
 
-def test_custom_channel_names_survive_name_repair(monkeypatch):
-    from e2proxy.webui import page_favorites
+def test_custom_channel_names_survive_catalog_refresh(monkeypatch, tmp_path):
+    import json
+    from e2proxy import channels, extensions, favorites, unified_channels  # noqa: F401
+    from e2proxy.extensions import Request
 
-    favorites = [{"ref": "sat:1", "name": "Mein Sender", "custom_name": True},
-                 {"ref": "sat:2", "name": "Old"}]
-    saved = []
-    monkeypatch.setattr(page_favorites, "get_favorites", lambda: favorites)
-    monkeypatch.setattr(page_favorites, "save_favorites", saved.append)
-    page_favorites.build_favorites_ui([{"ref": "sat:1", "name": "ORF 1"},
-                                       {"ref": "sat:2", "name": "ORF 2"}])
-    assert [fav["name"] for fav in saved[0]] == ["Mein Sender", "ORF 2"]
+    path = tmp_path / "favorites.json"
+    path.write_text(json.dumps([
+        {"ref": "sat:1", "name": "Mein Sender", "custom_name": True},
+        {"ref": "sat:2", "name": "Old"}]), encoding="utf-8")
+    monkeypatch.setattr(favorites, "FAVORITES_FILE", str(path))
+    monkeypatch.setattr(channels, "channel_cache", {"channels": [
+        {"ref": "sat:1", "name": "ORF 1"}, {"ref": "sat:2", "name": "ORF 2"}]})
+    result = extensions.resolve("GET", "/api/media/channels")(
+        Request("GET", "/api/media/channels", {}, {}, "127.0.0.1"))
+    assert result["ok"]
+    custom = next(item for item in result["channels"] if item["ref"] == "sat:1")
+    assert custom["name"] == "Mein Sender" and custom["custom_name"] is True

@@ -6,10 +6,11 @@ channel (``epg_ref`` on the favorite). The guide priority for a favorite is
 Xtream provider EPG → linked/own SAT EPG → online source (see ``epg.py``).
 """
 import re
+import os
 import threading
 import time
 
-from e2proxy import extensions, logos
+from e2proxy import extensions, logos, online_epg  # imports feed routes
 from e2proxy.channels import channel_cache, channel_cache_lock
 from e2proxy.favorites import favorites_lock, load_favorites, normalize_ref, save_favorites
 
@@ -57,8 +58,8 @@ def logo_source_name(name, display=""):
 def favorite_logo_url(favorite, sat_names=None):
     """LAN logo URL of a favorite (Jellyfin/M3U clients); '' when none exists."""
     display = favorite.get("name", "")
-    name = channel_name(favorite.get("ref", ""), display, sat_names)
-    name = logo_source_name(name, display)
+    name = favorite.get("logo_name") or channel_name(favorite.get("ref", ""), display, sat_names)
+    name = logo_source_name(name, display) if not favorite.get("logo_name") else name
     return logos.get_logo_for_epg(name) if name else ""
 
 
@@ -78,9 +79,53 @@ def _epg_id(ref):
     return normalize_ref(ref).rstrip("/").replace(":", "_")
 
 
+def _selected_epg_status(selection, online_caches, feed_ids=None):
+    from e2proxy import epg, iptv_catalog
+
+    mode = selection.get("mode", "auto")
+    if mode == "online":
+        try:
+            feed_id = selection.get("feed_id", "")
+            if feed_ids is None:
+                feed_ids = {feed["id"] for feed in online_epg.feeds()}
+            if feed_id not in feed_ids:
+                return "missing_feed"
+            if feed_id not in online_caches:
+                online_caches[feed_id] = online_epg.cache(feed_id)
+            return online_epg.status(feed_id, selection.get("channel_id", ""), online_caches[feed_id])
+        except ValueError:
+            return "missing"
+    ref = normalize_ref(selection.get("ref") or "").rstrip("/")
+    if mode == "sat":
+        events = epg.sat_events_for({ref}, include_expired=True) if ref else {}
+        if not events:
+            return "missing"
+        try:
+            old = time.time() - os.path.getmtime(epg.SAT_EVENTS_FILE) > online_epg.STALE_AFTER
+        except OSError:
+            old = True
+        expired = not epg.sat_events_for({ref})
+        return "stale" if old or expired or epg.sat_events_stale(ref) else "current"
+    if mode == "iptv" and ref.startswith("iptv:") and ref.count(":") >= 2:
+        _, provider, _ = ref.split(":", 2)
+        item = _iptv_item(ref) or {}
+        meta = iptv_catalog.load_epg_meta(provider)
+        channel_id = item.get("epg_id")
+        if not channel_id:
+            channel_id = (meta.get("keys") or {}).get(logos.logo_key(item.get("name", "")))
+        if not channel_id or not os.path.isfile(iptv_catalog.epg_path(provider)):
+            return "missing"
+        if meta.get("fetched") and channel_id not in meta.get("programme_ids", []):
+            return "missing"
+        return "current" if time.time() - meta.get("fetched", 0) <= online_epg.STALE_AFTER else "stale"
+    return "missing"
+
+
 def overview():
     sat_names = sat_channel_names()
     with_epg = _channels_with_epg()
+    online_caches = {}
+    feed_ids = {feed["id"] for feed in online_epg.feeds()}
     rows, seen = [], set()
     for favorite in load_favorites():
         ref = normalize_ref(favorite.get("ref", ""))
@@ -90,21 +135,27 @@ def overview():
         iptv = ref.startswith("iptv:")
         item = _iptv_item(ref) if iptv else None
         name = ((item or {}).get("name") if iptv else sat_names.get(ref)) or favorite.get("name", "")
-        source = logo_source_name(name, favorite.get("name", ""))
+        source = favorite.get("logo_name") or logo_source_name(name, favorite.get("name", ""))
         resolved = logos.resolve_logo_name(source)
         origin = logos.logo_origin(source)
-        if source != name:
+        if source != name and not favorite.get("logo_name"):
             origin = "match"
         epg_ref = favorite.get("epg_ref") or ""
+        selection = favorite.get("epg_selection") or {"mode": "auto"}
+        mode = selection.get("mode", "auto")
+        status = "current" if _epg_id(ref) in with_epg else "missing"
+        if mode != "auto":
+            status = _selected_epg_status(selection, online_caches, feed_ids)
         rows.append({
             "ref": ref, "name": favorite.get("name") or name, "channel_name": name,
             "iptv": iptv, "provider_epg_id": (item or {}).get("epg_id", "") if iptv else "",
             "logo_url": logos.logo_preview_url(resolved) if origin != "none" else "",
             "logo_origin": origin, "logo_name": resolved if origin != "none" else "",
-            "custom": logos.has_custom_logo(name),
-            "plex_ok": logos.is_public_url(logos.get_logo_for_xmltv(name)),
+            "custom": logos.has_custom_logo(source),
+            "plex_ok": logos.is_public_url(logos.get_logo_for_xmltv(source)),
             "epg_ref": epg_ref, "epg_ref_name": sat_names.get(epg_ref, epg_ref),
-            "has_epg": _epg_id(ref) in with_epg,
+            "has_epg": status in ("current", "stale"), "epg_mode": mode, "epg_status": status,
+            "epg_selection": selection,
         })
     return rows
 

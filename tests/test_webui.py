@@ -48,11 +48,11 @@ def test_iptv_workspace_routes_keep_shared_navigation_and_settings_isolated(serv
     from conftest import http
     _, main = http(server + "/")
     assert 'data-i18n="nav.iptv">Media Management' in main
-    for tab, control in (("vod", "vod-provider"), ("channels", "favorites-editor"),
+    for tab, control in (("vod", "vod-provider"), ("channels", "media-list"),
                          ("logos", "cm-list"), ("settings", "iptv-providers")):
         status, body = http(server + "/iptv?tab=" + tab)
         assert status == 200 and f'id="{control}"' in body
-        for name in ("vod", "channels", "logos", "settings"):
+        for name in ("channels", "vod", "settings", "rules"):
             assert f'href="/iptv?tab={name}"' in body
         assert 'aria-current="page"' in body
         assert body.count('class="media-workspace-nav"') == 1
@@ -70,16 +70,15 @@ def test_media_workspace_navigation_has_same_rendered_geometry(tmp_path, monkeyp
     import functools
     import http.server
     import threading
-    from e2proxy.webui import base, page_favorites
+    from e2proxy.webui import base
 
     monkeypatch.setattr(base, "_role", lambda: "both")
-    monkeypatch.setattr(page_favorites, "get_favorites", lambda: [])
-    monkeypatch.setattr(page_favorites, "get_channel_folders", lambda: [])
     pages = _pages()
     frames = []
     stub = """<script>localStorage.setItem('e2proxy-lang', 'en');
       window.fetch = async () => ({ok:true,json:async () => ({ok:true,providers:[],
-        movies:[],series:[],folders:[],refresh:{running:false},items:[]})});</script>"""
+        movies:[],series:[],folders:[],channels:[],total:0,more:false,
+        policies:[],profiles:[],nodes:[],refresh:{running:false},items:[]})});</script>"""
     for page in ("iptv", "favorites", "iptv-logos", "iptv-settings"):
         source = pages[page]().replace("</head>", stub + "</head>")
         (tmp_path / f"{page}.html").write_text(source, encoding="utf-8")
@@ -90,7 +89,6 @@ async function check() {
   const frames = [...document.querySelectorAll('iframe')];
   await Promise.all(frames.map(f => f.contentDocument.querySelector('.media-workspace-nav') ?
     Promise.resolve() : new Promise(resolve => f.addEventListener('load', resolve))));
-  const headings = ['h2', '.media-workspace-content > .fav-panel > summary', 'h2', '.card-title'];
   const values = frames.map((f, index) => {
     const doc = f.contentDocument, win = f.contentWindow;
     function box(selector) {
@@ -100,13 +98,16 @@ async function check() {
     return [box('.media-workspace-title'), box('.media-workspace-tabs'),
       ...[...doc.querySelectorAll('.media-workspace-tabs a')].map(a => {
         const r = a.getBoundingClientRect(); return [r.x, r.y, r.width, r.height];
-      }), box('.media-workspace-content').slice(0, 3), box(headings[index]).slice(4)];
+      }), box('.media-workspace-content').slice(0, 3)];
   });
   document.body.dataset.aligned = String(values.every(v => JSON.stringify(v) === JSON.stringify(values[0])));
   const favorites = frames[1].contentDocument;
-  const save = favorites.querySelector('button[onclick="saveFavorites()"]').getBoundingClientRect();
   const header = favorites.querySelector('.header-right').getBoundingClientRect();
-  document.body.dataset.saveVisible = String(save.left >= header.left && save.right <= header.right);
+  document.body.dataset.actionsVisible = String(
+    [...favorites.querySelectorAll('.header-right .btn')].every(button => {
+      const r = button.getBoundingClientRect();
+      return r.left >= header.left && r.right <= header.right;
+    }));
   document.body.dataset.measurements = JSON.stringify(values);
 }
 check();
@@ -131,7 +132,7 @@ check();
         thread.join()
     assert result.returncode == 0, result.stderr[-1500:]
     assert 'data-aligned="true"' in result.stdout, result.stdout[-3000:]
-    assert 'data-save-visible="true"' in result.stdout, result.stdout[-3000:]
+    assert 'data-actions-visible="true"' in result.stdout, result.stdout[-3000:]
 
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
@@ -242,120 +243,41 @@ def test_container_ui_selftest_checks_current_plex_warning(server, monkeypatch):
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
                     reason="headless Chrome/Chromium not installed")
-def test_favorite_controls_fit_narrow_panel(monkeypatch, tmp_path):
+def test_favorite_controls_fit_narrow_panel(tmp_path):
     from e2proxy.webui import page_favorites
 
-    monkeypatch.setattr(page_favorites, "get_favorites", lambda: [{
-        "ref": "1:0:1:NEWS:", "name": "A very long news channel name",
-        "group": "News", "sources": ["iptv:example:42"],
-    }])
-    html = page_favorites.build_favorites_ui([
-        {"ref": "1:0:1:NEWS:", "name": "A very long news channel name"},
-        {"ref": "iptv:example:42", "name": "News IPTV"},
-    ])
-    probe = """
-<script>
-document.getElementById('favorites-editor').open = true;
-renderFavs();
-const results = [300, 240].map(width => {
-  const panel = document.querySelector('.fav-panel');
-  panel.style.width = width + 'px';
-  const row = document.querySelector('.fav-item');
-  const bounds = row.getBoundingClientRect();
-  return Array.from(row.children).every(el => {
-    const r = el.getBoundingClientRect();
-    return r.left >= bounds.left - 1 && r.right <= bounds.right + 1;
-  }) && row.scrollWidth <= row.clientWidth + 1;
-});
-document.body.dataset.layoutResult = results.join(',');
-</script>
-"""
-    page = tmp_path / "favorites.html"
-    page.write_text(html.replace("</body>", probe + "</body>"), encoding="utf-8")
-    browser = shutil.which("google-chrome") or shutil.which("chromium")
-    result = subprocess.run(
-        [browser, "--headless", "--no-sandbox", "--disable-gpu",
-         "--disable-dev-shm-usage", "--host-resolver-rules=MAP * ~NOTFOUND",
-         f"--user-data-dir={tmp_path / 'chrome'}", "--dump-dom", page.as_uri()],
-        capture_output=True, text=True, timeout=30,
-    )
-    assert result.returncode == 0, result.stderr[-1500:]
-    assert 'data-layout-result="true,true"' in result.stdout
-
-
-@pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
-                    reason="headless Chrome/Chromium not installed")
-@pytest.mark.parametrize("scope, initial_flags, saved_flags", [
-    ("selected", "true/false", "false/true/false"),
-    ("all", "true/true", "false/false/false"),
-])
-def test_favorite_jellyfin_toggle_saves_opt_in(monkeypatch, tmp_path, scope, initial_flags, saved_flags):
-    from e2proxy.webui import page_favorites
-
-    monkeypatch.setattr(page_favorites, "get_favorites", lambda: [
-        {"ref": "sat:1", "name": "On", "jellyfin": True},
-        {"ref": "sat:2", "name": "Off", "jellyfin": False}])
-    monkeypatch.setattr(page_favorites, "get_channel_folders", lambda: [
-        {"id": "favorites", "name": "Favoriten", "position": 0, "jellyfin": True,
-         "jellyfin_scope": scope}])
-    html = page_favorites.build_favorites_ui([{"ref": "sat:1", "name": "On"},
-                                              {"ref": "sat:3", "name": "New"}])
+    html = page_favorites.build_favorites_ui([])
     stub = """
 <script>
-window.saved = null; window.folders = null;
-window.confirm = () => true;
-window.fetch = async (url, options) => {
-  if (url === '/api/favorites' && options) window.saved = JSON.parse(options.body);
-  if (url === '/api/folders' && options) window.folders = JSON.parse(options.body);
-  return {ok:true, json:async () => ({ok:true, missing_names:[], bouquets:[]})};
-};
+window.fetch = async url => ({ok:true, json:async () =>
+  url.startsWith('/api/media/channels?') ? {ok:true, total:1, more:false,
+    folders:[{id:'favorites',name:'Favorites'}], channels:[{channel_id:'id1',
+    ref:'sat:1', name:'A very long news channel name', folders:['favorites'],
+    source_bindings:[{ref:'sat:1'}], sources:[], jellyfin:true, plex:true, enigma:true}]}
+  : url === '/api/channel-media/logos' ? {ok:true,logos:[]}
+  : url === '/api/channel-media/online-feeds' ? {ok:true,feeds:[]}
+  : {ok:true}});
 </script>
 """
     probe = """
 <script>
-window.onerror = message => { document.body.dataset.uiError = message; };
 (async () => {
-  const toggles = [...document.querySelectorAll('#fav-list .fav-jellyfin:not(.fav-plex):not(.fav-enigma)')];
-  const initial = toggles.map(el => el.getAttribute('aria-pressed')).join('/');
-  const clean = document.getElementById('unsaved').hidden;
-  toggles[0].click();
-  document.querySelectorAll('#fav-list .fav-jellyfin:not(.fav-plex):not(.fav-enigma)')[1].click();
-  document.querySelector('#fav-list .fav-plex').click();
-  document.querySelector('#fav-list .fav-enigma').click();
-  addFav('sat:3', 'New');
-  document.getElementById('new-folder').value = 'Sport';
-  addFolder();
-  const folderSelect = document.querySelectorAll('.fav-folder')[2];
-  folderSelect.value = folderSelect.options[1].value;
-  folderSelect.dispatchEvent(new Event('change'));
-  const name = document.querySelectorAll('.fav-name')[0];
-  name.value = 'Mein Sender'; name.dispatchEvent(new Event('change'));
-  const noDropdown = document.querySelector('#folder-editor select') === null;
-  document.querySelector('#folder-editor .bouquet-jellyfin').click();
-  const disabled = document.querySelector('#fav-list .fav-jellyfin').disabled;
-  document.querySelector('#folder-editor .bouquet-jellyfin').click();
-  const enabled = !document.querySelector('#fav-list .fav-jellyfin').disabled;
-  const customRow = document.querySelectorAll('.folder-row')[1];
-  customRow.querySelector('.bouquet-plex').click();
-  document.querySelectorAll('.folder-row')[1].querySelector('.bouquet-enigma').click();
-  const grouped = [...document.querySelectorAll('.fav-group-head')].map(el => el.textContent).join('/');
-  const dirty = !document.getElementById('unsaved').hidden;
-  saveFavorites();
   await new Promise(resolve => setTimeout(resolve, 100));
-  const fresh = window.saved[2];
-  const reset = document.querySelectorAll('.fav-name')[0];
-  reset.value = ''; reset.dispatchEvent(new Event('change'));
-  document.body.dataset.uiResult = [initial, clean, dirty, disabled,
-    window.saved.map(fav => fav.jellyfin).join('/'),
-    window.saved[0].name + '/' + window.saved[0].custom_name,
-    fresh.folders.length === 1 && fresh.folders[0] !== 'favorites',
-    window.folders.map(f => f.name + ':' + f.jellyfin + ':' + (f.jellyfin_scope || '')).join('/'),
-    reset.value + '/' + favs[0].custom_name,
-    document.getElementById('unsaved').hidden,
-    window.saved[0].plex === false && window.saved[0].enigma === false,
-    window.folders[1].plex === true && window.folders[1].enigma === true,
-    grouped, noDropdown, enabled].join(',');
-})();
+  document.querySelector('#media-list .media-row').click();
+  const panel = document.getElementById('media-detail');
+  const results = [300, 240].map(width => {
+    panel.style.width = width + 'px';
+    return ['general', 'bindings', 'metadata', 'exports'].every(tab => {
+      document.querySelector(`[data-detail-tab="${tab}"]`).click();
+      const bounds = panel.getBoundingClientRect();
+      return [...panel.querySelectorAll('button,input,select,fieldset')].every(el => {
+        const r = el.getBoundingClientRect();
+        return !r.width || (r.left >= bounds.left - 1 && r.right <= bounds.right + 1);
+      }) && panel.scrollWidth <= panel.clientWidth + 1;
+    });
+  });
+  document.body.dataset.layoutResult = results.join(',');
+})().catch(error => document.body.dataset.uiError = String(error));
 </script>
 """
     page = tmp_path / "favorites.html"
@@ -370,9 +292,131 @@ window.onerror = message => { document.body.dataset.uiError = message; };
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr[-1500:]
-    assert (f'data-ui-result="{initial_flags},true,true,true,{saved_flags},Mein Sender/true,true,'
-            'Favoriten:true:selected/Sport:false:selected,On/false,false,true,true,'
-            'Favoriten (2)/Sport (1),true,true"') in result.stdout, result.stdout[-3000:]
+    assert 'data-layout-result="true,true"' in result.stdout
+
+
+@pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
+                    reason="headless Chrome/Chromium not installed")
+@pytest.mark.parametrize("scope", ["selected", "all"])
+def test_favorite_jellyfin_toggle_saves_opt_in(tmp_path, monkeypatch, scope):
+    import copy
+    import html as html_module
+    from e2proxy import config, extensions, favorites, jellyfin_sync, unified_channels
+    from e2proxy.webui import page_favorites
+
+    monkeypatch.setattr(favorites, "FAVORITES_FILE", str(tmp_path / "favorites.json"))
+    monkeypatch.setattr(favorites, "_notify_jellyfin", lambda: None)
+    monkeypatch.setattr(jellyfin_sync, "notify", lambda: None)
+    monkeypatch.setattr(unified_channels, "schedule_epg_refresh", lambda: None)
+    folder = {"id": "favorites", "name": "Favoriten", "position": 0, "jellyfin": True,
+              "plex": True, "enigma": True, "jellyfin_scope": scope}
+    monkeypatch.setattr(config, "_config", {"channel_folders": [folder]})
+
+    def update_config(cfg):
+        monkeypatch.setattr(config, "_config", copy.deepcopy(cfg))
+        return True
+
+    monkeypatch.setattr(config, "update_config", update_config)
+    monkeypatch.setattr(favorites, "update_config", update_config)
+    assert favorites.save_favorites([
+        {"ref": "1:0:1:A", "name": "On", "folders": ["favorites"], "sources": ["iptv:p:1"],
+         "group": "Old", "category": "news", "jellyfin": False, "plex": True, "enigma": False},
+        {"ref": "1:0:1:B", "name": "Other", "folders": ["favorites"],
+         "jellyfin": False, "plex": True, "enigma": True},
+    ])
+    target_id = favorites.get_favorites()[0]["channel_id"]
+    html = page_favorites.build_favorites_ui([])
+    stub = """
+<script>
+window.saved = []; window.calls = [];
+window.confirm = () => true;
+window.items = [{channel_id:__TARGET_ID__, ref:'1:0:1:A', name:'On', folders:['favorites'],
+  sources:['iptv:p:1'], source_bindings:[{ref:'1:0:1:A'},{ref:'iptv:p:1'}],
+  group:'Old', category:'news', jellyfin:false, plex:true, enigma:false},
+ {channel_id:'id2',ref:'sat:2',name:'Other',folders:['favorites'],
+  sources:[],source_bindings:[{ref:'sat:2'}],jellyfin:false,plex:true,enigma:true}];
+window.folderData = [{id:'favorites',name:'Favoriten',position:0,jellyfin:true,
+  plex:true,enigma:true,jellyfin_scope:__SCOPE__}];
+window.fetch = async (url, options) => {
+  window.calls.push([url,options ? options.method : 'GET']);
+  let data = {ok:true};
+  if (url.startsWith('/api/media/channels?'))
+    data = {ok:true,channels:window.items,folders:window.folderData,total:2,more:false};
+  else if (url === '/api/media/channel' && options) {
+    const body = JSON.parse(options.body); window.saved.push(body);
+    if (body.jellyfin_edit && window.folderData[0].jellyfin_scope === 'all') {
+      window.items[1].jellyfin = true;
+      window.folderData[0].jellyfin_scope = 'selected';
+    }
+    window.items[0] = body.channel;
+    data = {ok:true,channel:body.channel};
+  } else if (url === '/api/channel-media/logos') data = {ok:true,logos:[]};
+  else if (url === '/api/channel-media/online-feeds') data = {ok:true,feeds:[]};
+  return {ok:true, json:async () => data};
+};
+</script>
+""".replace("__SCOPE__", json.dumps(scope)).replace("__TARGET_ID__", json.dumps(target_id))
+    probe = """
+<script>
+window.onerror = message => { document.body.dataset.uiError = message; };
+(async () => {
+  const wait = () => new Promise(resolve => setTimeout(resolve, 100));
+  await wait();
+  document.querySelector('#media-list .media-row').click();
+  document.querySelector('[data-detail-tab="exports"]').click();
+  const flags = [...document.querySelectorAll('#edit-exports input')];
+  const scope = __SCOPE__;
+  const initial = flags.map(input => input.checked).join('/');
+  flags.forEach(input => input.click());
+  document.getElementById('media-save').click(); await wait();
+  const first = JSON.parse(JSON.stringify(window.saved[0]));
+  const correct = first.jellyfin_edit === true &&
+    first.channel.jellyfin === (scope === 'selected') &&
+    first.channel.plex === false && first.channel.enigma === true &&
+    first.channel.group === 'Old' && first.channel.category === 'news' &&
+    first.channel.sources[0] === 'iptv:p:1';
+  const migration = window.folderData[0].jellyfin_scope === 'selected' &&
+    window.items[1].jellyfin === (scope === 'all');
+  const firstPost = window.calls.findIndex(([url, method]) => url === '/api/media/channel' && method === 'POST');
+  const freshRead = window.calls.slice(0, firstPost).some(([url]) => url.includes('/api/media/channels?') && url.includes('limit=100'));
+  window.items[0].category = 'updated-elsewhere';
+  const name = document.getElementById('edit-name');
+  name.value = 'Mein Sender'; name.dispatchEvent(new Event('input'));
+  document.getElementById('media-save').click(); await wait();
+  const second = window.saved[1];
+  const preserved = second.jellyfin_edit === false && second.channel.name === 'Mein Sender' &&
+    second.channel.custom_name === true && second.channel.category === 'updated-elsewhere' &&
+    second.channel.group === 'Old' && second.channel.plex === false && second.channel.enigma === true;
+  document.body.dataset.uiResult = [initial,correct,migration,freshRead,preserved].join(',');
+  document.body.dataset.firstPayload = JSON.stringify(first);
+})().catch(error => document.body.dataset.uiError = String(error));
+</script>
+""".replace("__SCOPE__", json.dumps(scope))
+    page = tmp_path / "favorites.html"
+    page.write_text(html.replace("</head>", stub + "</head>").replace("</body>", probe + "</body>"),
+                    encoding="utf-8")
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    result = subprocess.run(
+        [browser, "--headless", "--no-sandbox", "--disable-gpu",
+         "--disable-dev-shm-usage", "--host-resolver-rules=MAP * ~NOTFOUND",
+         f"--user-data-dir={tmp_path / 'chrome'}", "--virtual-time-budget=3000",
+         "--dump-dom", page.as_uri()],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr[-1500:]
+    initial = "false/true/false" if scope == "selected" else "true/true/false"
+    assert f'data-ui-result="{initial},true,true,true,true"' in result.stdout, result.stdout[-3000:]
+    encoded = re.search(r'data-first-payload="([^"]*)"', result.stdout)
+    assert encoded, result.stdout[-3000:]
+    payload = json.loads(html_module.unescape(encoded.group(1)))
+    response = unified_channels.channel_api(extensions.Request("POST", "", {}, payload, "127.0.0.1"))
+    assert response["ok"], response
+    stored = favorites.get_favorites()
+    assert favorites.channel_folder_definitions()[0]["jellyfin_scope"] == "selected"
+    assert stored[0]["jellyfin"] is (scope == "selected")
+    assert stored[1]["jellyfin"] is (scope == "all")
+    assert stored[0]["plex"] is False and stored[0]["enigma"] is True
+    assert stored[0]["group"] == "Old" and stored[0]["category"] == "news"
 
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
@@ -382,10 +426,11 @@ def test_bouquet_channels_load_only_when_opened(page_name, monkeypatch, tmp_path
     from e2proxy.webui import page_favorites, page_main
 
     favorites = [{"ref": "sat:1", "name": "Existing", "group": "Old", "category": "news"}]
-    monkeypatch.setattr(page_favorites, "get_favorites", lambda: favorites)
-    monkeypatch.setattr(page_main, "get_favorites", lambda: favorites)
-    html = (page_favorites.build_favorites_ui([]) if page_name == "favorites"
-            else page_main.build_web_ui([]))
+    if page_name == "main":
+        monkeypatch.setattr(page_main, "get_favorites", lambda: favorites)
+        html = page_main.build_web_ui([])
+    else:
+        html = page_favorites.build_favorites_ui([])
     stub = """
 <script>
 window.calls = [];
@@ -400,7 +445,11 @@ window.fetch = async (url, options) => {
     data = {ok:true, missing_names:[], bouquets:[]};
   else if (url.startsWith('/api/channel-bouquet?'))
     data = {ok:true, items:[{ref:'iptv:p1:1', name:'Sky News'}], more:false};
-  else if (url === '/api/favorites') window.saved = JSON.parse(options.body);
+  else if (url === '/api/media/rules') data = {ok:true,nodes:[],receivers:[]};
+  else if (url === '/api/channel-media/logos') data = {ok:true,logos:[]};
+  else if (url === '/api/channel-media/online-feeds') data = {ok:true,feeds:[]};
+  else if (url.startsWith('/api/media/channels?'))
+    data = {ok:true,channels:[],folders:[],total:0,more:false};
   return {ok:true, json:async () => data};
 };
 window.prompt = () => 'New';
@@ -412,21 +461,28 @@ window.onerror = message => { document.body.dataset.uiError = message; };
 (async () => {
   await new Promise(resolve => setTimeout(resolve, 100));
   const before = !window.calls.some(url => url.startsWith('/api/channel-bouquet?'));
-  const group = document.querySelector('#bouquets summary, [data-bouquet] .group-label');
-  if (!group) { document.body.dataset.uiError = 'missing bouquet'; return; }
-  group.click();
-  await new Promise(resolve => setTimeout(resolve, 100));
-  const loaded = document.body.textContent.includes('Sky News');
-  let preserved = true;
-  if (document.getElementById('favorites-editor')) {
-    renderFavs();
-    saveFavorites();
-    await new Promise(resolve => setTimeout(resolve, 100));
-    preserved = window.saved[0].group === 'Old' && window.saved[0].category === 'news'
-      && !document.querySelector('.fav-category-sel');
+  const isMedia = !!document.getElementById('media-add');
+  if (isMedia) {
+    const groupsBefore = !window.calls.some(url => url.startsWith('/api/channel-bouquets?'));
+    if (!groupsBefore) { document.body.dataset.uiError = 'picker preloaded bouquets'; return; }
+    document.getElementById('media-add').click();
+  } else {
+    const group = document.querySelector('[data-bouquet] .group-label');
+    if (!group) { document.body.dataset.uiError = 'missing bouquet'; return; }
+    group.click();
   }
-  document.body.dataset.uiResult = [before, loaded, preserved].join(',');
-})();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const loaded = (isMedia ? document.getElementById('picker-list') :
+    document.querySelector('[data-bouquet] .group-rows')).textContent.includes('Sky News');
+  let lazy = window.calls.filter(url => url.startsWith('/api/channel-bouquet?')).length === 1;
+  if (!isMedia) {
+    const group = document.querySelector('[data-bouquet] .group-label');
+    group.click(); group.click();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    lazy = lazy && window.calls.filter(url => url.startsWith('/api/channel-bouquet?')).length === 1;
+  }
+  document.body.dataset.uiResult = [before, loaded, lazy].join(',');
+})().catch(error => document.body.dataset.uiError = String(error));
 </script>
 """
     page = tmp_path / f"{page_name}.html"
@@ -446,18 +502,18 @@ window.onerror = message => { document.body.dataset.uiError = message; };
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
                     reason="headless Chrome/Chromium not installed")
-def test_favorites_bouquets_expand_inline_and_keep_editing(monkeypatch, tmp_path):
+def test_favorites_bouquets_expand_inline_and_keep_editing(tmp_path):
     from e2proxy.webui import page_favorites
 
-    monkeypatch.setattr(page_favorites, "get_favorites", lambda: [{
-        "ref": "sat:1", "name": "Existing", "group": "Old", "category": "news",
-    }])
     html = page_favorites.build_favorites_ui([])
     stub = """
 <script>
 window.calls = [];
 window.saved = null;
 window.failedOnce = false;
+window.favorite = {channel_id:'id1', ref:'sat:1', name:'Existing', group:'Old', category:'news',
+  channel_number:8, folders:['favorites'], sources:['iptv:p:existing'], logo_name:'News Logo',
+  source_bindings:[{ref:'sat:1'},{ref:'iptv:p:existing'}], jellyfin:false,plex:true,enigma:false};
 window.fetch = async (url, options) => {
   window.calls.push(url);
   let data = {ok:true};
@@ -479,10 +535,18 @@ window.fetch = async (url, options) => {
       return {ok:false, json:async () => ({ok:false})};
     } else if (params.get('category') === '3')
       data = {ok:true, items:[{ref:'iptv:p:retry',name:'Recovered'}], more:false};
-    else data = {ok:true, items:[{ref:'iptv:p:0',name:'News 0'}, {ref:'iptv:p:other',name:'Other'}], more:false};
-  } else if (url.startsWith('/api/channel-search?'))
-    data = {ok:true, items:[{ref:'iptv:p:other',name:'Other',bouquet:'World'}], more:false};
-  else if (url === '/api/favorites') window.saved = JSON.parse(options.body);
+    else data = {ok:true, items:[{ref:'iptv:p:existing',name:'Existing source'},
+      {ref:'iptv:p:other',name:'Other'}], more:false};
+  } else if (url === '/api/media/rules') data = {ok:true,nodes:[],receivers:[]};
+  else if (url === '/api/channel-media/logos') data = {ok:true,logos:[]};
+  else if (url === '/api/channel-media/online-feeds') data = {ok:true,feeds:[]};
+  else if (url.startsWith('/api/media/channels?'))
+    data = {ok:true,channels:[window.favorite],folders:[{id:'favorites',name:'Favorites',
+      jellyfin:true,plex:true,enigma:true,jellyfin_scope:'selected'}],total:1,more:false};
+  else if (url === '/api/media/channel' && options) {
+    window.saved = JSON.parse(options.body);
+    window.favorite = window.saved.channel; data = {ok:true,channel:window.favorite};
+  }
   return {ok:true, json:async () => data};
 };
 </script>
@@ -493,61 +557,42 @@ window.onerror = message => { document.body.dataset.uiError = message; };
 (async () => {
   const wait = () => new Promise(resolve => setTimeout(resolve, 100));
   await wait();
-  const sections = [...document.querySelectorAll('#bouquets details')];
-  const initial = sections.length === 3 && sections.every(s => !s.open && !s.querySelector('.ch-item'))
-    && document.querySelectorAll('.fav-item').length === 1 && !window.calls.some(u => u.startsWith('/api/channel-bouquet?'));
-  sections[0].querySelector('summary').click();
-  await wait();
-  const first = sections[0].querySelectorAll('.ch-item').length === 50
-    && sections[1].querySelectorAll('.ch-item').length === 0;
-  sections[0].querySelector('.channel-add').click();
-  sections[0].querySelector('.more-channels').click();
-  await wait();
-  const paged = sections[0].querySelectorAll('.ch-item').length === 51
-    && !sections[0].querySelector('.more-channels');
-  sections[0].querySelector('summary').click();
-  await wait();
-  sections[0].querySelector('summary').click();
-  await wait();
-  const cached = window.calls.filter(u => u.startsWith('/api/channel-bouquet?')).length === 2;
-  await loadBouquets(renderBouquets, true);
-  const refreshed = document.querySelector('#bouquets details') === sections[0] && sections[0].open
-    && sections[0].querySelectorAll('.ch-item').length === 51;
-  sections[1].querySelector('summary').click();
-  await wait();
-  const rows = [...sections[1].querySelectorAll('.ch-item')];
-  const duplicate = rows[0].querySelector('.channel-add').disabled;
-  document.getElementById('source-tools').open = true;
-  renderSourceTargets();
-  document.getElementById('source-target').value = 'sat:1';
-  rows[1].querySelector('.channel-link').click();
-  const linked = rows[1].querySelector('.channel-add').disabled;
-  sections[2].querySelector('summary').click();
-  await wait();
-  const retryButton = sections[2].querySelector('.more-channels');
-  const failed = !!retryButton && document.getElementById('toast').className.includes('error');
-  retryButton.click();
-  await wait();
-  const retried = failed && sections[2].querySelector('.ch-name').textContent === 'Recovered';
-  document.getElementById('favorites-editor').open = true;
-  renderFavs();
-  const renamed = document.querySelectorAll('.fav-item .fav-name')[1];
-  renamed.value = 'Renamed';
-  renamed.dispatchEvent(new Event('change'));
-  saveFavorites();
-  await wait();
-  const saved = window.saved.length === 2 && window.saved[0].category === 'news'
-    && window.saved[0].sources.includes('iptv:p:other') && window.saved[0].group === 'Old'
-    && window.saved[1].name === 'Renamed' && window.saved[1].custom_name === true;
-  const search = document.getElementById('search');
-  search.value = 'Other'; search.dispatchEvent(new Event('input'));
-  await new Promise(resolve => setTimeout(resolve, 400));
-  const searched = document.getElementById('bouquets').hidden
-    && document.querySelector('#search-results .ch-name').textContent === 'Other';
-  search.value = ''; search.dispatchEvent(new Event('input'));
-  const restored = !document.getElementById('bouquets').hidden && sections[0].open;
-  document.body.dataset.uiResult = [initial,first,paged,cached,refreshed,duplicate,linked,retried,saved,searched,restored].join(',');
-})();
+  const initial = document.querySelectorAll('#media-list .media-row').length === 1 &&
+    !window.calls.some(u => u.startsWith('/api/channel-bouquet?')) &&
+    window.calls.some(u => u.startsWith('/api/media/channels?') && u.includes('limit=25'));
+  document.querySelector('#media-list .media-row').click();
+  const name = document.getElementById('edit-name');
+  name.value = 'Renamed'; name.dispatchEvent(new Event('input'));
+  document.querySelector('[data-detail-tab="bindings"]').click();
+  document.getElementById('add-binding').click(); await wait();
+  const first = document.querySelectorAll('#picker-list .media-row').length === 50 &&
+    window.calls.filter(u => u.startsWith('/api/channel-bouquet?')).length === 1;
+  document.getElementById('picker-more').click(); await wait();
+  const requests = window.calls.filter(u => u.startsWith('/api/channel-bouquet?'));
+  const paged = document.querySelectorAll('#picker-list .media-row').length === 51 &&
+    document.getElementById('picker-more').disabled && requests.length === 2 &&
+    requests[0].includes('offset=0') && requests[1].includes('offset=50');
+  const group = document.getElementById('picker-group');
+  group.value = '2'; group.dispatchEvent(new Event('change')); await wait();
+  const failed = !!document.getElementById('picker-status').textContent && window.failedOnce;
+  document.getElementById('picker-search').click(); await wait();
+  const retried = failed && document.getElementById('picker-list').textContent.includes('Recovered');
+  group.value = '1'; group.dispatchEvent(new Event('change')); await wait();
+  document.querySelector('#picker-list .media-row').click();
+  const duplicate = draft.source_bindings.length === 2 && name.value === 'Renamed';
+  document.getElementById('add-binding').click(); await wait();
+  group.value = '1'; group.dispatchEvent(new Event('change')); await wait();
+  document.querySelectorAll('#picker-list .media-row')[1].click();
+  const linked = draft.source_bindings.length === 3 && draft.sources.includes('iptv:p:other');
+  document.getElementById('media-save').click(); await wait();
+  const saved = window.saved && window.saved.jellyfin_edit === false &&
+    window.saved.channel.name === 'Renamed' && window.saved.channel.custom_name === true &&
+    window.saved.channel.category === 'news' && window.saved.channel.group === 'Old' &&
+    window.saved.channel.channel_number === 8 && window.saved.channel.logo_name === 'News Logo' &&
+    window.saved.channel.enigma === false && window.saved.channel.sources.includes('iptv:p:other') &&
+    window.saved.channel.sources.includes('iptv:p:existing');
+  document.body.dataset.uiResult = [initial,first,paged,retried,duplicate,linked,saved].join(',');
+})().catch(error => document.body.dataset.uiError = String(error));
 </script>
 """
     page = tmp_path / "favorites-expand.html"
@@ -562,7 +607,7 @@ window.onerror = message => { document.body.dataset.uiError = message; };
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr[-1500:]
-    assert 'data-ui-result="true,true,true,true,true,true,true,true,true,true,true"' in result.stdout, result.stdout[-3000:]
+    assert 'data-ui-result="true,true,true,true,true,true,true"' in result.stdout, result.stdout[-3000:]
 
 
 def test_main_page_does_not_poll_iptv_capacity(monkeypatch):

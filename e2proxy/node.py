@@ -25,6 +25,7 @@ from e2proxy.logs import log
 from e2proxy.paths import DATA_DIR
 
 ROLES = ("sat", "iptv", "both")
+MEDIA_SOURCE_CAPABILITY = "media_source_v1"
 MAX_PEERS = 16
 MAX_SITES = 16
 MAX_NETWORKS = 32
@@ -235,7 +236,8 @@ def identity():
     from e2proxy.version import INTERNAL_VERSION, VERSION
     data = settings()
     return {"id": data["id"], "site": data["site"], "role": data["role"],
-            "version": VERSION, "internal_version": INTERNAL_VERSION}
+            "version": VERSION, "internal_version": INTERNAL_VERSION,
+            "capabilities": [MEDIA_SOURCE_CAPABILITY]}
 
 
 def public(data=None):
@@ -267,6 +269,9 @@ def _check_peer(peer, secret):
         else:
             result.update(status="ok", role=info.get("role"), remote_site=info.get("site"),
                           version=info.get("version"))
+            capabilities = info.get("capabilities")
+            result["capabilities"] = [MEDIA_SOURCE_CAPABILITY] if isinstance(capabilities, list) \
+                and MEDIA_SOURCE_CAPABILITY in capabilities else []
     except urllib.error.HTTPError as error:
         result["reachable"] = True
         result["status"] = "unauthorized" if error.code in (401, 403) else f"http_{error.code}"

@@ -345,12 +345,84 @@ or with `iptv_relay` = `off`, a node behaves exactly like v9.7 (standalone-safe)
 ### Media Management
 
 The main page's **Media Management** button opens **/iptv**:
-**Movies & series**, **TV channels & favorites**, and **Providers & settings**.
-The latter contains provider accounts, catalogue imports/diagnostics, the Xtream
-gateway and Jellyfin auto-sync; the TV tab keeps the existing hybrid SAT/IPTV
-favorites, folders and alternative sources. Settings no longer contains IPTV
-controls; the old URLs `/favorites` and `/settings/senders` redirect (302) to
-`/iptv?tab=channels`. The e2proxy logo on every page links back to the main page.
+**TV**, **Movies & series**, **Sources**, and **Rules**. Existing bookmarks
+`/iptv?tab=channels|vod|settings` remain valid; `/iptv?tab=logos` remains the
+compatibility entry for logo/EPG tools. Sources contains provider accounts,
+catalogue imports/diagnostics, the Xtream gateway and Jellyfin auto-sync.
+Settings retains node role, peer trust, backup, maintenance and receiver
+operational settings. The old URLs `/favorites` and `/settings/senders`
+redirect (302) to `/iptv?tab=channels`. Every e2proxy logo links home.
+
+#### Unified TV channels (v10.0)
+
+A favorite is one logical TV channel with a stable `channel_id`, display name,
+channel number, logo and EPG selection. Its sources can include several IPTV
+providers and explicitly assigned SAT nodes/receivers. Bouquets remain groups of
+those channels, with independent Jellyfin/Plex/Enigma exports. Renaming or
+changing a source does not change the logical identity. Existing references and
+export identities are retained for compatibility.
+
+The TV workspace shows a searchable, paginated channel list and bouquet filter.
+Open a channel to edit its sources, metadata and exports; on phones, use the
+focused detail view and Back action. Only actual channel logos are displayed;
+an absent logo leaves an equally sized empty slot, never an initials avatar.
+Adding sources and merging existing favorites require an explicit selection.
+Similar names never cause an automatic merge; conflicting export choices need
+confirmation, and the chosen target keeps its identity and metadata.
+
+Rules separates **allowed source types** from **priority order**. A profile's
+hard restrictions apply before the most specific matching IP/site rule. For
+example, a Vienna rule can order SAT Vienna → SAT Porto Cristo → IPTV, while
+a Jellyfin profile permitting only IPTV removes both SAT groups before trying
+providers. Other allowed IPTV providers may take over, but SAT never becomes
+a hidden last resort. Unlisted sources are not automatically appended to a
+configured strategy. The simulator explains the candidate plan without tuning
+a receiver or contacting a provider.
+
+Routing strategies are synchronized when config sync is enabled; receiver
+bindings, tokens, live capacity and availability remain local. Missing policy
+references fail explicitly rather than relaxing restrictions. A targeted relay
+asks the chosen node for one concrete source; authenticated relay requests
+cannot start another cross-node routing loop.
+
+Policy-controlled relays require the peer to advertise `media_source_v1` in its
+authenticated node information. Older peers are rejected before opening a
+stream: their legacy favorite fallback could violate a hard source restriction.
+Exact requests use the separate `/stream/source` endpoint, so a peer rolled
+back after a cached capability probe cannot silently use its legacy `/stream`
+fallback. Upgrade all nodes used by a source policy; existing unconfigured
+legacy relays continue to work. Capability and role share the existing 60 s
+probe cache.
+
+The controlled live path is shared by HTTP/WebUI, OpenWebif, Plex/HDHR and
+Xtream. Recordings with a preacquired tuner retain their existing path.
+Start failures release their reservations before the next allowed source.
+There is no promise of seamless switching after playback has started:
+the client must reconnect after a delivery interruption.
+
+**IPTV delivery:** `redirect` keeps video off the gateway, but exposes the
+provider URL to the client; e2proxy cannot observe subsequent provider errors,
+measure stream duration, stop that direct connection or reliably enforce its
+own stream lease. `proxy` carries bytes through e2proxy (possibly an IPTV peer),
+can share an upstream and try another allowed provider before answering.
+It uses bounded existing buffers, not an additional transcoder. Proxy is
+recommended for controlled Jellyfin failover; existing delivery defaults are
+not silently changed. SAT always uses e2proxy/a SAT peer in either mode.
+VOD delivery and selection behavior are unchanged.
+
+Explicit logo and EPG choices belong to the logical channel, independent of
+the currently playing source. EPG can keep the existing automatic priority or
+use a selected SAT reference, provider reference or channel in a configured
+online XMLTV feed. Manual selections are never silently replaced by provider
+EPG. Failed refreshes retain previous data and report missing/stale status.
+Online feed search reads a bounded cache; refresh is explicit or scheduled,
+not a tuner/provider lookup on opening the channel editor.
+
+New JSON configuration and migrations are covered by configuration backups.
+Before upgrading, retain the automatic pre-build backup; an older image must
+not be assumed to understand new routing data. Rollback may require restoring
+that matching backup. Deployment remains exclusively through pi-ops and
+`pi-deploy`, with no SSH file copying or manual container restart.
 
 ### Logos & EPG for IPTV channels (v8.7)
 
