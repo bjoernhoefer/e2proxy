@@ -128,6 +128,7 @@ switching tabs must not visibly shift the shared header or navigation.
 | Package | every module imports standalone (no import-order cycles) | `tests/test_package.py` |
 | Recorder | optional; API 404 when off; dedupe, skip, keep-last, recovery | `tests/test_recorder.py`, `tests/test_http.py` |
 | Rollout targets | `deploy/targets.json` valid, input sanitised | `tests/test_deploy.py` |
+| Coordinated release | optional immutable multi-architecture image goes to Azure before Pi; exact dispatch run, successful Azure vm deploy step and SHA checked; actual Pi deploy step must succeed, health/version checked by selftest; failures/partial release reported, no cross-host atomicity | `tests/test_coordinated_release.py`, selftest `health`/`version` |
 
 ### Resource profile
 - Unified TV: bounded in-memory policy resolution, paginated channel/source views and existing stream pools; no permanent availability polling or new transcoder. Proxy delivery adds network traffic on the traversed gateway/peer links; direct IPTV delivery cannot be measured or stopped locally. Online XMLTV uses bounded streamed refreshes and a cache, not network work when opening the editor.
@@ -149,4 +150,5 @@ switching tabs must not visibly shift the shared header or navigation.
 - IPTV orchestration: the pool is an in-memory lease table (no thread); the metrics API starts one short-lived `player_api` thread per provider ≤ every 5 min only when queried. Relaying a channel costs one passthrough upstream over WireGuard (≈ 5–8 Mbit/s HD) shared by all local viewers; gateway `proxy` mode moves Jellyfin's IPTV/VOD bytes through the node (bandwidth/egress on the IPTV node). The WebUI polls `/api/iptv/streams` every 5 s (in-memory snapshot, no provider call).
 - Usage statistics: one small JSON (≤ 400 programmes, movies and series each); VOD requests only update memory, the existing 60 s flush writes; no extra thread, provider call or transcoder.
 - The logo listener is loopback-only, caps concurrent requests at 16, and serves images up to 8 MiB from existing caches; it does not fetch remote URLs.
+- Coordinated releases use GitHub-hosted polling only; no extra Pi worker, deployment step or resource budget.
 - Xtream metadata builds one selected snapshot at a time (≤ 50,000 rows, ≤ 32 MiB XMLTV); authentication runs at most twice concurrently. Selected series refresh hourly for the chosen provider. No IPTV/VOD bytes traverse the gateway; peak memory and catalogue sync time remain ⚠️ OFFEN pending Pi measurements.

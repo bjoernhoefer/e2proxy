@@ -37,13 +37,15 @@ jobs:
     uses: ./.github/workflows/test.yml
 
   build:
-    needs: test
+    needs: [test, targets]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+      actions: read
     outputs:
       digest: ${{ steps.build.outputs.digest }}
+      coordinated_release: ${{ steps.azure.outputs.release_id }}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
@@ -60,6 +62,8 @@ jobs:
           tags: |
             type=sha,format=long
             type=raw,value=main
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
       - id: build
         uses: docker/build-push-action@v6
         with:
@@ -92,6 +96,20 @@ jobs:
             exit 1
           fi
           echo "::notice::${IMAGE} is public – the Pis can pull without login"
+      - name: Coordinate Azure before Pi rollout
+        id: azure
+        if: github.ref == 'refs/heads/main' && needs.targets.outputs.matrix != '[]' && vars.E2PROXY_AZURE_REPOSITORY != ''
+        env:
+          AZURE_REPOSITORY: ${{ vars.E2PROXY_AZURE_REPOSITORY }}
+          AZURE_TOKEN: ${{ secrets.AZURE_E2PROXY_WORKFLOW_TOKEN }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          RELEASE_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          SOURCE_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export IMAGE_REF="${IMAGE}@${DIGEST}"
+          python3 deploy/coordinated_release.py azure
+          echo "release_id=$RELEASE_ID" >> "$GITHUB_OUTPUT"
 
   targets:
     runs-on: ubuntu-latest
@@ -152,3 +170,39 @@ jobs:
             75) echo "::error::Pi guardrail refused the rollout (RAM/CPU/temperature/disk/undervoltage) – nothing changed. Re-run later."; exit 1 ;;
             *)  echo "::error::Rollout failed (rc=$rc) – pi-deploy rolled back. See 'journalctl -t pi-deploy' on the Pi."; exit 1 ;;
           esac
+
+  release-result:
+    if: always() && github.ref == 'refs/heads/main'
+    needs: [build, targets, deploy]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Report release outcome
+        env:
+          AZURE_REPOSITORY: ${{ vars.E2PROXY_AZURE_REPOSITORY }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          TARGET_RESULT: ${{ needs.targets.result }}
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+          TARGETS: ${{ needs.targets.outputs.matrix }}
+          GITHUB_TOKEN: ${{ github.token }}
+          COORDINATED_RELEASE: ${{ needs.build.outputs.coordinated_release }}
+        run: |
+          set -euo pipefail
+          if [[ "$TARGET_RESULT" != success || "$BUILD_RESULT" != success ]]; then
+            echo "::error::Build, target selection, or Azure coordination failed; Pi was not deployed."
+            exit 1
+          fi
+          if [[ "$TARGETS" == '[]' ]]; then
+            echo "::notice::Build only: no rollout requested."
+          elif [[ -z "$AZURE_REPOSITORY" ]]; then
+            [[ "$DEPLOY_RESULT" == success ]] || { echo "::error::Pi-only deployment failed."; exit 1; }
+            echo "::notice::Pi-only deployment completed; Azure coordination is disabled."
+          else
+            [[ "$COORDINATED_RELEASE" == "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]] || { echo "::error::Azure was not verified for this attempt; release status is partial or uncertain."; exit 1; }
+            [[ "$DEPLOY_RESULT" == success ]] || { echo "::error::Azure succeeded but Pi deployment failed; release is partial."; exit 1; }
+            python3 deploy/coordinated_release.py pi
+            echo "::notice::Coordinated Azure and Pi release completed."
+          fi

@@ -39,7 +39,7 @@ jobs:
         run: E2PROXY_DATA_DIR="$(mktemp -d)" python -m e2proxy --selfcheck
       # REQUIRED by the standard: the image builds and its selftest passes (same check pi-deploy runs on the Pi)
       - name: Build image (amd64, smoke)
-        run: docker build -t app:ci .
+        run: docker build --build-arg GIT_SHA="$GITHUB_SHA" --build-arg GIT_BRANCH=ci -t app:ci .
       - name: Selftest in container
         run: |
           docker run -d --name app-ci app:ci
