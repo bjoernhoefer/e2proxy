@@ -11,7 +11,7 @@ from e2proxy.compression import get_compression_config
 from e2proxy.webui.base import html_page
 from e2proxy.recorder import ui as recorder_ui
 from e2proxy.webui import backup_ui, node_ui
-from e2proxy.webui.iptv_nav import IPTV_WORKSPACE_CSS, iptv_nav
+from e2proxy.webui.iptv_nav import IPTV_CATALOG_STATUS_JS, IPTV_WORKSPACE_CSS, iptv_nav
 import e2proxy.xtream_config  # noqa: F401  register gateway settings routes
 
 def build_settings_ui(iptv_mode=False):
@@ -1514,6 +1514,50 @@ async function loadIptv() {{
       roles.className = 'card-desc';
       roles.textContent = [p.stream ? t('iptv.stream') : '', p.record ? t('iptv.record') : '']
         .filter(Boolean).join(' · ');
+      const update = document.createElement('button');
+      update.className = 'btn role-iptv';
+      update.type = 'button';
+      update.textContent = t('vod.catalog_refresh');
+      const updateHint = document.createElement('p');
+      updateHint.className = 'card-desc';
+      updateHint.textContent = t('vod.catalog_refresh_hint');
+      const updateStatus = document.createElement('p');
+      updateStatus.className = 'card-desc';
+      updateStatus.setAttribute('role', 'status');
+      let updateGeneration = 0;
+      const pollUpdate = async generation => {{
+        try {{
+          const response = await fetch('/api/iptv/catalog/status?id=' + encodeURIComponent(p.id));
+          const state = await response.json();
+          if (!response.ok || !state.ok) throw new Error();
+          if (!card.isConnected || generation !== updateGeneration) return;
+          update.disabled = state.running;
+          updateStatus.textContent = iptvCatalogMessage(state);
+          updateStatus.style.color = state.result === false ? 'var(--amber)' : '';
+          if (state.running) setTimeout(() => pollUpdate(generation), 1000);
+        }} catch (e) {{
+          if (card.isConnected && generation === updateGeneration) {{
+            update.disabled = false;
+            updateStatus.textContent = t('iptv.catalog_error');
+          }}
+        }}
+      }};
+      update.addEventListener('click', async () => {{
+        const generation = ++updateGeneration;
+        update.disabled = true;
+        updateStatus.style.color = '';
+        updateStatus.textContent = t('vod.catalog_refreshing');
+        try {{
+          const result = await apiPost('/api/iptv/catalog/update', {{id:p.id}});
+          if (!result.ok) throw new Error();
+          await pollUpdate(generation);
+        }} catch (e) {{
+          if (card.isConnected && generation === updateGeneration) {{
+            update.disabled = false;
+            updateStatus.textContent = t('vod.catalog_start_error');
+          }}
+        }}
+      }});
       const panel = document.createElement('details');
       const summary = document.createElement('summary');
       summary.textContent = t('iptv.details');
@@ -1627,8 +1671,9 @@ async function loadIptv() {{
           editor.hidden = false;
         }}
       }});
-      card.append(title, details, roles, panel);
+      card.append(title, details, roles, update, updateHint, updateStatus, panel);
       container.append(card);
+      pollUpdate(updateGeneration);
     }});
     const selected = iptvProviders.find(p => p.id === iptvSelected);
     if (selected) container.children[iptvProviders.indexOf(selected)].open = true;
@@ -1938,7 +1983,10 @@ async function pollIptvCatalog(id, mode) {{
     }}
     if (id !== iptvSelected) return;
     const sizes = iptvCatalogSizeText(state);
-    if (state.result === false) {{
+    if (state.result === false && state.stage === 'epg' &&
+        ['live', 'movies', 'series'].every(kind => (state.completed || []).includes(kind))) {{
+      document.getElementById('iptv-catalog-status').textContent = iptvCatalogMessage(state);
+    }} else if (state.result === false) {{
       const reason = state.reason ? t('iptv.error.' + state.reason) : '';
       const details = Object.entries(state.details || {{}}).map(([k, v]) => k + '=' + v).join(', ');
       const completed = state.completed.map(kind => names[kind] || kind).join(', ');
@@ -3538,7 +3586,7 @@ function testRxAlerts() {{
             '<button class="theme-toggle" id="theme-toggle-btn" onclick="toggleTheme()">☀</button></div></div>'
             + iptv_nav("settings") + '<div class="settings-wrap media-workspace-content">'
             + iptv_panel.replace('class="tab-panel"', 'class="tab-panel active"', 1)
-            + "</div><script>" + iptv_script + fmt_script + "loadIptv();</script>"
+            + "</div><script>" + IPTV_CATALOG_STATUS_JS + iptv_script + fmt_script + "loadIptv();</script>"
         )
     else:
         body += script + recorder_ui.SETTINGS_JS + backup_ui.SETTINGS_JS + node_ui.SETTINGS_JS

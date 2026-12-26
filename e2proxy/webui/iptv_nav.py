@@ -33,6 +33,33 @@ html{scrollbar-gutter:stable;}
   font-family:'Inter',sans-serif;font-size:12px;}
 """
 
+IPTV_CATALOG_STATUS_JS = """
+function iptvCatalogMessage(state) {
+  const names = {live:t('iptv.channels'), movies:t('iptv.movies'),
+                 series:t('iptv.series'), epg:'EPG'};
+  if (state.running) {
+    return t(state.mode === 'inspect' ? 'iptv.inspecting' : 'vod.catalog_refreshing') +
+      (names[state.stage] ? ' · ' + names[state.stage] : '');
+  }
+  if (state.result === true && state.mode === 'inspect') return t('vod.catalog_inspected');
+  if (state.result === true) return t('vod.catalog_updated');
+  if (state.result !== false) return '';
+  if (state.reason === 'provider_busy_or_unknown') return t('vod.catalog_busy');
+  const completed = (Array.isArray(state.completed) ? state.completed : [])
+    .filter(kind => Object.prototype.hasOwnProperty.call(names, kind));
+  const partial = state.stage === 'epg' &&
+    ['live', 'movies', 'series'].every(kind => completed.includes(kind));
+  const reasonKey = 'iptv.error.' + state.reason;
+  const reason = state.reason && t(reasonKey) !== reasonKey ? t(reasonKey) : '';
+  let message = t(partial ? 'vod.catalog_partial' : 'iptv.catalog_error');
+  if (names[state.stage]) message += ' · ' + t('iptv.failed_stage') + ': ' + names[state.stage];
+  if (reason) message += ' · ' + t('iptv.error_reason') + ': ' + reason;
+  if (completed.length) message += ' · ' + t('iptv.import_completed') + ': ' +
+    completed.map(kind => names[kind]).join(', ');
+  return message;
+}
+"""
+
 
 def iptv_nav(active):
     tabs = (

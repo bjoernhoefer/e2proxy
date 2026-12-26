@@ -94,9 +94,15 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
-          <b style="color:var(--accent);font-family:monospace;font-size:11px">v10.2</b>
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v10.3</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-26</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Quellenauswahl im Medien Management.</b> Favoritenquellen stehen zuerst, IPTV-Bouquets folgen auf die Providerauswahl; die Suche findet SAT und alle IPTV-Provider listenübergreifend. Quellen, Knoten und Receiver sind beschriftet. Grund: Quellen lassen sich bei mehreren Anbietern schneller und eindeutiger finden.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v10.2</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-26</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>IPTV-Anbieterkatalog.</b> Die Aktualisierung ist auch direkt am Anbieter verfügbar. Wenn Sender, Filme und Serien geladen wurden, aber das EPG fehlschlägt, zeigt die Oberfläche den Teilerfolg und den EPG-Grund; das alte EPG bleibt erhalten. Grund: Ein leeres Anbieter-EPG soll nicht wie ein vollständig fehlgeschlagener Katalogimport aussehen.</div>
         </div>
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
