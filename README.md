@@ -370,6 +370,13 @@ Adding sources and merging existing favorites require an explicit selection.
 Similar names never cause an automatic merge; conflicting export choices need
 confirmation, and the chosen target keeps its identity and metadata.
 
+The source picker starts with separate SAT and IPTV favorite-source lists,
+followed by SAT bouquets and individual IPTV providers. Choose a provider before
+its bouquet; a nonempty search instead covers SAT and all configured IPTV
+catalogues regardless of the selection (SAT-only nodes search SAT only). Search
+and bouquet results load in pages. Selecting a favorite source copies its
+reference only; choose the desired node and receiver in the dialog.
+
 Rules separates **allowed source types** from **priority order**. A profile's
 hard restrictions apply before the most specific matching IP/site rule. For
 example, a Vienna rule can order SAT Vienna → SAT Porto Cristo → IPTV, while

@@ -14,7 +14,9 @@ Object.assign(I18N.en, {
  'media.provider_settings':'Provider & delivery settings','media.receiver_settings':'Receiver settings',
  'media.delivery_hint':'Direct delivery cannot observe provider failures or stream duration, or control failover after redirect. Proxy delivery retains control.',
  'media.feeds':'Online EPG feeds','media.add_feed':'Add feed','media.pick_source':'Choose a source',
- 'media.picker_hint':'Choose a bouquet and load its channels incrementally.','media.new_bouquet':'New bouquet',
+ 'media.picker_hint':'Browse favorites or choose a provider and bouquet. Search covers all sources.',
+ 'media.picker_source':'Source / provider','media.favorite_sat':'Favorites · SAT','media.favorite_iptv':'Favorites · IPTV',
+ 'media.sat_bouquets':'SAT bouquets','media.new_bouquet':'New bouquet',
  'media.merge_hint':'The open channel remains the target. Review the other channel before merging.',
  'media.unsaved':'Discard unsaved changes?','media.loading':'Loading…','media.error':'Request failed',
  'media.empty':'No channels','media.count':'sources','media.none':'None / automatic','media.saved':'Saved',
@@ -54,7 +56,9 @@ Object.assign(I18N.de, {
  'media.provider_settings':'Anbieter & Zustellung','media.receiver_settings':'Receiver-Einstellungen',
  'media.delivery_hint':'Bei direkter Zustellung sind Providerfehler und Streamdauer nicht sichtbar; nach dem Redirect ist kein Failover steuerbar. Der Proxy behält die Kontrolle.',
  'media.feeds':'Online-EPG-Feeds','media.add_feed':'Feed hinzufügen','media.pick_source':'Quelle auswählen',
- 'media.picker_hint':'Bouquet wählen und Sender schrittweise laden.','media.new_bouquet':'Neues Bouquet',
+ 'media.picker_hint':'Favoriten oder Provider und Bouquet wählen. Die Suche umfasst alle Quellen.',
+ 'media.picker_source':'Quelle / Anbieter','media.favorite_sat':'Favoriten · SAT','media.favorite_iptv':'Favoriten · IPTV',
+ 'media.sat_bouquets':'SAT-Bouquets','media.new_bouquet':'Neues Bouquet',
  'media.merge_hint':'Der geöffnete Sender bleibt das Ziel. Den anderen Sender vor dem Zusammenführen prüfen.',
  'media.unsaved':'Ungespeicherte Änderungen verwerfen?','media.loading':'Laden…','media.error':'Anfrage fehlgeschlagen',
  'media.empty':'Keine Sender','media.count':'Quellen','media.none':'Keine / automatisch','media.saved':'Gespeichert',
@@ -93,7 +97,7 @@ async function request(url, options) {
 }
 function post(url,data) { return request(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}); }
 let channels=[], folders=[], logos=[], feeds=[], draft=null, original=null, dirty=false, jellyfinEdited=false, offset=0, more=false, listGeneration=0;
-let pickerGroups=[], pickerOffset=0, pickerMore=false, pickerMode='new', mergeOffset=0, mergeMore=false;
+let pickerGroups=[], pickerProviders=[], pickerOffset=0, pickerMore=false, pickerMode='new', pickerGeneration=0, pickerOpenGeneration=0, mergeOffset=0, mergeMore=false;
 function changed() { dirty=true; }
 function canLeave() { return !dirty || confirm(t('media.unsaved')); }
 window.addEventListener('beforeunload', e => { if(dirty){e.preventDefault();e.returnValue='';} });
@@ -174,9 +178,14 @@ function openDetail(ch, tab='general') {
 function setEpgChoice(value) { $('edit-epg-choice').replaceChildren();option($('edit-epg-choice'),value,value||t('media.none'));$('edit-epg-choice').value=value; }
 function populateFeedSelect(selected) { $('edit-feed').replaceChildren();option($('edit-feed'),'',t('media.none'));feeds.forEach(f=>option($('edit-feed'),f.id,f.name));if(selected&&!feeds.some(f=>f.id===selected))option($('edit-feed'),selected,selected);$('edit-feed').value=selected||''; }
 function updateEpgMode() {let mode=$('edit-epg-mode').value;$('epg-picker').hidden=mode==='auto';$('epg-feed-label').hidden=mode!=='online';$('epg-refresh').hidden=mode!=='online';}
+function sourceLabel(ref) {
+ if(!ref.startsWith('iptv:'))return 'SAT: '+ref;
+ const id=ref.split(':')[1], provider=pickerProviders.find(p=>entryId(p)===id);
+ return 'IPTV'+(provider?' · '+entryName(provider):'')+': '+ref;
+}
 function renderBindings() {
  $('edit-bindings').replaceChildren();
- draft.source_bindings.forEach((s,i)=>{const row=element('div','media-list-item');row.append(element('span','',s.ref+(s.node_id?' · '+s.node_id:'')+(s.receiver?' · '+s.receiver:'')));
+ draft.source_bindings.forEach((s,i)=>{const row=element('div','media-list-item');row.append(element('span','',sourceLabel(s.ref)+(s.node_id?' · '+t('media.node')+': '+s.node_id:'')+(s.receiver?' · '+t('media.receiver')+': '+s.receiver:'')));
   const b=element('button','btn',t('media.remove_source'));b.type='button';b.disabled=i===0;if(i===0)b.title=t('media.source_fixed');b.onclick=()=>{if(draft.source_bindings.length<=1){$('media-detail-status').textContent=t('media.last_source');return;}
    draft.source_bindings.splice(i,1);draft.sources=[...new Set(draft.source_bindings.slice(1).map(x=>x.ref).filter(ref=>ref!==draft.ref))];changed();renderBindings();};row.append(b);$('edit-bindings').append(row);});
 }
@@ -223,23 +232,50 @@ $('media-remove').onclick=async()=>{if(!confirm(t('media.remove_confirm')))retur
 $('media-add').onclick=()=>openPicker('new');
 $('add-binding').onclick=()=>openPicker('binding');
 async function openPicker(mode) {
- pickerMode=mode;pickerOffset=0;pickerGroups=[];$('picker-list').replaceChildren();$('picker-status').textContent='';
- $('picker-query').value='';$('picker-group').replaceChildren();$('picker-dialog').showModal();
+ const generation=++pickerOpenGeneration;++pickerGeneration;
+ pickerMode=mode;pickerOffset=0;pickerMore=false;pickerGroups=[];$('picker-list').replaceChildren();$('picker-status').textContent=t('media.loading');
+ $('picker-query').value='';$('picker-source').replaceChildren();$('picker-group').replaceChildren();$('picker-more').disabled=true;$('picker-dialog').showModal();
  try {
   const sources=document.body.dataset.role==='sat'?['sat']:['sat','iptv'];
-  const results=await Promise.allSettled(sources.map(source=>request('/api/channel-bouquets?source='+source)));
-  const catalog=await request('/api/media/rules');fillOptions($('picker-node'),catalog.nodes,'',t('media.node_optional'));fillOptions($('picker-receiver'),catalog.receivers,'',t('media.none'));
-  results.forEach(r=>{if(r.status==='fulfilled')pickerGroups.push(...(r.value.bouquets||[]));});
-  pickerGroups.forEach((g,i)=>option($('picker-group'),String(i),(g.provider_name?g.provider_name+' · ':'SAT · ')+g.name));
-  pickerReceiverMode();if(pickerGroups.length)await pickerPage(true);else $('picker-status').textContent=t('media.no_results');
- }catch(e){$('picker-status').textContent=e.message;}
+  const [catalog,...results]=await Promise.all([request('/api/media/rules'),...sources.map(source=>request('/api/channel-bouquets?source='+source))]);
+  if(generation!==pickerOpenGeneration)return;
+  pickerProviders=catalog.providers||[];fillOptions($('picker-node'),catalog.nodes,'',t('media.node_optional'));fillOptions($('picker-receiver'),catalog.receivers,'',t('media.none'));
+  results.forEach(r=>pickerGroups.push(...(r.bouquets||[])));
+  option($('picker-source'),'favorite:sat',t('media.favorite_sat'));
+  if(sources.includes('iptv'))option($('picker-source'),'favorite:iptv',t('media.favorite_iptv'));
+  option($('picker-source'),'sat',t('media.sat_bouquets'));
+  if(sources.includes('iptv'))pickerProviders.forEach(p=>option($('picker-source'),'iptv:'+entryId(p),'IPTV: '+entryName(p)));
+  if(draft)renderBindings();
+  pickerSourceChanged();await pickerPage(true);
+ }catch(e){if(generation===pickerOpenGeneration)$('picker-status').textContent=e.message;}
+}
+function pickerSourceChanged() {
+ const source=$('picker-source').value;
+ $('picker-group').replaceChildren();
+ pickerGroups.forEach((g,i)=>{
+  if((source==='sat' && g.source==='sat') || (source.startsWith('iptv:') && g.source==='iptv' && g.provider===source.slice(5)))
+   option($('picker-group'),String(i),g.name);
+ });
+ $('picker-group').parentElement.hidden=source.startsWith('favorite:');
+ pickerReceiverMode();
 }
 async function pickerPage(reset) {
- if(reset){pickerOffset=0;$('picker-list').replaceChildren();}
- const group=pickerGroups[Number($('picker-group').value)];if(!group)return;
+ const generation=++pickerGeneration, query=$('picker-query').value.trim(), source=$('picker-source').value;
+ if(reset){pickerOffset=0;pickerMore=false;$('picker-list').replaceChildren();}
+ $('picker-more').disabled=true;$('picker-status').textContent=t('media.loading');
  try {
-  const d=await loadChannelPage(group,pickerOffset,$('picker-query').value.trim());
-  (d.items||[]).forEach(ch=>{const b=element('button','btn media-row',ch.name);b.type='button';b.onclick=async()=>{
+  let d;
+  if(query){
+   const params=new URLSearchParams({q:query,offset:String(pickerOffset)});
+   if(document.body.dataset.role==='sat')params.set('source','sat');
+   d=await request('/api/channel-search?'+params);
+  }else if(source.startsWith('favorite:')){
+   d=await request('/api/channel-favorite-sources?'+new URLSearchParams({source:source.slice(9),offset:String(pickerOffset)}));
+  }else if($('picker-group').value!==''){
+   d=await loadChannelPage(pickerGroups[Number($('picker-group').value)],pickerOffset);
+  }else d={items:[],more:false};
+  if(generation!==pickerGeneration)return;
+  (d.items||[]).forEach(ch=>{const b=element('button','btn media-row'),info=element('span','info');info.append(element('strong','',ch.name),element('small','media-hint',sourceLabel(ch.ref)));b.append(info);b.type='button';b.onclick=async()=>{
    if(pickerMode==='binding') {
     const binding={ref:ch.ref,node_id:$('picker-node').value,receiver:ch.ref.startsWith('iptv:')?'':$('picker-receiver').value};
     if(!draft.source_bindings.some(s=>s.ref===binding.ref&&(s.node_id||'')===binding.node_id&&(s.receiver||'')===binding.receiver)){draft.source_bindings.push(binding);draft.sources=[...new Set(draft.source_bindings.slice(1).map(s=>s.ref).filter(ref=>ref!==draft.ref))];changed();renderBindings();}
@@ -251,16 +287,19 @@ async function pickerPage(reset) {
   };$('picker-list').append(b);});
   pickerOffset+=(d.items||[]).length;pickerMore=!!d.more;$('picker-more').disabled=!pickerMore;
   $('picker-status').textContent=pickerOffset?'':t('media.no_results');
- }catch(e){$('picker-status').textContent=e.message;}
+ }catch(e){if(generation===pickerGeneration)$('picker-status').textContent=e.message;}
 }
 function pickerReceiverMode() {
- const group=pickerGroups[Number($('picker-group').value)];
- $('picker-receiver').disabled=!!$('picker-node').value || !group || group.source==='iptv';
+ const source=$('picker-source').value;
+ $('picker-receiver').disabled=!!$('picker-node').value || (!$('picker-query').value.trim() && (source==='favorite:iptv' || source.startsWith('iptv:')));
  if($('picker-receiver').disabled)$('picker-receiver').value='';
 }
 $('picker-node').onchange=pickerReceiverMode;
-$('picker-group').onchange=()=>{pickerReceiverMode();pickerPage(true);};$('picker-search').onclick=()=>pickerPage(true);
-$('picker-more').onclick=()=>{if(pickerMore)pickerPage(false);};$('picker-close').onclick=()=>$('picker-dialog').close();
+$('picker-source').onchange=()=>{pickerSourceChanged();pickerPage(true);};
+$('picker-group').onchange=()=>{pickerReceiverMode();pickerPage(true);};
+$('picker-search').onclick=()=>{pickerReceiverMode();pickerPage(true);};
+$('picker-query').oninput=()=>{++pickerGeneration;pickerMore=false;$('picker-more').disabled=true;$('picker-list').replaceChildren();$('picker-status').textContent='';if(!$('picker-query').value.trim()){pickerReceiverMode();pickerPage(true);}};
+$('picker-more').onclick=()=>{if(pickerMore)pickerPage(false);};$('picker-close').onclick=()=>{++pickerGeneration;++pickerOpenGeneration;$('picker-dialog').close();};
 $('merge-open').onclick=()=>{if(dirty){$('media-detail-status').textContent=t('media.unsaved');return;}
  $('merge-target').replaceChildren(element('strong','',t('media.target')+': '+draft.name));
  channelSummary(draft).forEach(s=>$('merge-target').append(element('small','media-hint',s)));

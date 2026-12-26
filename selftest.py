@@ -110,14 +110,36 @@ def check_ui():
             assert "/api/media/channel/merge" in body, "explicit channel merge missing"
             assert "/api/channel-media/logos" in body, "sender logo picker missing"
             assert "/api/folders" in body, "bouquet editor missing"
+            assert 'id="picker-source"' in body and "/api/channel-favorite-sources" in body, \
+                "source picker missing"
         if path == "/iptv?tab=rules":
             assert "/api/media/rules" in body and "/simulate" in body, "source rule simulator missing"
 
 
 def check_unified_channels():
-    from e2proxy import source_policy
+    from e2proxy import channels, favorites, iptv, iptv_catalog, source_policy
+    from e2proxy.extensions import Request
 
     source_policy.run_selftest()
+    favorite = {"name": "Example", "source_bindings": [
+        {"ref": "sat:1", "node_id": "remote"}, {"ref": "iptv:test:1"}]}
+    with tempfile.TemporaryDirectory() as directory, \
+         patch.object(iptv, "DATA_DIR", directory), \
+         patch.object(iptv, "get_providers", return_value=[{"id": "test"}]), \
+         patch.object(favorites, "get_favorites", return_value=[favorite]), \
+         patch.object(channels, "get_sat_channels", return_value=[
+             {"ref": "sat:1", "name": "Example", "bouquet": "Test"}]):
+        with iptv_catalog._db() as db:
+            db.execute("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       ("test", "live", "1", "Example", "other", "", "", "example"))
+        def request(**query):
+            return Request("GET", "", query, {}, "127.0.0.1")
+        favorite_sources = channels.browse_favorite_sources(request(source="iptv"))
+        assert favorite_sources["items"] == [{"ref": "iptv:test:1", "name": "Example"}]
+        results = channels.search_channels(request(q="Example"))
+        assert [item["ref"] for item in results["items"]] == ["sat:1", "iptv:test:1"]
+        sat = channels.search_channels(request(q="Example", source="sat"))
+        assert [item["ref"] for item in sat["items"]] == ["sat:1"]
 
 
 def check_iptv_settings():

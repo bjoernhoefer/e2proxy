@@ -502,7 +502,7 @@ window.fetch = async (url, options) => {
     data = {ok:true, missing_names:[], bouquets:[]};
   else if (url.startsWith('/api/channel-bouquet?'))
     data = {ok:true, items:[{ref:'iptv:p1:1', name:'Sky News'}], more:false};
-  else if (url === '/api/media/rules') data = {ok:true,nodes:[],receivers:[]};
+  else if (url === '/api/media/rules') data = {ok:true,nodes:[],receivers:[],providers:[{id:'p1',name:'Provider'}]};
   else if (url === '/api/channel-media/logos') data = {ok:true,logos:[]};
   else if (url === '/api/channel-media/online-feeds') data = {ok:true,feeds:[]};
   else if (url.startsWith('/api/media/channels?'))
@@ -522,7 +522,9 @@ window.onerror = message => { document.body.dataset.uiError = message; };
   if (isMedia) {
     const groupsBefore = !window.calls.some(url => url.startsWith('/api/channel-bouquets?'));
     if (!groupsBefore) { document.body.dataset.uiError = 'picker preloaded bouquets'; return; }
-    document.getElementById('media-add').click();
+    document.getElementById('media-add').click(); await new Promise(resolve => setTimeout(resolve, 100));
+    const source = document.getElementById('picker-source');
+    source.value = 'iptv:p1'; source.dispatchEvent(new Event('change'));
   } else {
     const group = document.querySelector('[data-bouquet] .group-label');
     if (!group) { document.body.dataset.uiError = 'missing bouquet'; return; }
@@ -594,7 +596,7 @@ window.fetch = async (url, options) => {
       data = {ok:true, items:[{ref:'iptv:p:retry',name:'Recovered'}], more:false};
     else data = {ok:true, items:[{ref:'iptv:p:existing',name:'Existing source'},
       {ref:'iptv:p:other',name:'Other'}], more:false};
-  } else if (url === '/api/media/rules') data = {ok:true,nodes:[],receivers:[]};
+  } else if (url === '/api/media/rules') data = {ok:true,nodes:[],receivers:[],providers:[{id:'p',name:'Provider'}]};
   else if (url === '/api/channel-media/logos') data = {ok:true,logos:[]};
   else if (url === '/api/channel-media/online-feeds') data = {ok:true,feeds:[]};
   else if (url.startsWith('/api/media/channels?'))
@@ -622,6 +624,8 @@ window.onerror = message => { document.body.dataset.uiError = message; };
   name.value = 'Renamed'; name.dispatchEvent(new Event('input'));
   document.querySelector('[data-detail-tab="bindings"]').click();
   document.getElementById('add-binding').click(); await wait();
+  const source = document.getElementById('picker-source');
+  source.value = 'iptv:p'; source.dispatchEvent(new Event('change')); await wait();
   const first = document.querySelectorAll('#picker-list .media-row').length === 50 &&
     window.calls.filter(u => u.startsWith('/api/channel-bouquet?')).length === 1;
   document.getElementById('picker-more').click(); await wait();
@@ -638,6 +642,7 @@ window.onerror = message => { document.body.dataset.uiError = message; };
   document.querySelector('#picker-list .media-row').click();
   const duplicate = draft.source_bindings.length === 2 && name.value === 'Renamed';
   document.getElementById('add-binding').click(); await wait();
+  source.value = 'iptv:p'; source.dispatchEvent(new Event('change')); await wait();
   group.value = '1'; group.dispatchEvent(new Event('change')); await wait();
   document.querySelectorAll('#picker-list .media-row')[1].click();
   const linked = draft.source_bindings.length === 3 && draft.sources.includes('iptv:p:other');

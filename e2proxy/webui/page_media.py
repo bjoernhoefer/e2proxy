@@ -42,6 +42,7 @@ dialog.media-dialog::backdrop{background:#0009}
 .media-dialog input,.media-dialog select{background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:8px}
 .media-dialog label{display:block;font-size:12px;margin:9px 0}
 .media-dialog label input:not([type=checkbox]),.media-dialog label select{display:block;width:100%;margin-top:4px}
+.media-dialog [hidden]{display:none!important}
 .media-dialog .media-checkbox{display:flex}
 .media-dialog .media-checkbox input{min-width:24px}
 @media(max-width:700px){.media-grid{display:block}.media-detail{margin-top:12px}
@@ -119,7 +120,8 @@ __NAV__
  <section id="workspace-rules" class="media-box" hidden>__RULES__</section>
 </main>
 <dialog id="picker-dialog" class="media-dialog"><h2 data-i18n="media.pick_source">Choose a source</h2>
- <p class="media-hint" data-i18n="media.picker_hint">Choose a bouquet and load its channels incrementally.</p>
+ <p class="media-hint" data-i18n="media.picker_hint">Browse favorites or choose a provider and bouquet. Search covers all sources.</p>
+ <label><span data-i18n="media.picker_source">Source / provider</span><select id="picker-source"></select></label>
  <label><span data-i18n="media.bouquet">Bouquet</span><select id="picker-group"></select></label>
  <label><span data-i18n="media.node">Node</span><select id="picker-node"></select></label>
  <label><span data-i18n="media.receiver">Receiver</span><select id="picker-receiver"></select></label>
