@@ -338,7 +338,7 @@ def test_picker_discards_old_search_and_reports_failure(media_browser):
     page.locator("#picker-search").click()
     page.evaluate("""() => window.pendingSearches.broken(new Response(JSON.stringify(
       {ok:false,error:'Search failed'}), {status:500}))""")
-    assert page.locator("#picker-status").inner_text() == "Search failed"
+    page.wait_for_function("document.getElementById('picker-status').textContent === 'Search failed'")
     assert page.locator("#picker-list button").count() == 0
 
 
