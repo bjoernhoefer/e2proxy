@@ -193,6 +193,9 @@ def search_channels(req):
     query = req.arg("q").strip()
     if not query or len(query) > 100:
         return {"ok": False, "error": "Search must contain 1 to 100 characters"}, 400
+    source = req.arg("source")
+    if source not in ("", "sat"):
+        return {"ok": False, "error": "Invalid source"}, 400
     try:
         offset = int(req.arg("offset", "0"))
         if offset < 0:
@@ -202,7 +205,7 @@ def search_channels(req):
     sat = [{"ref": ch["ref"], "name": ch["name"], "bouquet": ch.get("bouquet", "")}
            for ch in get_sat_channels() if query.casefold() in ch["name"].casefold()]
     items = sat[offset:offset + 51]
-    ids = [p["id"] for p in iptv.get_providers()]
+    ids = [p["id"] for p in iptv.get_providers()] if source != "sat" else []
     if len(items) < 51 and ids:
         search = iptv_catalog._normalize(query).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         placeholders = ",".join("?" for _ in ids)
@@ -215,5 +218,30 @@ def search_channels(req):
         items.extend({"ref": f"iptv:{provider}:{ident}", "name": name, "bouquet": category}
                      for provider, ident, name, category in rows)
     return {"ok": True, "items": items[:50], "more": len(items) > 50}
+
+
+@extensions.route("GET", "/api/channel-favorite-sources")
+def browse_favorite_sources(req):
+    from e2proxy import favorites, source_policy
+
+    source = req.arg("source")
+    if source not in ("sat", "iptv"):
+        return {"ok": False, "error": "Invalid source"}, 400
+    try:
+        offset = int(req.arg("offset", "0"))
+        if offset < 0:
+            raise ValueError
+    except ValueError:
+        return {"ok": False, "error": "Invalid offset"}, 400
+    items, seen = [], set()
+    for favorite in favorites.get_favorites():
+        for binding in source_policy.bindings(favorite):
+            ref = binding["ref"]
+            if (ref.startswith("iptv:")) != (source == "iptv") or ref in seen:
+                continue
+            seen.add(ref)
+            items.append({"ref": ref, "name": favorite.get("name", ref)})
+    return {"ok": True, "items": items[offset:offset + 50],
+            "more": len(items) > offset + 50}
 
 

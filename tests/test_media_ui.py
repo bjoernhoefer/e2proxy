@@ -34,6 +34,51 @@ def test_media_http_render(server):
     assert 'href="/iptv?tab=rules"' in page
 
 
+def test_picker_favorite_sources_and_global_search(tmp_path, monkeypatch, server):
+    from conftest import http
+    from e2proxy import channels as channel_api, extensions, favorites, iptv, iptv_catalog
+
+    monkeypatch.setattr(iptv, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(iptv, "get_providers", lambda: [{"id": "a"}, {"id": "b"}])
+    monkeypatch.setattr(channel_api, "get_sat_channels", lambda: [
+        {"ref": f"sat:{i}", "name": f"News {i:03}", "bouquet": "SAT"} for i in range(51)])
+    monkeypatch.setattr(favorites, "get_favorites", lambda: [
+        {"name": "Favorite", "source_bindings": [
+            {"ref": "sat:1", "node_id": "remote", "receiver": "rx"},
+            {"ref": "iptv:a:1"}, {"ref": "iptv:b:2"}, {"ref": "sat:1"}]},
+        {"name": "Legacy", "ref": "sat:2", "sources": ["iptv:b:3"]},
+    ])
+    with iptv_catalog._db() as db:
+        db.executemany("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
+            (provider, "live", "1", "News provider", "category", "", "", "news provider")
+            for provider in ("a", "b")])
+
+    def req(**query):
+        return extensions.Request("GET", "", query, {}, "127.0.0.1")
+
+    sat = channel_api.browse_favorite_sources(req(source="sat"))
+    assert [item["ref"] for item in sat["items"]] == ["sat:1", "sat:2"]
+    iptv_favorites = channel_api.browse_favorite_sources(req(source="iptv"))
+    assert [item["ref"] for item in iptv_favorites["items"]] == ["iptv:a:1", "iptv:b:2", "iptv:b:3"]
+    status, body = http(server + "/api/channel-favorite-sources?source=iptv")
+    assert status == 200 and json.loads(body) == iptv_favorites
+    assert all(set(item) == {"ref", "name"} for item in sat["items"])
+    assert channel_api.browse_favorite_sources(req(source="sat", offset="-1"))[1] == 400
+    monkeypatch.setattr(favorites, "get_favorites", lambda: [
+        {"name": str(i), "ref": f"sat:{i}"} for i in range(51)])
+    assert channel_api.browse_favorite_sources(req(source="sat"))["more"]
+    assert channel_api.browse_favorite_sources(req(source="sat", offset="50"))["items"] == [
+        {"ref": "sat:50", "name": "50"}]
+    first = channel_api.search_channels(req(q="News"))
+    second = channel_api.search_channels(req(q="News", offset="50"))
+    assert len(first["items"]) == 50 and first["more"]
+    assert [item["ref"] for item in second["items"]] == ["sat:50", "iptv:a:1", "iptv:b:1"]
+    assert not second["more"]
+    sat_only = channel_api.search_channels(req(q="News", offset="50", source="sat"))
+    assert [item["ref"] for item in sat_only["items"]] == ["sat:50"]
+    assert channel_api.search_channels(req(q="News", source="invalid"))[1] == 400
+
+
 def test_real_catalog_metadata_roundtrip(server):
     from conftest import http
 
@@ -136,13 +181,27 @@ def media_browser(server):
         elif "/api/media/rules" in url:
             data = {"ok": True, "policies": [], "profile_policies": {}, "site_policies": {},
                     "profiles": [{"id": "default", "name": "Default"}], "sites": [],
-                    "nodes": [{"id": "local", "site": ""}], "providers": [], "receivers": []}
+                    "nodes": [{"id": "local", "site": ""}], "providers": [
+                        {"id": "a", "name": "Alpha"}, {"id": "b", "name": "Beta"}],
+                    "receivers": [{"id": "rx", "name": "Receiver"}]}
         elif "/api/channel-media/logos" in url:
             data = {"ok": True, "logos": [{"name": "Example logo", "url": "/logos/synthetic.png"}]}
         elif "/api/channel-media/online-feeds" in url:
             data = {"ok": True, "feeds": []}
         elif "/api/channel-bouquets" in url:
-            data = {"ok": True, "bouquets": [{"source": "sat", "id": "one", "name": "Example"}]}
+            if "source=iptv" in url:
+                data = {"ok": True, "bouquets": [
+                    {"source": "iptv", "provider": "a", "id": "a1", "name": "A bouquet"},
+                    {"source": "iptv", "provider": "b", "id": "b1", "name": "B bouquet"}]}
+            else:
+                data = {"ok": True, "bouquets": [{"source": "sat", "id": "one", "name": "Example"}]}
+        elif "/api/channel-favorite-sources" in url:
+            item = ({"ref": "iptv:a:1", "name": "Favorite IPTV"} if "source=iptv" in url
+                    else {"ref": "sat:4", "name": "New source"})
+            data = {"ok": True, "items": [item], "more": False}
+        elif "/api/channel-search" in url:
+            data = {"ok": True, "items": [{"ref": "sat:4", "name": "Global result"},
+                                           {"ref": "iptv:b:9", "name": "Global result"}], "more": False}
         elif "/api/channel-bouquet" in url:
             data = {"ok": True, "items": [{"ref": "sat:4", "name": "New source"}], "more": False}
         elif "/api/media/channel/merge" in url:
@@ -190,7 +249,7 @@ def test_media_browser_navigation_edit_and_merge(media_browser):
     page.locator('[data-detail-tab="bindings"]').click()
     page.locator("#add-binding").click()
     page.get_by_text("New source").first.click()
-    assert page.get_by_text("sat:4").count() == 1
+    assert page.locator("#edit-bindings").get_by_text("SAT: sat:4").count() == 1
     page.locator("#media-save").click()
     page.wait_for_timeout(200)
     assert any(url.endswith("/api/media/channel") and len(body["channel"]["source_bindings"]) == 2
@@ -201,6 +260,97 @@ def test_media_browser_navigation_edit_and_merge(media_browser):
     page.wait_for_timeout(1000)
     merged = [body for method, url, body in calls if method == "POST" and url.endswith("/api/media/channel/merge")]
     assert [body["confirm_conflicts"] for body in merged] == [False, True]
+
+
+def test_picker_provider_global_search_and_reference_only(media_browser):
+    page, calls, server = media_browser
+    page.goto(server + "/iptv?tab=channels")
+    page.locator("#media-list .media-row").first.click()
+    page.locator('[data-detail-tab="bindings"]').click()
+    page.locator("#add-binding").click()
+    page.locator("#picker-list button").first.wait_for()
+    labels = page.locator("#picker-source option").all_text_contents()
+    assert labels[:3] == ["Favorites · SAT", "Favorites · IPTV", "SAT bouquets"]
+    page.locator("#picker-source").select_option("favorite:iptv")
+    page.get_by_text("Favorite IPTV").wait_for()
+    assert page.locator("#picker-group").is_hidden()
+    page.locator("#picker-source").select_option("iptv:b")
+    assert page.locator("#picker-group option").all_text_contents() == ["B bouquet"]
+    assert page.locator("#picker-receiver").is_disabled()
+    page.locator("#picker-query").fill("Global")
+    page.locator("#picker-search").click()
+    page.locator("#picker-list button").first.wait_for()
+    assert page.locator("#picker-list button").count() == 2
+    assert "IPTV · Beta: iptv:b:9" in page.locator("#picker-list").inner_text()
+    assert any("/api/channel-search?" in url and "q=Global" in url for _, url, _ in calls)
+    output = os.environ.get("MEDIA_SCREENSHOT_DIR")
+    if output:
+        page.screenshot(path=str(Path(output) / "media-source-picker.png"))
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.screenshot(path=str(Path(output) / "media-source-picker-desktop.png"))
+    page.locator("#picker-list button").last.click()
+    page.locator("#media-save").click()
+    page.wait_for_timeout(200)
+    saved = [body for method, url, body in calls if method == "POST" and url.endswith("/api/media/channel")]
+    assert saved[-1]["channel"]["source_bindings"][-1] == {
+        "ref": "iptv:b:9", "node_id": "", "receiver": ""}
+
+
+@pytest.mark.parametrize("role", ["sat", "iptv", "both"])
+def test_picker_search_respects_node_role(media_browser, role):
+    page, calls, server = media_browser
+    page.goto(server + "/iptv?tab=channels")
+    page.evaluate("(role) => document.body.dataset.role = role", role)
+    page.locator("#media-add").click()
+    page.locator("#picker-list button").first.wait_for()
+    assert (page.locator("#picker-source option[value='iptv:b']").count() == 1) == (role != "sat")
+    page.locator("#picker-query").fill("Global")
+    page.locator("#picker-search").click()
+    page.locator("#picker-list button").first.wait_for()
+    search_url = next(url for _, url, _ in reversed(calls) if "/api/channel-search?" in url)
+    assert ("source=sat" in search_url) == (role == "sat")
+
+
+def test_picker_discards_old_search_and_reports_failure(media_browser):
+    page, _, server = media_browser
+    page.goto(server + "/iptv?tab=channels")
+    page.locator("#media-add").click()
+    page.locator("#picker-list button").first.wait_for()
+    page.evaluate("""() => {
+      const original=window.fetch;
+      window.pendingSearches={};
+      window.fetch=(url, ...args) => String(url).startsWith('/api/channel-search?')
+        ? new Promise(resolve => { window.pendingSearches[new URL(url, location.origin).searchParams.get('q')]=resolve; })
+        : original(url, ...args);
+    }""")
+    page.locator("#picker-query").fill("old")
+    page.locator("#picker-search").click()
+    page.locator("#picker-query").fill("new")
+    page.locator("#picker-search").click()
+    page.evaluate("""() => window.pendingSearches.new(new Response(JSON.stringify(
+      {ok:true,items:[{ref:'sat:new',name:'New result'}],more:false}), {status:200}))""")
+    page.get_by_text("New result").wait_for()
+    page.evaluate("""() => window.pendingSearches.old(new Response(JSON.stringify(
+      {ok:true,items:[{ref:'sat:old',name:'Old result'}],more:false}), {status:200}))""")
+    page.wait_for_timeout(100)
+    assert page.get_by_text("Old result").count() == 0
+    page.locator("#picker-query").fill("broken")
+    page.locator("#picker-search").click()
+    page.evaluate("""() => window.pendingSearches.broken(new Response(JSON.stringify(
+      {ok:false,error:'Search failed'}), {status:500}))""")
+    assert page.locator("#picker-status").inner_text() == "Search failed"
+    assert page.locator("#picker-list button").count() == 0
+
+
+def test_picker_german_labels(media_browser):
+    page, _, server = media_browser
+    page.goto(server + "/iptv?tab=channels")
+    page.evaluate("localStorage.setItem('e2proxy-lang', 'de'); applyI18n()")
+    page.locator("#media-add").click()
+    page.locator("#picker-list button").first.wait_for()
+    assert page.locator("#picker-source option").all_text_contents()[:3] == [
+        "Favoriten · SAT", "Favoriten · IPTV", "SAT-Bouquets"]
+    assert page.locator("#picker-list").get_by_text("SAT: sat:4").count() == 1
 
 
 def test_media_rules_simulator_and_responsive(media_browser):

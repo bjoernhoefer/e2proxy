@@ -94,6 +94,12 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v10.2</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-26</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Quellenauswahl im Medien Management.</b> Favoritenquellen stehen zuerst, IPTV-Bouquets folgen auf die Providerauswahl; die Suche findet SAT und alle IPTV-Provider listenübergreifend. Quellen, Knoten und Receiver sind beschriftet. Grund: Quellen lassen sich bei mehreren Anbietern schneller und eindeutiger finden.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v10.1</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-25</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Optional abgestimmter Rollout.</b> Nach Einrichtung prüft zuerst Azure dasselbe unveränderliche Image, danach folgen die Pi-Rollouts mit den bestehenden Schutzregeln. Der Selftest vergleicht die laufende API-Version mit dem Image-Build. Fehler und unvollständige Rollouts werden gemeldet; ein plattformübergreifender atomarer Rollback ist nicht möglich. Grund: beide Standorte sollen denselben überprüften Stand erhalten.</div>

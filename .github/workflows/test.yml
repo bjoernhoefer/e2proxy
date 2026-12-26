@@ -35,6 +35,11 @@ jobs:
           command -v ffmpeg
           command -v ffprobe
           pytest -q
+      - name: Media source picker browser tests
+        run: |
+          pip install --quiet playwright
+          command -v google-chrome || command -v chromium
+          pytest -q tests/test_media_ui.py::test_media_browser_navigation_edit_and_merge tests/test_media_ui.py::test_picker_provider_global_search_and_reference_only tests/test_media_ui.py::test_picker_search_respects_node_role tests/test_media_ui.py::test_picker_discards_old_search_and_reports_failure tests/test_media_ui.py::test_picker_german_labels
       - name: WebUI self-check
         run: E2PROXY_DATA_DIR="$(mktemp -d)" python -m e2proxy --selfcheck
       # REQUIRED by the standard: the image builds and its selftest passes (same check pi-deploy runs on the Pi)
