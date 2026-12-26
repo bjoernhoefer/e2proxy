@@ -75,6 +75,8 @@ def check_ui():
             assert 'id="iptv-slots"' not in body and "refreshIptvSlots" not in body, "IPTV slots still shown"
         if path == "/iptv":
             assert "/api/iptv/plex/series" in body and "vod-movies-tab" in body
+            assert "iptvCatalogMessage" in body and "vod.catalog_partial" in body, \
+                "catalogue partial-result handling missing"
             assert 'data-i18n="vod.warning"' in body and "remain to be verified" in body, \
                 "Plex compatibility warning missing"
         assert '<a class="logo" href="/"' in body, f"{path}: logo does not link home"
@@ -98,6 +100,8 @@ def check_ui():
         if path == "/iptv?tab=settings":
             assert 'id="tab-iptv"' in body and 'id="iptv-password"' in body, "IPTV settings missing"
             assert "iptv.details" in body and "iptv.details_max" in body, "provider details missing"
+            assert "/api/iptv/catalog/update" in body and "iptvCatalogMessage" in body, \
+                "provider catalogue update missing"
             for kind in ("live", "movies", "series"):
                 assert f'id="iptv-catalog-limit-{kind}"' in body, "category limit missing"
             assert 'id="iptv-jellyfin-mode"' not in body and 'id="iptv-jellyfin-url"' in body
@@ -454,6 +458,16 @@ def check_iptv_catalog():
             while iptv_catalog.status(req)["running"] and time.monotonic() < deadline:
                 time.sleep(0.05)
             assert iptv_catalog.status(req)["result"] is True
+        with patch.object(iptv_catalog, "_idle_provider", return_value=True), \
+             patch.object(iptv_catalog, "_fetch_epg",
+                          side_effect=iptv_catalog.CatalogueError("empty_epg")):
+            assert iptv_catalog.update_catalogue(req)["ok"]
+            deadline = time.monotonic() + 10
+            while iptv_catalog.status(req)["running"] and time.monotonic() < deadline:
+                time.sleep(0.05)
+            state = iptv_catalog.status(req)
+            assert state["result"] is False and state["stage"] == "epg"
+            assert state["reason"] == "empty_epg" and state["completed"] == ["live", "movies", "series"]
         req.query = {"id": provider_id}
         assert iptv_catalog.inspect(req)["ok"]
         deadline = time.monotonic() + 10

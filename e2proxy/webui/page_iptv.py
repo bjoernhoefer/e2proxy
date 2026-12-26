@@ -1,6 +1,6 @@
 """WebUI for selecting IPTV movies and series for Plex and Xtream."""
 from e2proxy.webui.base import html_page
-from e2proxy.webui.iptv_nav import IPTV_WORKSPACE_CSS, iptv_nav
+from e2proxy.webui.iptv_nav import IPTV_CATALOG_STATUS_JS, IPTV_WORKSPACE_CSS, iptv_nav
 
 
 def build_iptv_ui():
@@ -659,16 +659,17 @@ async function pollCatalogRefresh(provider) {
   try {
     const result = await request('/api/iptv/catalog/status?id=' + encodeURIComponent(provider));
     if ($('vod-provider').value !== provider) return;
+    $('vod-catalog-refresh-status').style.color = result.result === false ? 'var(--amber)' : '';
     if (result.running) {
-      $('vod-catalog-refresh-status').textContent = t('vod.catalog_refreshing') +
-        (result.stage ? ' · ' + result.stage : '');
+      $('vod-catalog-refresh-status').textContent = iptvCatalogMessage(result);
       setTimeout(() => pollCatalogRefresh(provider), 1000);
     } else if (result.result) {
-      $('vod-catalog-refresh-status').textContent = t('vod.catalog_updated');
+      $('vod-catalog-refresh-status').textContent = iptvCatalogMessage(result);
       await loadItems(true);
     } else {
-      $('vod-catalog-refresh-status').textContent = result.reason === 'provider_busy_or_unknown' ?
-        t('vod.catalog_busy') : (result.error || t('iptv.catalog_error'));
+      $('vod-catalog-refresh-status').textContent = iptvCatalogMessage(result);
+      if (result.stage === 'epg' && ['live', 'movies', 'series'].every(
+          kind => (result.completed || []).includes(kind))) await loadItems(true);
     }
   } catch (error) { $('vod-catalog-refresh-status').textContent = error.message; }
 }
@@ -677,9 +678,10 @@ $('vod-catalog-refresh').addEventListener('click', async () => {
   if (!provider) { $('vod-catalog-refresh-status').textContent = t('iptv.save_first'); return; }
   try {
     await post('/api/iptv/catalog/update', {id:provider});
+    $('vod-catalog-refresh-status').style.color = '';
     $('vod-catalog-refresh-status').textContent = t('vod.catalog_refreshing');
     await pollCatalogRefresh(provider);
-  } catch (error) { $('vod-catalog-refresh-status').textContent = error.message; }
+  } catch (error) { $('vod-catalog-refresh-status').textContent = t('vod.catalog_start_error'); }
 });
 $('vod-save').addEventListener('click', async () => {
   try {
@@ -689,7 +691,12 @@ $('vod-save').addEventListener('click', async () => {
     $('vod-status').textContent = t('vod.saved');
   } catch (error) { $('vod-status').textContent = error.message; }
 });
-$('vod-provider').addEventListener('change', search);
+$('vod-provider').addEventListener('change', () => {
+  $('vod-catalog-refresh-status').textContent = '';
+  $('vod-catalog-refresh-status').style.color = '';
+  search();
+  if ($('vod-provider').value) pollCatalogRefresh($('vod-provider').value);
+});
 $('vod-editor-close').addEventListener('click', closeEditor);
 $('vod-preview-close').addEventListener('click', () => $('vod-preview').close());
 $('vod-preview').addEventListener('close', stopPreview);
@@ -718,7 +725,10 @@ $('vod-refresh').addEventListener('click', async () => {
 setInterval(() => !assigning && !renaming && loadState().catch(error => {
   $('vod-refresh-status').textContent = error.message;
 }), 5000);
-loadState().then(search).catch(error => {$('vod-status').textContent = error.message;});
+loadState().then(() => {
+  search();
+  if ($('vod-provider').value) pollCatalogRefresh($('vod-provider').value);
+}).catch(error => {$('vod-status').textContent = error.message;});
 </script>
 """
     style = """
@@ -759,5 +769,6 @@ dialog::backdrop{background:rgba(0,0,0,.6);}
 dialog video{width:100%;max-height:60vh;background:#000;border-radius:6px;}
 code{overflow-wrap:anywhere;}
 """
+    body = body.replace("<script>", "<script>" + IPTV_CATALOG_STATUS_JS, 1)
     body = body.replace("<main>", iptv_nav("vod") + '<main class="media-workspace-content">', 1)
     return html_page("Media Management", body, style + IPTV_WORKSPACE_CSS)

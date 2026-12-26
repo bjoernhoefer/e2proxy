@@ -10,6 +10,43 @@ import pytest
 from e2proxy.webui.selfcheck import webui_selfcheck
 
 
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+def test_catalogue_status_distinguishes_epg_partial_success():
+    from e2proxy.webui.i18n import I18N_JS
+    from e2proxy.webui.iptv_nav import IPTV_CATALOG_STATUS_JS
+
+    script = """
+const assert = require('assert');
+let language = 'en';
+const localStorage = {getItem: () => language};
+const document = {addEventListener: () => {}};
+const navigator = {language: 'en'};
+""" + I18N_JS.replace("<script>", "").replace("</script>", "") + IPTV_CATALOG_STATUS_JS + """
+const partial = {result:false, stage:'epg', reason:'empty_epg',
+                 completed:['live', 'movies', 'series']};
+let text = iptvCatalogMessage(partial);
+assert(text.includes('Channels, movies and series updated'));
+assert(text.includes('Provider XMLTV contains no programmes'));
+assert(text.includes('Channels, Movies, Series'));
+language = 'de';
+text = iptvCatalogMessage(partial);
+assert(text.includes('Sender, Filme und Serien wurden aktualisiert'));
+assert(text.includes('Provider-XMLTV enthält keine Sendungen'));
+assert(text.includes('vorhandenes EPG bleibt erhalten'));
+language = 'en';
+assert(iptvCatalogMessage({...partial, completed:['live']}).startsWith('Catalogue import or search failed.'));
+assert(iptvCatalogMessage({...partial, stage:'movies'}).startsWith('Catalogue import or search failed.'));
+assert(iptvCatalogMessage({result:false, reason:'provider_busy_or_unknown'}).includes('in use'));
+assert(iptvCatalogMessage({result:true}) === 'Catalogue updated.');
+assert(iptvCatalogMessage({result:true, mode:'inspect'}).includes('not yet been imported'));
+assert(!iptvCatalogMessage({running:true, mode:'inspect'}).includes('Updating catalogue'));
+assert(iptvCatalogMessage({result:null}) === '');
+assert(!iptvCatalogMessage({...partial, reason:'secret-value'}).includes('secret-value'));
+"""
+    result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+
+
 def test_main_page_keeps_named_bouquet_separate_from_favorites(monkeypatch):
     from e2proxy.webui import page_main
 
@@ -145,13 +182,16 @@ def test_iptv_workspace_delivery_and_provider_controls_in_browser(tmp_path, tab)
 <script>
 window.errors = [];
 window.catalogUpdates = [];
+window.catalogResult = {running:false,result:true};
 localStorage.setItem('e2proxy-lang', 'en');
 window.onerror = message => window.errors.push(message);
 window.fetch = async (url, options) => {
   let data = {ok:true};
-  if (url === '/api/iptv/providers') data.providers = [{id:'p',name:'Demo',
-    url:'https://example.invalid',username:'demo',has_password:true,
-    catalog_limits_mb:{live:16,movies:32,series:48}}];
+  if (url === '/api/iptv/providers') data.providers = [
+    {id:'p',name:'Demo',url:'https://example.invalid',username:'demo',has_password:true,
+     catalog_limits_mb:{live:16,movies:32,series:48}},
+    {id:'q',name:'Other',url:'https://example.invalid',username:'demo',has_password:true,
+     catalog_limits_mb:{live:16,movies:32,series:48}}];
   if (url === '/api/xtream/settings') Object.assign(data, {
     enabled:false,username:'',has_password:false,provider_id:'p',max_connections:1});
   if (url === '/api/jellyfin/sync/settings') Object.assign(data, {
@@ -164,7 +204,7 @@ window.fetch = async (url, options) => {
     max_streams:1,section_id:'',refresh:{running:false}});
   if (url.startsWith('/api/iptv/catalog?')) Object.assign(data, {items:[],more:false});
   if (url === '/api/iptv/catalog/update') window.catalogUpdates.push(JSON.parse(options.body));
-  if (url.startsWith('/api/iptv/catalog/status?')) Object.assign(data, {running:false,result:true});
+  if (url.startsWith('/api/iptv/catalog/status?')) Object.assign(data, window.catalogResult);
   return {ok:true,json:async () => data};
 };
 </script>
@@ -179,10 +219,21 @@ window.fetch = async (url, options) => {
     const provider = document.querySelector('#iptv-providers > details');
     provider.open = true;
     await new Promise(resolve => setTimeout(resolve, 50));
-    passed = document.getElementById('iptv-name').value === 'Demo' &&
+    const initial = document.getElementById('iptv-name').value === 'Demo' &&
       document.getElementById('xtream-provider').value === 'p' &&
       getComputedStyle(document.getElementById('tab-iptv')).display !== 'none' &&
       !document.getElementById('config-json');
+    const second = document.querySelectorAll('#iptv-providers > details')[1];
+    second.open = true;
+    await new Promise(resolve => setTimeout(resolve, 50));
+    window.catalogResult = {running:false,result:false,stage:'epg',reason:'empty_epg',
+                            completed:['live','movies','series']};
+    Array.from(second.querySelectorAll('button')).find(
+      button => button.textContent === 'Update catalogue now').click();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    passed = initial && window.catalogUpdates.length === 1 && window.catalogUpdates[0].id === 'q' &&
+      second.textContent.includes('Channels, movies and series updated') &&
+      second.textContent.includes('Provider XMLTV contains no programmes');
   } else {
     const row = document.querySelector('#vod-selected .selected-row');
     document.getElementById('vod-catalog-refresh').click();
@@ -193,6 +244,12 @@ window.fetch = async (url, options) => {
       row.querySelector('.display-name-input').placeholder === 'Mobland' &&
       window.catalogUpdates.length === 1 && window.catalogUpdates[0].id === 'p' &&
       document.getElementById('vod-catalog-refresh-status').textContent === 'Catalogue updated.';
+    window.catalogResult = {running:false,result:false,stage:'epg',reason:'empty_epg',
+                            completed:['live','movies','series']};
+    document.getElementById('vod-catalog-refresh').click();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    passed = passed && document.getElementById('vod-catalog-refresh-status').textContent
+      .includes('Provider XMLTV contains no programmes');
   }
   document.body.dataset.uiResult = String(passed && window.errors.length === 0);
   document.body.dataset.uiError = window.errors.join(';');

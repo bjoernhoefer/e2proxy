@@ -742,10 +742,18 @@ is tried, or HTTP 503 is returned if there is none.
 This limit does not include SAT transcodes, which also consume memory.
 
 Under **IPTV → Movies & series**, select a provider and click **Update catalogue
-now** to download and import its channels, movies and series in one operation.
+now**, or use the button directly on its card under **IPTV → Sources**, to
+download and import its channels, movies and series in one operation. Manual
+updates also require no local activity and a provider-reported zero active
+connections; an unavailable connection count defers the update.
 The existing selections remain separate: new movies and series must still be
 selected for Plex or the Xtream gateway. **Load new episodes now** updates
 episodes of already selected series separately.
+
+If channels, movies and series were imported but the EPG update fails, the UI
+reports the completed catalogue and an EPG warning, rather than suggesting that
+the whole import failed. The previous EPG cache is retained. The status API
+continues to report the failed EPG step and its reason.
 
 On IPTV-capable nodes, the catalogue also refreshes once per provider between
 03:00 and 06:00 in the container's system timezone. The supplied Compose file
