@@ -748,6 +748,8 @@ def test_catalogue_import_search_and_failed_refresh_preserves_cache(server, iptv
             assert state["result"] is False and state["completed"] == ["live", "movies", "series"]
             assert state["stage"] == "epg"
             assert state["reason"] in ("invalid_xml", "empty_epg", "xml_dtd", "invalid_encoding")
+            if invalid == b"<tv/>":
+                assert state["reason"] == "empty_epg"
             if invalid.startswith(b"<!DOCTYPE tv ["):
                 assert state["reason"] == "xml_dtd"
                 assert state["details"]["internal_subset"] is True
