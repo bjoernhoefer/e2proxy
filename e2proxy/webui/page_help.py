@@ -13,16 +13,22 @@ def build_help_ui():
 .help-api{font-family:'JetBrains Mono',monospace;font-size:10px;background:var(--surface2);border-radius:6px;padding:12px;line-height:2;grid-column:1/-1;}
 """
     body = f"""
+<div class="header">
+  <a class="logo" href="/">e2<span>proxy</span></a>
+  <div class="header-right">
+    <a class="btn" href="/" data-i18n="nav.mainpage">← Main page</a>
+    <a class="btn" href="/settings" data-i18n="nav.settings">Settings</a>
+  </div>
+</div>
 <div style="max-width:1100px;margin:0 auto">
-  <div style="padding:24px 24px 0;display:flex;align-items:center;justify-content:space-between">
+  <div style="padding:24px 24px 0">
     <div>
-      <h1 style="font-family:'JetBrains Mono',monospace;font-size:16px;color:var(--accent);margin:0"><a class="logo" href="/" style="font-size:inherit">e2<span>proxy</span></a> — <span data-i18n="nav.help">Help</span></h1>
+      <h1 style="font-family:'JetBrains Mono',monospace;font-size:16px;color:var(--accent);margin:0" data-i18n="nav.help">Help</h1>
       <div style="font-family:'JetBrains Mono',monospace;font-size:10px;color:var(--muted);margin-top:4px">
         Version <span style="color:var(--accent2)">{VERSION}</span>
         <span style="color:var(--muted)" title="Interne Build-Kennung — wechselt bei jedem Test-Rollout">&nbsp;·&nbsp;Build {INTERNAL_VERSION}</span>
       </div>
     </div>
-    <a class="btn" href="/" style="font-size:11px" data-i18n="nav.mainpage">← Main page</a>
   </div>
 
   <div class="help-grid">
@@ -93,6 +99,11 @@ def build_help_ui():
       <div class="help-card-title">📋 Changelog</div>
       <div style="display:flex;flex-direction:column;gap:12px">
 
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v10.6</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-29</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Boxen individuell anordnen.</b> Startseite, Medien Management, Einstellungen und Hilfe bieten „Seite anpassen“ und eine Rücksetzung. Die Reihenfolge bleibt lokal im Browser. Der EPG bleibt als zusammenhängende Übersicht erhalten; der Player wird beim Verschieben nicht neu verbunden. Kopfzeilen und Bedienelemente sind auf allen Seiten gleich hoch; auf Touch-Geräten bleiben sie groß genug zum Tippen. Grund: zusammengehörende Bereiche leichter finden und die Darstellung vereinheitlichen.</div>
+        </div>
         <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v10.5</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-29</span>

@@ -4,8 +4,6 @@ IPTV_WORKSPACE_CSS = """
 html{scrollbar-gutter:stable;}
 .header-right{min-width:0;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;}
 .header-right::-webkit-scrollbar{display:none;}
-.header-right .btn{line-height:16px;min-height:44px;display:inline-flex;align-items:center;}
-.header-right .theme-toggle{min-width:44px;min-height:44px;}
 .media-workspace-nav{max-width:1000px;margin:20px auto 0;padding:0 18px;}
 .media-workspace-nav .media-workspace-title{font-family:'JetBrains Mono',monospace;font-size:20px;
   line-height:1.3;font-weight:700;margin:0 0 8px;}

@@ -81,6 +81,169 @@ def _pages():
             "iptv-logos": build_channel_media_ui}
 
 
+@pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),
+                    reason="headless Chrome/Chromium not installed")
+@pytest.mark.parametrize("role", ["both", "sat", "iptv"])
+def test_card_layout_can_be_reordered_saved_and_reset(tmp_path, monkeypatch, role):
+    import functools
+    import http.server
+    import threading
+    from e2proxy.webui import base
+
+    monkeypatch.setattr(base, "_role", lambda: role)
+    pages = _pages()
+    stub = """<script>localStorage.setItem('e2proxy-lang', 'en');
+      window.fetch = async (url, options) => {
+        if (url === '/api/media/rules' && options && options.method === 'POST')
+          window.savedRules = JSON.parse(options.body);
+        return {ok:true,json:async () => ({ok:true,providers:[],policies:[],profiles:[],nodes:[],
+          movies:[],series:[],folders:[],channels:[],total:0,items:[]})};
+      };</script>"""
+    for name in ("main", "favorites", "settings", "iptv", "iptv-logos", "iptv-settings", "help", "epg"):
+        source = pages[name]().replace("</head>", stub + "</head>")
+        (tmp_path / f"{name}.html").write_text(source, encoding="utf-8")
+    probe = """
+<iframe id="settings" src="settings.html"></iframe>
+<iframe id="vod" src="/iptv?tab=vod"></iframe>
+<iframe id="logos" src="/iptv?tab=logos"></iframe>
+<iframe id="providers" src="iptv-settings.html"></iframe>
+<iframe id="help" src="help.html"></iframe>
+<iframe id="home" src="main.html" style="width:390px;height:850px"></iframe>
+<iframe id="tv" src="favorites.html?tab=rules"></iframe>
+<iframe id="epg" src="epg.html"></iframe>
+<script>
+async function loaded(frame) {
+  if (frame.contentDocument.readyState === 'complete' &&
+      frame.contentDocument.querySelector('.layout-toolbar, .epg-wrap')) return;
+  await new Promise(resolve => frame.addEventListener('load', resolve, {once:true}));
+}
+async function run() {
+  try {
+    const frames = [...document.querySelectorAll('iframe')];
+    await Promise.all(frames.map(loaded));
+    for (const frame of frames) {
+      const still = frame.contentDocument.createElement('style');
+      still.textContent = '*{transition:none!important}';  // measure final sizes
+      frame.contentDocument.head.append(still);
+      const oldWidth = frame.style.width;
+      frame.style.width = '1280px';
+      const header = frame.contentDocument.querySelector('.header');
+      const heights = [header, ...header.querySelectorAll('.btn, .select, .theme-toggle')]
+        .filter(el => el.offsetParent || el === header)
+        .map(el => Math.round(el.getBoundingClientRect().height));
+      frame.style.width = oldWidth;
+      if (heights[0] !== 60 || heights.slice(1).some(height => height !== 32))
+        throw Error('inconsistent header: ' + frame.id + ' ' + heights);
+    }
+    const settings = frames[0].contentDocument;
+    for (const panel of settings.querySelectorAll('.tab-panel')) {
+      const cards = [...panel.children].filter(el => el.classList.contains('card'));
+      if (cards.length >= 2 && !panel.querySelector(':scope > .layout-toolbar'))
+        throw Error('missing toolbar: ' + panel.id);
+    }
+    for (const frame of frames.slice(1, 7)) {
+      if (!frame.contentDocument.querySelector('.layout-toolbar')) throw Error('missing ' + frame.id);
+    }
+    for (const [frame, tab] of [[frames[1], 'vod'], [frames[2], 'logos']]) {
+      const doc = frame.contentDocument, scope = doc.querySelector('main');
+      scope.querySelector('.layout-toolbar button').click();
+      scope.querySelector('.card .layout-controls button:nth-child(2)').click();
+      if (!frame.contentWindow.localStorage.getItem('e2proxy-layout-v1:/iptv:' + tab + ':main'))
+        throw Error('missing separate order: ' + tab);
+    }
+    const home = frames[5].contentDocument;
+    const video = home.querySelector('#player'), player = home.querySelector('#home-player');
+    home.querySelector('.header-right .layout-toolbar button').click();
+    home.querySelector('#home-channels .layout-controls button:nth-child(2)').click();
+    if (video !== home.querySelector('#player') || !player.contains(video) ||
+        player.style.order !== '0' || !video.isConnected)
+      throw Error('home layout interrupted the player');
+    if (player.getBoundingClientRect().height < frames[5].contentWindow.innerHeight * .49)
+      throw Error('mobile player is too short');
+    const tv = frames[6].contentDocument;
+    if (!tv.querySelector('#workspace-sources > .layout-toolbar') ||
+        !tv.querySelector('#workspace-rules > .layout-toolbar'))
+      throw Error('media cards missing customization');
+    tv.querySelector('#workspace-tv > .layout-toolbar button').click();
+    if (!tv.querySelector('#media-list-panel .layout-controls button:nth-child(2)').disabled)
+      throw Error('TV list can move past the hidden details');
+    tv.querySelector('#media-detail').hidden = false;
+    await new Promise(resolve => setTimeout(resolve, 0));
+    tv.querySelector('#media-list-panel .layout-controls button:nth-child(2)').click();
+    if (tv.querySelector('#media-detail').style.order !== '0')
+      throw Error('TV boxes did not move');
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const add = tv.querySelector('#policy-add');
+    if (add.disabled) throw Error('rules did not load');
+    add.click();
+    const fields = tv.querySelectorAll('#policy-list input');
+    for (const [field, value] of [[fields[0], 'test'], [fields[1], 'Test']]) {
+      field.value = value;
+      field.dispatchEvent(new frames[6].contentWindow.Event('input', {bubbles:true}));
+    }
+    tv.querySelector('#rules-save').click();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    if (!frames[6].contentWindow.savedRules ||
+        frames[6].contentWindow.savedRules.policies[0].id !== 'test')
+      throw Error('rules could not be saved');
+    const epg = frames[7].contentDocument;
+    if (!epg.querySelector('.epg-wrap .epg-toolbar') || !epg.querySelector('.epg-wrap #epg-scroll'))
+      throw Error('EPG timeline is not grouped with its controls');
+    const panel = settings.querySelector('#tab-config');
+    const cards = () => [...panel.children].filter(el => el.classList.contains('card') &&
+      frames[0].contentWindow.getComputedStyle(el).display !== 'none');
+    const original = cards()[0];
+    if (frames[0].contentWindow.getComputedStyle(panel.querySelectorAll('.layout-toolbar button')[1]).display !== 'none')
+      throw Error('reset visible outside edit mode');
+    panel.querySelector('.layout-toolbar button').click();
+    cards()[0].querySelectorAll('.layout-controls button')[1].click();
+    if (cards()[1] !== original)
+      throw Error('card did not move');
+    const saved = frames[0].contentWindow.localStorage.getItem('e2proxy-layout-v1:/settings.html:tab-config');
+    if (!saved) throw Error('not saved');
+    frames[0].src = 'settings.html?reload=1';
+    await new Promise(resolve => frames[0].addEventListener('load', resolve, {once:true}));
+    const restored = frames[0].contentDocument.querySelector('#tab-config');
+    const restoredCards = () => [...restored.children].filter(el => el.classList.contains('card') &&
+      frames[0].contentWindow.getComputedStyle(el).display !== 'none');
+    if (!restoredCards()[1].querySelector('#logo-public-url')) throw Error('not restored');
+    restored.querySelector('.layout-toolbar button').click();
+    restored.querySelectorAll('.layout-toolbar button')[1].click();
+    if (!restoredCards()[0].querySelector('#logo-public-url'))
+      throw Error('not reset');
+    document.body.dataset.result = 'ok';
+  } catch (error) { document.body.dataset.result = error.message; }
+}
+run();
+</script>
+"""
+    (tmp_path / "layout.html").write_text(probe, encoding="utf-8")
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/iptv?tab=vod":
+                self.path = "/iptv.html"
+            elif self.path == "/iptv?tab=logos":
+                self.path = "/iptv-logos.html"
+            super().do_GET()
+
+    handler = functools.partial(Handler, directory=str(tmp_path))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        result = subprocess.run(
+            [shutil.which("google-chrome") or shutil.which("chromium"), "--headless", "--no-sandbox",
+             "--disable-gpu", f"--user-data-dir={tmp_path / 'chrome'}", "--virtual-time-budget=5000",
+             "--dump-dom", f"http://127.0.0.1:{server.server_port}/layout.html"],
+            capture_output=True, text=True, timeout=30)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert result.returncode == 0, result.stderr[-1500:]
+    assert 'data-result="ok"' in result.stdout, result.stdout[-3000:]
+
+
 def test_iptv_workspace_routes_keep_shared_navigation_and_settings_isolated(server):
     from conftest import http
     _, main = http(server + "/")
@@ -936,6 +1099,7 @@ def test_iptv_settings_details_in_browser(monkeypatch, tmp_path):
     html = page_settings.build_settings_ui(iptv_mode=True)
     stub = """
 <script>
+localStorage.setItem('e2proxy-lang', 'en');
 window.detailCalls = 0;
 window.catalogMode = '';
 window.copiedUrl = '';

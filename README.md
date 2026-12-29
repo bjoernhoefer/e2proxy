@@ -368,6 +368,13 @@ Some providers refuse data-centre addresses (seen as HTTP 511 on a cloud VM). Se
 
 ### Media Management
 
+The main page, media management, card-based settings and Help offer **Customize
+page** to move independent boxes and restore the default order. The main player's
+position changes without reconnecting the video. The EPG timeline stays together
+as one box with its controls. The order is stored separately
+for each page or settings tab in the current browser's local storage; it is not
+shared with other browsers or nodes. Clearing browser data resets it.
+
 The main page's **Media Management** button opens **/iptv**:
 **TV**, **Movies & series**, **Sources**, and **Rules**. Existing bookmarks
 `/iptv?tab=channels|vod|settings` remain valid; `/iptv?tab=logos` remains the

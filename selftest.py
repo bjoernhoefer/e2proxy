@@ -69,6 +69,7 @@ def check_ui():
         assert status == 200 and "</html>" in body.lower(), f"{path}: {status}"
         if path == "/":
             assert "/api/favorites/add" in body and "btn-favorite" in body, "IPTV favorite action missing"
+            assert 'id="home-layout"' in body and 'id="home-player"' in body, "home layout missing"
             assert 'href="/iptv"' in body, "IPTV VOD page link missing"
             assert 'data-i18n="nav.iptv">Media Management' in body, "media management entry missing"
             assert 'href="/settings/senders"' not in body, "duplicate favorites entry still on main page"
@@ -89,6 +90,7 @@ def check_ui():
         if path == "/iptv?tab=logos":
             assert 'id="cm-logo-dialog"' in body and 'id="cm-epg-dialog"' in body, "logo/EPG picker missing"
         if path == "/settings":   # v5.2/5.3: only receiver roles Stream / Record
+            assert "e2proxy-layout-v1:" in body and "layout.edit" in body, "page customization missing"
             assert "applyReceiverRoles" in body and ">Record</th>" in body, "receiver roles missing"
             assert "<th>Default</th>" not in body, "legacy Default column still shown"
             assert 'id="tab-iptv"' not in body and 'id="iptv-password"' not in body, \
@@ -114,6 +116,7 @@ def check_ui():
                 "source picker missing"
         if path == "/iptv?tab=rules":
             assert "/api/media/rules" in body and "/simulate" in body, "source rule simulator missing"
+            assert 'id="workspace-rules"' in body and "e2proxy-layout-v1:" in body, "rules layout missing"
 
 
 def check_unified_channels():
