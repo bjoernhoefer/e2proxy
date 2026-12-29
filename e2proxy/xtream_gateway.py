@@ -479,7 +479,7 @@ def handle(handler, parsed):
                 else:
                     _send_redirect(handler, _media_url(
                         provider, kind, item["_item_id"], item["container_extension"]))
-    except (ValueError, KeyError) as error:
+    except (ValueError, KeyError, iptv_route.RouteError) as error:
         from e2proxy.logs import log
         log.warning("Xtream gateway request failed: %s", type(error).__name__)
         handler.send_text("Xtream selection or provider unavailable", 503)

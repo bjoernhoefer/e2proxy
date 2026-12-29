@@ -181,7 +181,11 @@ class PeerStream:
         return self._response.read1(size)
 
     def close(self):
-        self._conn.close()
+        # With "Connection: close" the response, not the connection, owns the socket.
+        try:
+            self._conn.close()
+        finally:
+            self._response.close()
 
 
 def open_iptv(service_ref, client_ip="", site="", recording=False):

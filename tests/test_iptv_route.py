@@ -168,6 +168,23 @@ def test_routed_size_probe_failure_leaves_no_backoff(account, peers, monkeypatch
     iptv_pool.acquire({"id": "p1", "max_connections": 1}, "x", "live", wait=0).release()
 
 
+def test_unreadable_settings_never_mean_direct_access(server, account, peers, tmp_path):  # noqa: F811
+    _routed(peers)
+    with open(node._path(), "w") as file:
+        file.write("{broken")
+    with pytest.raises(iptv_route.RouteError):
+        iptv_route.open_upstream(account[0], "movie", "7", "mp4", "test")
+    assert _get(server + "/stream?ref=" + REF)[0] == 503
+    assert account[1] == []
+
+
+def test_closing_a_peer_stream_closes_its_socket(account, peers):  # noqa: F811
+    _routed(peers)
+    response = iptv_route.open_upstream(account[0], "live", "42", "ts", "test")
+    response.close()
+    assert response._response.isclosed()
+
+
 # ── exit site ──────────────────────────────────────────────────────────────
 
 def test_exit_serves_live_and_ranges_directly(server, account, peers, monkeypatch):  # noqa: F811
@@ -192,6 +209,18 @@ def test_exit_reports_the_provider_status(server, account, peers, kind, extensio
     status, body, headers = _exit(server, kind=kind, extension=extension)
     assert status == (502 if kind == "live" else 511) and headers[iptv_route.STATUS_HEADER] == "511"
     assert b"s3cret" not in body
+
+
+def test_exit_marks_provider_failures_without_status(server, account, peers, monkeypatch):  # noqa: F811
+    """Otherwise the asking site skips the provider and retries the same file forever."""
+    peers[1]("both", [])
+
+    def fail(*args, **kwargs):
+        raise iptv_stream.StreamOpenError("TimeoutError")
+
+    monkeypatch.setattr(iptv_stream, "open_stream", fail)
+    status, _, headers = _exit(server, kind="movie", extension="mp4")
+    assert status == 502 and headers[iptv_route.STATUS_HEADER] == "502"
 
 
 def test_exit_guards(server, account, peers):  # noqa: F811

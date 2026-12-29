@@ -951,7 +951,7 @@ def _proxy_file(handler, entry, record=True, source="Plex (plexfs)"):
                         entry.provider, entry.kind, status, extra={"component": "iptv"})
             routed = isinstance(error, iptv_route.RouteError)
             _send_simple(handler, "GET", status, str(error) if routed else "IPTV stream unavailable",
-                         () if source or routed else iptv_route.status_headers(error.status))
+                         () if source or routed else iptv_route.status_headers(error.status or 502))
             return
         try:
             size = _size_from_response(response)

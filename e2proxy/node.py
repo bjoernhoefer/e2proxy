@@ -178,6 +178,12 @@ def settings():
         return _defaults()
 
 
+def iptv_routes():
+    """Provider routes; unlike ``settings`` this raises when ``node.json`` is unreadable."""
+    with _lock:
+        return _read()["iptv_routes"]
+
+
 def _write(data):
     os.makedirs(DATA_DIR, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".node-", dir=DATA_DIR)

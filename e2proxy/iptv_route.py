@@ -30,8 +30,14 @@ class RouteError(iptv_stream.StreamOpenError):
 
 
 def peer_of(provider_id):
-    """Id of the exit site configured for a provider, '' for direct access."""
-    return node.settings().get("iptv_routes", {}).get(provider_id or "", "")
+    """Id of the exit site configured for a provider, '' for direct access.
+
+    Unreadable settings raise ``RouteError``: a lost route must not turn into direct access.
+    """
+    try:
+        return node.iptv_routes().get(provider_id or "", "")
+    except (OSError, ValueError):
+        raise RouteError("Node settings are unreadable, IPTV route unknown") from None
 
 
 def open_upstream(provider, kind, item_id, extension, user_agent, range_header=None, client_ip=""):
@@ -113,7 +119,12 @@ def serve_exit(handler, params):
     if not provider:
         handler.send_text("Provider is not configured at this site", 404)
         return
-    if peer_of(provider_id):
+    try:
+        routed = peer_of(provider_id)
+    except RouteError as error:
+        handler.send_text(str(error), 503)
+        return
+    if routed:
         handler.send_text("This site routes the provider through another site itself", 503)
         return
     if kind == "live":
