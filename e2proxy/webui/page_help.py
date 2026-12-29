@@ -94,6 +94,11 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v10.4</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-29</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>IPTV-Traffic über einen anderen Standort.</b> Unter Einstellungen → Knoten lässt sich je IPTV-Anbieter ein anderer e2proxy-Standort als Ausgang wählen; Live-TV, Filme und Serien laufen dann über dessen Internetanschluss. Fällt dieser aus, wird nie heimlich direkt verbunden. Standard bleibt „Direkt“; beide Standorte brauchen mindestens v10.4. Grund: Manche Anbieter weisen Rechenzentren ab (HTTP 511 auf der Azure-VM).</div>
+        </div>
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v10.3</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-26</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Quellenauswahl im Medien Management.</b> Favoritenquellen stehen zuerst, IPTV-Bouquets folgen auf die Providerauswahl; die Suche findet SAT und alle IPTV-Provider listenübergreifend. Quellen, Knoten und Receiver sind beschriftet. Grund: Quellen lassen sich bei mehreren Anbietern schneller und eindeutiger finden.</div>

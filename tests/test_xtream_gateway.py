@@ -1,6 +1,7 @@
 """Xtream compatibility, selection isolation, credentials and direct redirects."""
-import json
 import http.server as http_server
+import io
+import json
 import shutil
 import subprocess
 import threading
@@ -364,6 +365,35 @@ def test_xtream_proxy_delivery_streams_through_this_node(server, gateway, monkey
     finally:
         upstream.shutdown()
         upstream.server_close()
+
+
+def test_xtream_never_redirects_a_routed_provider(server, gateway, monkeypatch):
+    """A redirect would let Jellyfin contact the provider past the configured exit site."""
+    from e2proxy import iptv_pool, iptv_route, iptv_vod
+
+    monkeypatch.setattr(iptv_route, "peer_of", lambda provider_id: "wien")
+    monkeypatch.setattr(iptv_vod.iptv, "get_provider", lambda pid: gateway[1])
+    monkeypatch.setattr(iptv_vod, "_max_streams", None)
+    opened = []
+
+    class Upstream(io.BytesIO):
+        status, headers, peer_id = 200, {"Content-Length": "5"}, "wien"
+
+    monkeypatch.setattr(iptv_route, "open_upstream", lambda *args: opened.append(args[1:3]) or Upstream(b"movie"))
+    monkeypatch.setattr(iptv_vod, "get_vod_snapshot", lambda provider_id: {
+        "folders": [{"id": "movies", "kind": "movie", "name": "Movies"}],
+        "movies": [{"id": "42", "name": "Demo", "extension": "mp4", "folder_ids": ["movies"]}],
+        "series": [], "episodes": []})
+    _, categories = _api(server, "get_live_categories")
+    category = next(c for c in categories if c["category_name"] == "IPTV")
+    _, streams = _api(server, "get_live_streams", category_id=category["category_id"])
+    status, headers = _response(server + f"/live/gateway/gateway-pass/{streams[0]['stream_id']}.ts")
+    assert status == 302 and headers["Location"].startswith("/stream?ref=iptv")
+    _, movies = _api(server, "get_vod_streams")
+    with urllib.request.urlopen(server + f"/movie/gateway/gateway-pass/{movies[0]['stream_id']}.mp4",
+                                timeout=10) as response:
+        assert response.read() == b"movie"
+    assert opened == [("movie", "42")] and iptv_pool.streams() == []
 
 
 def test_xtream_uses_real_provider_scoped_vod_selections(server, gateway, monkeypatch, tmp_path):

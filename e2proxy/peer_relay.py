@@ -44,22 +44,35 @@ _known_roles = {}  # last role a peer reported successfully (survives outages)
 _roles_lock = threading.Lock()
 
 
-def _peer_status(peer, secret):
-    """Cache role and exact-source support from one authenticated peer probe."""
+def _peer_info(peer, secret):
+    """Cache role, exact-source and IPTV-exit support from one authenticated peer probe."""
     key = (peer["id"], peer["url"])
     now = time.monotonic()
     with _roles_lock:
         hit = _roles.get(key)
         if hit and hit[0] > now:
-            return hit[1], hit[2]
+            return hit[1:]
     result = node._check_peer(peer, secret)
     role = result.get("role") if result.get("status") == "ok" else None
-    exact_source = bool(role and node.MEDIA_SOURCE_CAPABILITY in result.get("capabilities", []))
+    capabilities = result.get("capabilities", []) if role else []
+    info = (role, node.MEDIA_SOURCE_CAPABILITY in capabilities,
+            node.IPTV_EXIT_CAPABILITY in capabilities)
     with _roles_lock:
-        _roles[key] = (now + (ROLE_TTL if role else FAILED_ROLE_TTL), role, exact_source)
+        _roles[key] = (now + (ROLE_TTL if role else FAILED_ROLE_TTL),) + info
         if role:
             _known_roles[key] = role
-    return role, exact_source
+    return info
+
+
+def _peer_status(peer, secret):
+    """Role and exact-source support of a peer."""
+    return _peer_info(peer, secret)[:2]
+
+
+def exit_status(peer, secret):
+    """Role (None when unreachable) and IPTV-exit support of a peer."""
+    role, _, can_exit = _peer_info(peer, secret)
+    return role, can_exit
 
 
 def _peer_role(peer, secret):
@@ -94,17 +107,26 @@ def _connect(url, timeout):
     return conn, parts
 
 
-def _open_stream(peer, secret, query, client=""):
-    conn, parts = _connect(peer["url"], CONNECT_TIMEOUT)
-    conn.sock.settimeout(READ_TIMEOUT)
+def request(peer, secret, path, query, client="", extra=None):
+    """Authenticated GET to a peer; returns the open ``(connection, response)``."""
     headers = {"Authorization": "Bearer " + secret, RELAY_HEADER: node.settings()["id"],
-               "User-Agent": "e2proxy-relay"}
+               "User-Agent": "e2proxy-relay", **(extra or {})}
     if client:
         headers[CLIENT_HEADER] = client
+    conn, parts = _connect(peer["url"], CONNECT_TIMEOUT)
+    try:
+        conn.sock.settimeout(READ_TIMEOUT)
+        conn.request("GET", (parts.path or "") + path + "?" + urllib.parse.urlencode(query),
+                     headers=headers)
+        return conn, conn.getresponse()
+    except BaseException:
+        conn.close()
+        raise
+
+
+def _open_stream(peer, secret, query, client=""):
     path = "/stream/source" if query.get("media_source") == "1" else "/stream"
-    conn.request("GET", (parts.path or "") + path + "?" + urllib.parse.urlencode(query),
-                 headers=headers)
-    return conn, conn.getresponse()
+    return request(peer, secret, path, query, client)
 
 
 def relay(handler, service_ref, profile, name=""):
@@ -150,7 +172,7 @@ class PeerStream:
 
     def __init__(self, conn, response, peer_id):
         self._conn, self._response, self.peer_id = conn, response, peer_id
-        self.headers = response.headers
+        self.headers, self.status = response.headers, response.status
 
     def read(self, size=-1):
         return self._response.read(size)
@@ -159,7 +181,11 @@ class PeerStream:
         return self._response.read1(size)
 
     def close(self):
-        self._conn.close()
+        # With "Connection: close" the response, not the connection, owns the socket.
+        try:
+            self._conn.close()
+        finally:
+            self._response.close()
 
 
 def open_iptv(service_ref, client_ip="", site="", recording=False):

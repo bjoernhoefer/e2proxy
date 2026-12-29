@@ -14,7 +14,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 from xml.parsers import expat
 
-from e2proxy import extensions
+from e2proxy import extensions, iptv
 from e2proxy.paths import DATA_DIR
 
 MAX_DOWNLOAD = 64 * 1024 * 1024
@@ -141,11 +141,6 @@ def programmes(feed_id, channel_id):
     return cache(feed_id).get("programmes", {}).get(channel_id, [])
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
 def refresh(feed_id, wanted=None):
     if not _refresh_lock.acquire(blocking=False):
         raise ValueError("An online feed refresh is already running")
@@ -180,7 +175,7 @@ def _refresh_feed(feed_id, wanted=None):
     root = None
     try:
         request = urllib.request.Request(feed["url"], headers={"Accept-Encoding": "gzip"})
-        with urllib.request.build_opener(_NoRedirect).open(request, timeout=30) as response:
+        with urllib.request.build_opener(iptv.NoRedirect).open(request, timeout=30) as response:
             buffered = io.BufferedReader(response)
             compressed = (response.headers.get("Content-Encoding", "").lower() == "gzip"
                           or urllib.parse.urlsplit(feed["url"]).path.lower().endswith(".gz")

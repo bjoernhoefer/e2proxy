@@ -168,7 +168,8 @@ class _Inbox:
 def shutdown_source(source):
     """Unblock a reader of ``source``: closing a connection whose response is
     still referenced leaves the socket open, so the reading thread never ends."""
-    for path in (("_sock",), ("sock",), ("fp", "raw", "_sock"), ("_response", "fp", "raw", "_sock")):
+    for path in (("_sock",), ("sock",), ("fp", "raw", "_sock"), ("_response", "fp", "raw", "_sock"),
+                 ("_response", "_response", "fp", "raw", "_sock")):
         target = source
         for name in path:
             target = getattr(target, name, None)

@@ -14,7 +14,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
-from e2proxy import channel_media, epg, iptv, iptv_catalog, iptv_vod
+from e2proxy import channel_media, epg, iptv, iptv_catalog, iptv_route, iptv_vod
 from e2proxy.config import get_config, get_proxy_host
 from e2proxy.favorites import exports_favorite, get_channel_folders, get_favorites, normalize_ref, source_refs
 from e2proxy.playlist import ref_to_tvg_id
@@ -421,7 +421,8 @@ def handle(handler, parsed):
                 handler.send_text("Invalid media identifier", 400)
                 return True
             provider = _provider(settings)
-            proxy = settings.get("delivery") == "proxy"
+            # A redirect would bypass the exit site configured for this provider.
+            proxy = settings.get("delivery") == "proxy" or bool(iptv_route.peer_of(provider["id"]))
             if kind == "live":
                 _, streams = _live_snapshot(provider)
                 stream = next((item for item in streams if item["stream_id"] == int(match[1])), None)
@@ -441,8 +442,9 @@ def handle(handler, parsed):
                                 handler.send_text(plan["error"] or "No allowed source", 503)
                             else:
                                 selected = plan["candidates"][0]
-                                if selected["ref"].startswith("iptv:"):
-                                    _, provider_id, item_id = selected["ref"].split(":", 2)
+                                _, provider_id, item_id = (selected["ref"].split(":", 2) + ["", ""])[:3]
+                                if (selected["ref"].startswith("iptv:")
+                                        and not iptv_route.peer_of(provider_id)):
                                     direct_provider = iptv.get_provider(provider_id)
                                     item = iptv_catalog.get_live_item(provider_id, item_id)
                                     if not direct_provider or not item:
@@ -477,7 +479,7 @@ def handle(handler, parsed):
                 else:
                     _send_redirect(handler, _media_url(
                         provider, kind, item["_item_id"], item["container_extension"]))
-    except (ValueError, KeyError) as error:
+    except (ValueError, KeyError, iptv_route.RouteError) as error:
         from e2proxy.logs import log
         log.warning("Xtream gateway request failed: %s", type(error).__name__)
         handler.send_text("Xtream selection or provider unavailable", 503)

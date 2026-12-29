@@ -211,7 +211,7 @@ def _note_iptv_failure(handler, status, reason=""):
     handler.iptv_failure_reason = "".join(ch for ch in str(reason)[:200] if ch.isprintable())
 
 
-def send_iptv_failure(handler, message="No working IPTV source for this favorite"):
+def send_iptv_failure(handler, message="No working IPTV source for this favorite", headers=()):
     """Answer with the last provider refusal once every source has been tried."""
     status = getattr(handler, "iptv_failure_status", None) or 502
     reason = getattr(handler, "iptv_failure_reason", "")
@@ -225,6 +225,8 @@ def send_iptv_failure(handler, message="No working IPTV source for this favorite
     handler.send_header("Content-Length", str(len(body)))
     if status == 503:
         handler.send_header("Retry-After", "3")
+    for name, value in headers:
+        handler.send_header(name, value)
     handler.send_header("Connection", "close")
     handler.end_headers()
     handler.wfile.write(body)
@@ -345,7 +347,7 @@ def _serve_shared_iptv(handler, key, opener, profile, label, name=""):
     Returns True when answered, False to try the next source and None when the
     IPTV node was unreachable (caller may fall back to the local provider).
     """
-    from e2proxy import iptv_pool, stream_share
+    from e2proxy import iptv_pool, iptv_route, iptv_stream, stream_share
 
     transcode = bool(profile) and profile.get("codec") != "pass"
     # Only real re-encoding (VP8/x264) needs the single transcode slot; a remux is cheap.
@@ -367,8 +369,11 @@ def _serve_shared_iptv(handler, key, opener, profile, label, name=""):
                 return None
             log.warning("IPTV stream %s could not be opened: %s", label, error,
                         extra={"component": "iptv"})
-            reason = str(cause) if isinstance(cause, (peer_relay.RelayError,
-                                                      iptv_pool.LimitReached)) else ""
+            explained = isinstance(cause, (peer_relay.RelayError, iptv_pool.LimitReached,
+                                           iptv_route.RouteError))
+            reason = str(cause) if explained else ""
+            if isinstance(cause, iptv_stream.StreamOpenError) and not explained:
+                handler.iptv_provider_status = cause.status
             _note_iptv_failure(handler, error.status, reason)
             return False
         lease = getattr(subscription.hub.source, "lease", None)
@@ -426,30 +431,19 @@ def _serve_shared_iptv(handler, key, opener, profile, label, name=""):
 
 
 def _proxy_iptv_stream(handler, provider_id, item_id, provider, item, profile):
-    from e2proxy import iptv_pool, iptv_servers, iptv_stream, stream_share
+    from e2proxy import iptv_pool, iptv_route, stream_share
 
-    extension = item["extension"]
-    if not extension or not extension.isalnum():
-        extension = "ts"
-    path = "/live/{}/{}/{}.{}".format(
-        urllib.parse.quote(provider["username"], safe=""),
-        urllib.parse.quote(provider["password"], safe=""),
-        urllib.parse.quote(item_id, safe=""),
-        extension,
-    )
     user_agent = handler.headers.get("User-Agent", "e2proxy")
     name = item.get("name", "")
+    client_ip = handler.client_address[0]
 
     def open_upstream():
         lease = iptv_pool.acquire(provider, f"live:{provider_id}:{item_id}", "live",
                                   item_id, name)
         lease.stop = lambda: stream_share.stop(hub_key)
         try:
-            response = iptv_servers.open_with_failover(
-                provider, path, lambda url: iptv_stream.open_stream(url, user_agent))
-        except ValueError as error:
-            lease.release()
-            raise iptv_stream.StreamOpenError(str(error)) from None
+            response = iptv_route.open_upstream(provider, "live", item_id, item["extension"],
+                                                user_agent, client_ip=client_ip)
         except BaseException:
             iptv_pool.count(provider_id, "provider_errors")
             lease.release()
@@ -1213,6 +1207,11 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         if path == "/iptv/preview":
             from e2proxy.iptv_vod import serve_preview
             serve_preview(self, params)
+            return
+
+        if path == "/api/node/iptv/exit":
+            from e2proxy.iptv_route import serve_exit
+            serve_exit(self, params)
             return
 
         if extensions.dispatch(self, "GET"):

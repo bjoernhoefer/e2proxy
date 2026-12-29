@@ -49,13 +49,14 @@ def limit_of(provider):
 
 class Lease:
     __slots__ = ("id", "provider_id", "key", "kind", "item", "name", "started",
-                 "cancel", "stop", "consumers", "_consumer_ids")
+                 "cancel", "stop", "via", "consumers", "_consumer_ids")
 
     def __init__(self, provider_id, key, kind, item, name, cancel):
         self.id = next(_ids)
         self.provider_id, self.key, self.kind = provider_id, key, kind
         self.item, self.name, self.cancel = item, name, cancel
         self.stop = cancel  # WebUI "stop"; live leases replace it with their hub
+        self.via = ""  # exit site when the connection is routed (see iptv_route)
         self.started = time.time()
         self.consumers = {}
         self._consumer_ids = itertools.count(1)
@@ -123,6 +124,7 @@ class LeasedResponse:
         self._response, self.lease = response, lease
         self.headers = response.headers
         self.status = getattr(response, "status", 200)
+        lease.via = getattr(response, "peer_id", "")
 
     def read(self, size=-1):
         return self._response.read(size)
@@ -281,7 +283,7 @@ def streams():
                  "provider": names.get(lease.provider_id, lease.provider_id),
                  "name": lease.name or lease.item, "item": lease.item,
                  "started": int(lease.started), "duration": int(now - lease.started),
-                 "via": "", "stoppable": lease.stop is not None,
+                 "via": lease.via, "stoppable": lease.stop is not None,
                  "clients": [{**c, "since": int(c["since"])} for c in lease.consumers.values()]}
                 for lease in leases]
     for lease, row in zip(leases, rows):
