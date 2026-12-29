@@ -1421,23 +1421,25 @@ global.document = {getElementById: id => els[id] || (els[id] = {style: {}, value
                    querySelectorAll: () => []};
 global.fetch = () => new Promise(() => {});
 nodeRender({id: 'wien', site: 'wien', role: 'sat', has_token: true, token_from_env: false, client_site: 'pc',
-  peers: [{id: 'vm', site: 'azure', url: 'http://10.203.20.1:8888'}, {id: 'pc', site: '', url: 'http://h'}],
+  peers: [{id: 'vm', site: 'azure', url: 'http://10.203.20.1:8888'}, {id: 'pc', site: '', url: 'http://h'}, {id: 'vm2', site: 'azure', url: 'http://h2'}],
   sites: {pc: ['192.168.188.0/24', '10.203.10.2/32']}, sync: true, sync_mode: 'seed', local_profiles: ['Pi', 'TV']});
 syncRender({configured: true, enabled: true, initialized: true, last_tick: 1, last_error: '', items: {favorites: 3},
   peers: [{id: 'vm', status: 'error', error: 'timeout'}],
   conflicts: [{time: 1, domain: 'favorites', item: 'fav/<x>', winner: 'vm', loser: 'wien', value: '<b>'},
               {time: 2, domain: 'iptv', item: 'provider/p', winner: 'vm', loser: 'wien', value: null}]});
-const listsBefore = els['node-peer-list'].innerHTML + els['node-site-list'].innerHTML;
+const listsBefore = els['node-site-list'].innerHTML;
+nodePeerStatus = {vm: {status: 'timeout'}, vm2: {status: 'ok', role: 'iptv'}}; const checked = nodeSiteSummary(1);
 const parsed = nodeParse();
-nodeAdd('site'); nodeSet('site', 1, 'name', ' porto '); nodeSet('site', 1, 'nets', '10.1.0.0/24\n 10.2.0.0/24,10.3.0.0/24');
-nodeAdd('peer'); nodeSet('peer', 2, 'id', 'pc2'); nodeSet('peer', 2, 'url', 'http://x');
-nodeAdd('peer'); nodeRemove('peer', 0);
+nodeAddSite(); nodeSetSite(3, 'name', ' Porto '); nodeSetSite(3, 'nets', '10.1.0.0/24\n 10.2.0.0/24,10.3.0.0/24');
+nodeAddPeer(3); nodeSetPeer(3, 'id', 'PC2'); nodeSetPeer(3, 'url', 'http://x');
+nodeAddPeer(3); nodeRemoveSite(1);
+const sum = nodeSiteSummary(2);
 const routes = () => els['node-iptv-routes'].innerHTML;
 const noProviders = routes();
 nodeProviders = [{id: 'p1', name: '<Try>'}, {id: 'p2', name: 'Two'}]; nodeRoutes = {p1: 'vm'}; nodeRenderRoutes();
 const missing = routes();
 nodeSetRoute(0, 'pc'); nodeSetRoute(1, ''); nodeRenderRoutes();
-console.log(JSON.stringify({parsed: parsed, noProviders, missing, routed: routes(), edited: nodeParse(), lists: listsBefore, sum: els['node-site-sum-1'].innerHTML,
+console.log(JSON.stringify({parsed: parsed, noProviders, missing, routed: routes(), edited: nodeParse(), lists: listsBefore, sum, checked,
                             clear: els['node-clear'].style.display,
                             site: els['node-client-site'].textContent, mode: els['sync-mode-row'].style.display,
                             peers: els['sync-peer-table'].innerHTML, conflicts: els['sync-conflict-table'].innerHTML}));
@@ -1449,20 +1451,22 @@ console.log(JSON.stringify({parsed: parsed, noProviders, missing, routed: routes
     import json
     out = json.loads(r.stdout)
     assert out["parsed"] == {"id": "wien", "site": "wien", "role": "sat", "peers": [
-        {"id": "vm", "site": "azure", "url": "http://10.203.20.1:8888"}, {"id": "pc", "site": "", "url": "http://h"}],
+        {"id": "vm", "site": "azure", "url": "http://10.203.20.1:8888"}, {"id": "pc", "site": "", "url": "http://h"},
+        {"id": "vm2", "site": "azure", "url": "http://h2"}],  # configured order survives the grouping
         "sites": {"pc": ["192.168.188.0/24", "10.203.10.2/32"]},
         "sync": True, "sync_mode": "seed", "local_profiles": ["Pi", "TV"],
         "iptv_relay": "auto", "iptv_relay_fallback": "local"}
     assert out["lists"].count('class="provider-row"') == 3 and "<details" in out["lists"] and " open" not in out["lists"]
+    assert out["checked"].startswith("⚠️ azure") and "timeout" in out["checked"] and "iptv" in out["checked"]
     assert "10.203.20.1:8888" in out["lists"] and "2 networks" in out["lists"]
     assert out["noProviders"] == "" and "iptv_routes" not in out["parsed"]
     assert "via vm (missing)" in out["missing"] and "&lt;Try&gt;" in out["missing"]
     assert '<option value="pc" selected>via pc' in out["routed"] and "missing" not in out["routed"]
     assert out["edited"]["iptv_routes"] == {"p1": "pc"}
-    assert out["edited"]["peers"] == [{"id": "pc", "site": "", "url": "http://h"}, {"id": "pc2", "site": "", "url": "http://x"}]
+    assert out["edited"]["peers"] == [{"id": "pc", "site": "", "url": "http://h"}, {"id": "pc2", "site": "porto", "url": "http://x"}]
     assert out["edited"]["sites"] == {"pc": ["192.168.188.0/24", "10.203.10.2/32"],
                                       "porto": ["10.1.0.0/24", "10.2.0.0/24", "10.3.0.0/24"]}
-    assert "porto" in out["sum"] and "3" in out["sum"]
+    assert "porto" in out["sum"] and "pc2 http://x" in out["sum"] and "3 networks" in out["sum"]
     assert out["clear"] == "" and out["site"] == "pc"
     assert out["mode"] == "none" and "timeout" in out["peers"]
     assert "&lt;b&gt;" in out["conflicts"] and "<b>" not in out["conflicts"] and "•••" in out["conflicts"]
