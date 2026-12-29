@@ -18,17 +18,17 @@ _I18N = {
         "node.routes": "IPTV traffic", "node.route_direct": "Direct – from this site",
         "node.route_via": "via", "node.route_missing": "missing",
         "node.routes_hint": "Live TV and films of a provider leave through the selected site, so the provider sees that site's address. The site needs the same provider, an IPTV role and e2proxy 10.4 or newer, and it carries the stream on its upload. If it is unreachable the stream fails instead of going direct. Catalogue and EPG downloads stay direct. Applies to streams served by this node.",
-        "node.peers": "Peers", "node.sites": "Sites",
-        "node.sites_hint": "Clients from these networks count as being at the site (e.g. 192.168.1.0/24).",
-        "node.add_peer": "+ Add peer", "node.add_site": "+ Add site", "node.remove": "Remove",
-        "node.url": "URL", "node.networks": "Networks (one per line)", "node.net": "network", "node.nets": "networks",
+        "node.sites": "Sites", "node.sites_hint": "Clients from a site's networks count as being there. A site with its own e2proxy (peer) also gets its ID and address.",
+        "node.add_peer": "+ Add e2proxy", "node.add_site": "+ Add site", "node.remove": "Remove site",
+        "node.remove_peer": "Remove e2proxy", "node.peer_id": "Peer: node ID", "node.url": "Peer: address",
+        "node.this": "this node", "node.no_site": "without site", "node.networks": "Networks (one per line)", "node.net": "network", "node.nets": "networks",
         "node.new": "new", "node.no_sites": "No sites configured.",
         "node.token": "Peer token (32–256 characters, identical on all nodes)",
         "node.token_set": "A peer token is set.", "node.token_unset": "No peer token set.",
         "node.token_env": "Token is provided by E2PROXY_NODE_TOKEN.",
         "node.clear_token": "Remove token", "node.save": "Save", "node.check": "Check peers",
         "node.restart": "Saved – restart e2proxy to apply the new role.",
-        "node.client_site": "Your site", "node.none": "No peers configured.",
+        "node.client_site": "Your site",
         "node.status": "Status", "node.latency": "Latency",
         "sync.title": "Config sync",
         "sync.desc": "Optional: keep favorites, bouquets, profiles, custom logos and – only towards IPTV nodes – "
@@ -62,17 +62,17 @@ _I18N = {
         "node.routes": "IPTV-Traffic", "node.route_direct": "Direkt – von diesem Standort",
         "node.route_via": "über", "node.route_missing": "fehlt",
         "node.routes_hint": "Live-TV und Filme eines Anbieters laufen über den gewählten Standort; der Anbieter sieht dessen Adresse. Der Standort braucht denselben Anbieter, eine IPTV-Rolle und e2proxy ab 10.4, und der Stream belastet seinen Upload. Ist er nicht erreichbar, schlägt der Stream fehl, statt direkt zu laufen. Katalog und EPG werden weiter direkt geladen. Gilt für Streams, die dieser Knoten ausliefert.",
-        "node.peers": "Partner", "node.sites": "Standorte",
-        "node.sites_hint": "Clients aus diesen Netzen gelten als am Standort (z. B. 192.168.1.0/24).",
-        "node.add_peer": "+ Partner hinzufügen", "node.add_site": "+ Standort hinzufügen", "node.remove": "Entfernen",
-        "node.url": "URL", "node.networks": "Netze (eines je Zeile)", "node.net": "Netz", "node.nets": "Netze",
+        "node.sites": "Standorte", "node.sites_hint": "Clients aus den Netzen eines Standorts gelten als dort. Hat ein Standort einen eigenen e2proxy (Partner), stehen hier auch dessen ID und Adresse.",
+        "node.add_peer": "+ e2proxy hinzufügen", "node.add_site": "+ Standort hinzufügen", "node.remove": "Standort entfernen",
+        "node.remove_peer": "e2proxy entfernen", "node.peer_id": "Partner: Knoten-ID", "node.url": "Partner: Adresse",
+        "node.this": "dieser Knoten", "node.no_site": "ohne Standort", "node.networks": "Netze (eines je Zeile)", "node.net": "Netz", "node.nets": "Netze",
         "node.new": "neu", "node.no_sites": "Keine Standorte eingetragen.",
         "node.token": "Partner-Token (32–256 Zeichen, auf allen Knoten gleich)",
         "node.token_set": "Ein Partner-Token ist gesetzt.", "node.token_unset": "Kein Partner-Token gesetzt.",
         "node.token_env": "Token kommt aus E2PROXY_NODE_TOKEN.",
         "node.clear_token": "Token entfernen", "node.save": "Speichern", "node.check": "Partner prüfen",
         "node.restart": "Gespeichert – e2proxy neu starten, damit die neue Rolle gilt.",
-        "node.client_site": "Dein Standort", "node.none": "Keine Partner eingetragen.",
+        "node.client_site": "Dein Standort",
         "node.status": "Status", "node.latency": "Latenz",
         "sync.title": "Konfigurations-Sync",
         "sync.desc": "Optional: Favoriten, Bouquets, Profile, eigene Logos und – nur zu IPTV-Knoten – IPTV-Anbieter "
@@ -108,7 +108,7 @@ SETTINGS_PANEL = I18N_PATCH + r"""
       <div class="field"><label class="label" for="node-id" data-i18n="node.id">Node ID</label>
         <input class="input" id="node-id" maxlength="32" style="max-width:240px"></div>
       <div class="field"><label class="label" for="node-site" data-i18n="node.site">Site</label>
-        <input class="input" id="node-site" maxlength="32" style="max-width:240px"></div>
+        <input class="input" id="node-site" oninput="nodeSites.forEach(function(s,i){nodeUpdateSummary(i);})" maxlength="32" style="max-width:240px"></div>
       <div class="field"><label class="label" for="node-role" data-i18n="node.role">Role</label>
         <select class="input" id="node-role" style="max-width:240px">
           <option value="both" data-i18n="node.role_both">SAT + IPTV</option>
@@ -128,14 +128,10 @@ SETTINGS_PANEL = I18N_PATCH + r"""
         </select></div>
       <p class="card-desc" data-i18n="node.iptv_relay_hint">Relay IPTV through the IPTV node.</p>
       <div id="node-iptv-routes"></div>
-      <div class="field"><div class="label" data-i18n="node.peers">Peers</div>
-        <div id="node-peer-list"></div>
-        <button class="btn" style="margin-top:8px" onclick="nodeAdd('peer')" data-i18n="node.add_peer">+ Add peer</button></div>
       <div class="field"><div class="label" data-i18n="node.sites">Sites</div>
         <p class="card-desc" data-i18n="node.sites_hint">Clients from these networks count as being at the site.</p>
         <div id="node-site-list"></div>
-        <button class="btn" style="margin-top:8px" onclick="nodeAdd('site')" data-i18n="node.add_site">+ Add site</button></div>
-      <datalist id="node-site-names"></datalist>
+        <button class="btn" style="margin-top:8px" onclick="nodeAddSite()" data-i18n="node.add_site">+ Add site</button></div>
       <div class="field"><label class="label" for="node-token" data-i18n="node.token">Peer token</label>
         <input class="input" id="node-token" type="password" maxlength="256" autocomplete="new-password" style="max-width:320px">
         <div id="node-token-state" class="card-desc" role="status"></div></div>
@@ -175,29 +171,32 @@ SETTINGS_PANEL = I18N_PATCH + r"""
 SETTINGS_JS = r"""<script>
 function nodeTr(k,f){return (typeof t==='function'&&t(k)!==k)?t(k):f;}
 function nodeEsc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
-var nodePeers=[],nodeSites=[],nodeOpen={peer:-1,site:-1},nodePeerStatus={},nodeProviders=[],nodeRoutes={};
-function nodePeerSummary(i){
-  var p=nodePeers[i],st=nodePeerStatus[p.id],icon=st?(st.status==='ok'?'✅ ':'⚠️ '):'';
-  var extra=[p.site,p.url].filter(Boolean);
-  if(st)extra.push(st.status+(st.role?' · '+st.role:'')+(st.version?' · v'+st.version:'')+(st.latency_ms!=null?' · '+st.latency_ms+' ms':''));
-  return icon+nodeEsc(p.id||'('+nodeTr('node.new','new')+')')
+// A derived site row exists only because a peer names it; it is not saved as a site of its own.
+// nodePeers keeps the configured order (it decides which peer is asked first); p.at is the peer's site row.
+var nodePeers=[],nodeSites=[],nodeOpen=-1,nodePeerStatus={},nodeProviders=[],nodeRoutes={};
+function nodeSiteSummary(i){
+  var s=nodeSites[i],n=s.nets.length,own=s.name&&s.name===document.getElementById('node-site').value.trim().toLowerCase(),icon='',extra=own?[nodeTr('node.this','this node')]:[];
+  nodePeers.forEach(function(p){
+    if(p.at!==s)return;
+    var st=nodePeerStatus[p.id],info=[p.id,p.url].filter(Boolean).join(' ');
+    if(st){
+      icon=st.status==='ok'&&icon!=='⚠️ '?'✅ ':'⚠️ ';
+      info+=' ('+[st.status,st.role,st.version&&'v'+st.version,st.latency_ms!=null&&st.latency_ms+' ms'].filter(Boolean).join(', ')+')';
+    }
+    if(info)extra.push(info);
+  });
+  if(n)extra.push(n+' '+(n===1?nodeTr('node.net','network'):nodeTr('node.nets','networks')));
+  return icon+nodeEsc(s.name||'('+(s.fresh?nodeTr('node.new','new'):nodeTr('node.no_site','without site'))+')')
     +(extra.length?' <span class="card-desc" style="font-weight:400">· '+nodeEsc(extra.join(' · '))+'</span>':'');
 }
-function nodeSiteSummary(i){
-  var s=nodeSites[i],n=s.nets.length;
-  return nodeEsc(s.name||'('+nodeTr('node.new','new')+')')+' <span class="card-desc" style="font-weight:400">· '+n+' '
-    +nodeEsc(n===1?nodeTr('node.net','network'):nodeTr('node.nets','networks'))+(n?' · '+nodeEsc(s.nets.slice(0,2).join(', '))+(n>2?' …':''):'')+'</span>';
-}
-function nodeField(kind,i,key,label,val,extra){
-  var id='node-'+kind+'-'+key+'-'+i;
+function nodeField(id,label,val,extra,set){
   return '<div class="field"><label class="label" for="'+id+'">'+nodeEsc(label)+'</label>'
-    +'<input class="input" id="'+id+'" value="'+nodeEsc(val)+'" spellcheck="false" autocapitalize="off" '+(extra||'')
-    +' oninput="nodeSet(\''+kind+'\','+i+',\''+key+'\',this.value)"></div>';
+    +'<input class="input" id="'+id+'" value="'+nodeEsc(val)+'" spellcheck="false" autocapitalize="off" '+extra+' oninput="'+set+'"></div>';
 }
-function nodeRow(kind,i,body){
-  return '<details class="provider-row"'+(nodeOpen[kind]===i?' open':'')+' ontoggle="nodeToggle(\''+kind+'\','+i+',this.open)">'
-    +'<summary id="node-'+kind+'-sum-'+i+'">'+(kind==='peer'?nodePeerSummary(i):nodeSiteSummary(i))+'</summary>'+body
-    +'<button class="btn btn-danger" onclick="nodeRemove(\''+kind+'\','+i+')">'+nodeEsc(nodeTr('node.remove','Remove'))+'</button></details>';
+function nodePeerFields(p,j){
+  return nodeField('node-peer-id-'+j,nodeTr('node.peer_id','Peer: node ID'),p.id,'maxlength="32"','nodeSetPeer('+j+',\'id\',this.value)')
+    +nodeField('node-peer-url-'+j,nodeTr('node.url','Peer: address'),p.url,'type="url" inputmode="url" placeholder="http://10.0.0.2:8888"','nodeSetPeer('+j+',\'url\',this.value)')
+    +'<button class="btn" style="margin-bottom:12px" onclick="nodeRemovePeer('+j+')">'+nodeEsc(nodeTr('node.remove_peer','Remove e2proxy'))+'</button>';
 }
 function nodeRenderRoutes(){
   var ids=nodePeers.map(function(p){return p.id;}).filter(Boolean),used=nodeProviders.some(function(p){return nodeRoutes[p.id];});
@@ -211,57 +210,64 @@ function nodeRenderRoutes(){
   }).join('')+'<p class="card-desc">'+nodeEsc(nodeTr('node.routes_hint','The provider sees the address of the selected site.'))+'</p>';
 }
 function nodeSetRoute(i,val){nodeRoutes[nodeProviders[i].id]=val;}
-function nodeRenderLists(){
+function nodeRenderSites(){
   nodeRenderRoutes();
-  var none='<p class="card-desc">';
-  document.getElementById('node-peer-list').innerHTML=nodePeers.length?nodePeers.map(function(p,i){
-    return nodeRow('peer',i,nodeField('peer',i,'id','ID',p.id,'maxlength="32"')
-      +nodeField('peer',i,'site',nodeTr('node.site','Site'),p.site,'maxlength="32" list="node-site-names"')
-      +nodeField('peer',i,'url',nodeTr('node.url','URL'),p.url,'type="url" inputmode="url" placeholder="http://10.0.0.2:8888"'));
-  }).join(''):none+nodeEsc(nodeTr('node.none','No peers configured.'))+'</p>';
-  document.getElementById('node-site-list').innerHTML=nodeSites.length?nodeSites.map(function(s,i){
+  document.getElementById('node-site-list').innerHTML=nodeSites.map(function(s,i){
     var id='node-site-nets-'+i;
-    return nodeRow('site',i,nodeField('site',i,'name',nodeTr('node.site','Site'),s.name,'maxlength="32"')
+    return '<details class="provider-row"'+(nodeOpen===i?' open':'')+' ontoggle="nodeToggle('+i+',this.open)"><summary id="node-site-sum-'+i+'">'+nodeSiteSummary(i)+'</summary>'
+      +nodeField('node-site-name-'+i,nodeTr('node.site','Site'),s.name,'maxlength="32"','nodeSetSite('+i+',\'name\',this.value)')
+      +nodePeers.map(function(p,j){return p.at===s?nodePeerFields(p,j):'';}).join('')
       +'<div class="field"><label class="label" for="'+id+'">'+nodeEsc(nodeTr('node.networks','Networks'))+'</label>'
-      +'<textarea class="input" id="'+id+'" rows="3" spellcheck="false" style="font-family:monospace;font-size:12px;min-height:72px"'
-      +' oninput="nodeSet(\'site\','+i+',\'nets\',this.value)">'+nodeEsc(s.nets.join('\n'))+'</textarea></div>');
-  }).join(''):none+nodeEsc(nodeTr('node.no_sites','No sites configured.'))+'</p>';
-  var names={};nodeSites.forEach(function(s){if(s.name)names[s.name]=1;});
-  var own=document.getElementById('node-site').value;if(own)names[own]=1;
-  document.getElementById('node-site-names').innerHTML=Object.keys(names).map(function(n){return '<option value="'+nodeEsc(n)+'">';}).join('');
+      +'<textarea class="input" id="'+id+'" rows="3" spellcheck="false" placeholder="192.168.1.0/24" style="font-family:monospace;font-size:12px;min-height:72px"'
+      +' oninput="nodeSetSite('+i+',\'nets\',this.value)">'+nodeEsc(s.nets.join('\n'))+'</textarea></div>'
+      +'<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" onclick="nodeAddPeer('+i+')">'+nodeEsc(nodeTr('node.add_peer','+ Add e2proxy'))+'</button>'
+      +'<button class="btn btn-danger" onclick="nodeRemoveSite('+i+')">'+nodeEsc(nodeTr('node.remove','Remove site'))+'</button></div></details>';
+  }).join('')||'<p class="card-desc">'+nodeEsc(nodeTr('node.no_sites','No sites configured.'))+'</p>';
 }
-function nodeSet(kind,i,key,val){
-  if(kind==='peer')nodePeers[i][key]=val.trim();
-  else if(key==='nets')nodeSites[i].nets=val.split(/[\s,]+/).filter(Boolean);
-  else nodeSites[i].name=val.trim();
-  var sum=document.getElementById('node-'+kind+'-sum-'+i);
-  if(sum)sum.innerHTML=kind==='peer'?nodePeerSummary(i):nodeSiteSummary(i);
+function nodeUpdateSummary(i){
+  var sum=document.getElementById('node-site-sum-'+i);
+  if(sum)sum.innerHTML=nodeSiteSummary(i);
+}
+function nodeSetSite(i,key,val){
+  nodeSites[i][key]=key==='nets'?val.split(/[\s,]+/).filter(Boolean):val.trim().toLowerCase();
+  if(key==='name')nodeSites[i].derived=false;
+  nodeUpdateSummary(i);
+}
+function nodeSetPeer(j,key,val){
+  nodePeers[j][key]=key==='id'?val.trim().toLowerCase():val.trim();
+  nodeUpdateSummary(nodeSites.indexOf(nodePeers[j].at));
   if(key==='id')nodeRenderRoutes();
 }
-function nodeToggle(kind,i,open){
-  if(open){nodeOpen[kind]=i;document.querySelectorAll('#node-'+kind+'-list > details').forEach(function(d,j){if(j!==i)d.open=false;});}
-  else if(nodeOpen[kind]===i)nodeOpen[kind]=-1;
+function nodeToggle(i,open){
+  if(open){nodeOpen=i;document.querySelectorAll('#node-site-list > details').forEach(function(d,j){if(j!==i)d.open=false;});}
+  else if(nodeOpen===i)nodeOpen=-1;
 }
-function nodeAdd(kind){
-  if(kind==='peer'){nodePeers.push({id:'',site:'',url:''});nodeOpen.peer=nodePeers.length-1;}
-  else{nodeSites.push({name:'',nets:[]});nodeOpen.site=nodeSites.length-1;}
-  nodeRenderLists();
-  var f=document.getElementById('node-'+kind+'-'+(kind==='peer'?'id':'name')+'-'+nodeOpen[kind]);if(f&&f.focus)f.focus();
+function nodeFocus(id){nodeRenderSites();var f=document.getElementById(id);if(f&&f.focus)f.focus();}
+function nodeAddSite(){
+  nodeOpen=nodeSites.push({name:'',nets:[],fresh:true})-1;
+  nodeFocus('node-site-name-'+nodeOpen);
 }
-function nodeRemove(kind,i){
-  (kind==='peer'?nodePeers:nodeSites).splice(i,1);nodeOpen[kind]=-1;nodeRenderLists();
+function nodeAddPeer(i){nodeFocus('node-peer-id-'+(nodePeers.push({id:'',url:'',at:nodeSites[i]})-1));}
+function nodeRemoveSite(i){
+  var s=nodeSites.splice(i,1)[0];
+  nodePeers=nodePeers.filter(function(p){return p.at!==s;});nodeOpen=-1;nodeRenderSites();
 }
+function nodeRemovePeer(j){nodePeers.splice(j,1);nodeRenderSites();}
 function nodeRender(s){
   document.getElementById('node-id').value=s.id;
   document.getElementById('node-site').value=s.site;
   document.getElementById('node-role').value=s.role;
   document.getElementById('node-iptv-relay').value=s.iptv_relay||'auto';
   document.getElementById('node-iptv-fallback').value=s.iptv_relay_fallback||'local';
-  nodePeers=s.peers.map(function(p){return {id:p.id,site:p.site||'',url:p.url};});
   nodeSites=Object.keys(s.sites).map(function(k){return {name:k,nets:s.sites[k].slice()};});
+  nodePeers=s.peers.map(function(p){
+    var at=nodeSites.find(function(x){return x.name===(p.site||'');});
+    if(!at)nodeSites.push(at={name:p.site||'',nets:[],derived:true});
+    return {id:p.id,url:p.url,at:at};
+  });
   nodeProviders=s.iptv_providers||[];nodeRoutes=Object.assign({},s.iptv_routes);
-  nodeOpen={peer:-1,site:-1};
-  nodeRenderLists();
+  nodeOpen=-1;
+  nodeRenderSites();
   document.getElementById('node-token-state').textContent=s.token_from_env?nodeTr('node.token_env','Token from environment'):
     (s.has_token?nodeTr('node.token_set','Token set'):nodeTr('node.token_unset','No token'));
   document.getElementById('node-clear').style.display=(s.has_token&&!s.token_from_env)?'':'none';
@@ -305,8 +311,8 @@ function nodeLoad(){
     .catch(function(){showToast('Fehler','error');});
 }
 function nodeParse(){
-  var peers=nodePeers.filter(function(p){return p.id||p.url;}).map(function(p){return {id:p.id,site:p.site,url:p.url};}),sites={};
-  nodeSites.forEach(function(x){if(x.name)sites[x.name]=x.nets.slice();});
+  var peers=nodePeers.filter(function(p){return p.id||p.url;}).map(function(p){return {id:p.id,site:p.at.name,url:p.url};}),sites=Object.create(null);
+  nodeSites.forEach(function(x){if(x.nets.length||(x.name&&!x.derived))sites[x.name]=(sites[x.name]||[]).concat(x.nets);});
   var body={id:document.getElementById('node-id').value.trim(),site:document.getElementById('node-site').value.trim(),
     role:document.getElementById('node-role').value,peers:peers,sites:sites,
     iptv_relay:document.getElementById('node-iptv-relay').value,
@@ -338,7 +344,7 @@ function nodeCheck(){
     if(!d.ok){showToast(d.error||'Fehler','error');return;}
     nodePeerStatus={};
     d.peers.forEach(function(p){nodePeerStatus[p.id]=p;});
-    nodeRenderLists();
+    nodeRenderSites();
   }).catch(function(){showToast('Fehler','error');});
 }
 </script>"""
