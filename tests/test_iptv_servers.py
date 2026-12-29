@@ -93,6 +93,7 @@ def test_live_proxy_uses_failover(state, monkeypatch):
         return Response()
 
     class Handler:
+        client_address = ("127.0.0.1", 0)
         headers = {"User-Agent": "test"}
 
         def __init__(self):

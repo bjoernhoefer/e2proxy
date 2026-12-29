@@ -15,6 +15,9 @@ _I18N = {
         "node.iptv_fallback": "If the IPTV node is unreachable",
         "node.iptv_fallback_local": "Use local provider access", "node.iptv_fallback_none": "No IPTV (skip to SAT)",
         "node.iptv_relay_hint": "With a peer of role 'IPTV only' and a peer token, this node fetches IPTV live streams from it, so only that node talks to the providers. A refusal (e.g. connection limit) moves on to the next source.",
+        "node.routes": "IPTV traffic", "node.route_direct": "Direct – from this site",
+        "node.route_via": "via", "node.route_missing": "missing",
+        "node.routes_hint": "Live TV and films of a provider leave through the selected site, so the provider sees that site's address. The site needs the same provider, an IPTV role and e2proxy 10.4 or newer, and it carries the stream on its upload. If it is unreachable the stream fails instead of going direct. Catalogue and EPG downloads stay direct. Applies to streams served by this node.",
         "node.peers": "Peers", "node.sites": "Sites",
         "node.sites_hint": "Clients from these networks count as being at the site (e.g. 192.168.1.0/24).",
         "node.add_peer": "+ Add peer", "node.add_site": "+ Add site", "node.remove": "Remove",
@@ -56,6 +59,9 @@ _I18N = {
         "node.iptv_fallback": "Wenn der IPTV-Knoten nicht erreichbar ist",
         "node.iptv_fallback_local": "Lokalen Anbieter-Zugang nutzen", "node.iptv_fallback_none": "Kein IPTV (weiter zu SAT)",
         "node.iptv_relay_hint": "Mit einem Partner der Rolle „Nur IPTV“ und Partner-Token holt dieser Knoten IPTV-Livestreams von dort, sodass nur dieser Knoten mit den Anbietern spricht. Eine Ablehnung (z. B. Verbindungsgrenze) geht zur nächsten Quelle weiter.",
+        "node.routes": "IPTV-Traffic", "node.route_direct": "Direkt – von diesem Standort",
+        "node.route_via": "über", "node.route_missing": "fehlt",
+        "node.routes_hint": "Live-TV und Filme eines Anbieters laufen über den gewählten Standort; der Anbieter sieht dessen Adresse. Der Standort braucht denselben Anbieter, eine IPTV-Rolle und e2proxy ab 10.4, und der Stream belastet seinen Upload. Ist er nicht erreichbar, schlägt der Stream fehl, statt direkt zu laufen. Katalog und EPG werden weiter direkt geladen. Gilt für Streams, die dieser Knoten ausliefert.",
         "node.peers": "Partner", "node.sites": "Standorte",
         "node.sites_hint": "Clients aus diesen Netzen gelten als am Standort (z. B. 192.168.1.0/24).",
         "node.add_peer": "+ Partner hinzufügen", "node.add_site": "+ Standort hinzufügen", "node.remove": "Entfernen",
@@ -121,6 +127,7 @@ SETTINGS_PANEL = I18N_PATCH + r"""
           <option value="none" data-i18n="node.iptv_fallback_none">No IPTV</option>
         </select></div>
       <p class="card-desc" data-i18n="node.iptv_relay_hint">Relay IPTV through the IPTV node.</p>
+      <div id="node-iptv-routes"></div>
       <div class="field"><div class="label" data-i18n="node.peers">Peers</div>
         <div id="node-peer-list"></div>
         <button class="btn" style="margin-top:8px" onclick="nodeAdd('peer')" data-i18n="node.add_peer">+ Add peer</button></div>
@@ -168,7 +175,7 @@ SETTINGS_PANEL = I18N_PATCH + r"""
 SETTINGS_JS = r"""<script>
 function nodeTr(k,f){return (typeof t==='function'&&t(k)!==k)?t(k):f;}
 function nodeEsc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
-var nodePeers=[],nodeSites=[],nodeOpen={peer:-1,site:-1},nodePeerStatus={};
+var nodePeers=[],nodeSites=[],nodeOpen={peer:-1,site:-1},nodePeerStatus={},nodeProviders=[],nodeRoutes={};
 function nodePeerSummary(i){
   var p=nodePeers[i],st=nodePeerStatus[p.id],icon=st?(st.status==='ok'?'✅ ':'⚠️ '):'';
   var extra=[p.site,p.url].filter(Boolean);
@@ -192,7 +199,20 @@ function nodeRow(kind,i,body){
     +'<summary id="node-'+kind+'-sum-'+i+'">'+(kind==='peer'?nodePeerSummary(i):nodeSiteSummary(i))+'</summary>'+body
     +'<button class="btn btn-danger" onclick="nodeRemove(\''+kind+'\','+i+')">'+nodeEsc(nodeTr('node.remove','Remove'))+'</button></details>';
 }
+function nodeRenderRoutes(){
+  var ids=nodePeers.map(function(p){return p.id;}).filter(Boolean),used=nodeProviders.some(function(p){return nodeRoutes[p.id];});
+  document.getElementById('node-iptv-routes').innerHTML=!nodeProviders.length||!(ids.length||used)?'':nodeProviders.map(function(p,i){
+    var cur=nodeRoutes[p.id]||'',via=nodeTr('node.route_via','via')+' ',id='node-iptv-route-'+i;
+    function opt(v,label){return '<option value="'+nodeEsc(v)+'"'+(v===cur?' selected':'')+'>'+nodeEsc(label)+'</option>';}
+    return '<div class="field"><label class="label" for="'+id+'">'+nodeEsc(nodeTr('node.routes','IPTV traffic')+' · '+p.name)+'</label>'
+      +'<select class="input" id="'+id+'" style="max-width:420px" onchange="nodeSetRoute('+i+',this.value)">'
+      +opt('',nodeTr('node.route_direct','Direct'))+ids.map(function(x){return opt(x,via+x);}).join('')
+      +(cur&&ids.indexOf(cur)<0?opt(cur,via+cur+' ('+nodeTr('node.route_missing','missing')+')'):'')+'</select></div>';
+  }).join('')+'<p class="card-desc">'+nodeEsc(nodeTr('node.routes_hint','The provider sees the address of the selected site.'))+'</p>';
+}
+function nodeSetRoute(i,val){nodeRoutes[nodeProviders[i].id]=val;}
 function nodeRenderLists(){
+  nodeRenderRoutes();
   var none='<p class="card-desc">';
   document.getElementById('node-peer-list').innerHTML=nodePeers.length?nodePeers.map(function(p,i){
     return nodeRow('peer',i,nodeField('peer',i,'id','ID',p.id,'maxlength="32"')
@@ -216,6 +236,7 @@ function nodeSet(kind,i,key,val){
   else nodeSites[i].name=val.trim();
   var sum=document.getElementById('node-'+kind+'-sum-'+i);
   if(sum)sum.innerHTML=kind==='peer'?nodePeerSummary(i):nodeSiteSummary(i);
+  if(key==='id')nodeRenderRoutes();
 }
 function nodeToggle(kind,i,open){
   if(open){nodeOpen[kind]=i;document.querySelectorAll('#node-'+kind+'-list > details').forEach(function(d,j){if(j!==i)d.open=false;});}
@@ -238,6 +259,7 @@ function nodeRender(s){
   document.getElementById('node-iptv-fallback').value=s.iptv_relay_fallback||'local';
   nodePeers=s.peers.map(function(p){return {id:p.id,site:p.site||'',url:p.url};});
   nodeSites=Object.keys(s.sites).map(function(k){return {name:k,nets:s.sites[k].slice()};});
+  nodeProviders=s.iptv_providers||[];nodeRoutes=Object.assign({},s.iptv_routes);
   nodeOpen={peer:-1,site:-1};
   nodeRenderLists();
   document.getElementById('node-token-state').textContent=s.token_from_env?nodeTr('node.token_env','Token from environment'):
@@ -285,12 +307,17 @@ function nodeLoad(){
 function nodeParse(){
   var peers=nodePeers.filter(function(p){return p.id||p.url;}).map(function(p){return {id:p.id,site:p.site,url:p.url};}),sites={};
   nodeSites.forEach(function(x){if(x.name)sites[x.name]=x.nets.slice();});
-  return {id:document.getElementById('node-id').value.trim(),site:document.getElementById('node-site').value.trim(),
+  var body={id:document.getElementById('node-id').value.trim(),site:document.getElementById('node-site').value.trim(),
     role:document.getElementById('node-role').value,peers:peers,sites:sites,
     iptv_relay:document.getElementById('node-iptv-relay').value,
     iptv_relay_fallback:document.getElementById('node-iptv-fallback').value,
     sync:document.getElementById('sync-enabled').checked,sync_mode:document.getElementById('sync-mode').value,
     local_profiles:document.getElementById('sync-local-profiles').value.split('\n').map(function(x){return x.trim();}).filter(Boolean)};
+  if(nodeProviders.length){
+    body.iptv_routes={};
+    nodeProviders.forEach(function(p){if(nodeRoutes[p.id])body.iptv_routes[p.id]=nodeRoutes[p.id];});
+  }
+  return body;
 }
 function nodePost(body){
   return apiPost('/api/node/settings',body).then(function(d){

@@ -20,21 +20,25 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-from e2proxy import extensions
+from e2proxy import extensions, iptv
 from e2proxy.logs import log
 from e2proxy.paths import DATA_DIR
 
 ROLES = ("sat", "iptv", "both")
 MEDIA_SOURCE_CAPABILITY = "media_source_v1"
+IPTV_EXIT_CAPABILITY = "iptv_exit_v1"
+CAPABILITIES = (MEDIA_SOURCE_CAPABILITY, IPTV_EXIT_CAPABILITY)
 MAX_PEERS = 16
 MAX_SITES = 16
 MAX_NETWORKS = 32
 MAX_LOCAL_PROFILES = 64
+MAX_IPTV_ROUTES = 64
 SYNC_MODES = ("join", "seed")
 IPTV_RELAY_MODES = ("auto", "off")
 IPTV_RELAY_FALLBACKS = ("local", "none")
 PEER_TIMEOUT = 3
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+_PROVIDER = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 _TOKEN = re.compile(r"^[\x21-\x7e]{32,256}$")
 _lock = threading.Lock()
 _cache = {"mtime": None, "data": None}
@@ -52,7 +56,8 @@ def _default_id():
 def _defaults():
     return {"id": _default_id(), "site": "", "role": "both", "peers": [], "sites": {}, "token": "",
             "sync": False, "sync_mode": "join", "local_profiles": [],
-            "iptv_relay": "auto", "iptv_relay_fallback": "local"}
+            "iptv_relay": "auto", "iptv_relay_fallback": "local",
+            "iptv_routes": {}}  # provider id -> peer id; missing = direct
 
 
 def validate(data, current=None):
@@ -119,6 +124,11 @@ def validate(data, current=None):
     iptv_fallback = data.get("iptv_relay_fallback", current.get("iptv_relay_fallback", "local"))
     if iptv_fallback not in IPTV_RELAY_FALLBACKS:
         raise ValueError("Invalid IPTV relay fallback")
+    routes = data.get("iptv_routes", current.get("iptv_routes", {}))
+    if not isinstance(routes, dict) or len(routes) > MAX_IPTV_ROUTES or not all(
+            isinstance(peer_id, str) and _PROVIDER.fullmatch(provider)
+            and (not peer_id or _SLUG.fullmatch(peer_id)) for provider, peer_id in routes.items()):
+        raise ValueError("Invalid IPTV routes")
     local_profiles = data.get("local_profiles", current.get("local_profiles", []))
     if isinstance(local_profiles, str):
         local_profiles = local_profiles.splitlines()
@@ -135,7 +145,8 @@ def validate(data, current=None):
             clean_profiles.append(name)
     result.update(id=node_id, site=site, role=role, peers=clean_peers, sites=clean_sites,
                   sync=sync, sync_mode=sync_mode, local_profiles=clean_profiles,
-                  iptv_relay=iptv_relay, iptv_relay_fallback=iptv_fallback)
+                  iptv_relay=iptv_relay, iptv_relay_fallback=iptv_fallback,
+                  iptv_routes={provider: peer for provider, peer in routes.items() if peer})
     return result
 
 
@@ -237,7 +248,7 @@ def identity():
     data = settings()
     return {"id": data["id"], "site": data["site"], "role": data["role"],
             "version": VERSION, "internal_version": INTERNAL_VERSION,
-            "capabilities": [MEDIA_SOURCE_CAPABILITY]}
+            "capabilities": list(CAPABILITIES)}
 
 
 def public(data=None):
@@ -249,7 +260,11 @@ def public(data=None):
             "sync": data.get("sync", False), "sync_mode": data.get("sync_mode", "join"),
             "local_profiles": data.get("local_profiles", []),
             "iptv_relay": data.get("iptv_relay", "auto"),
-            "iptv_relay_fallback": data.get("iptv_relay_fallback", "local")}
+            "iptv_relay_fallback": data.get("iptv_relay_fallback", "local"),
+            "iptv_routes": data.get("iptv_routes", {}),
+            "iptv_providers": [{"id": p["id"], "name": p.get("name") or p["id"]}
+                               for p in (iptv.get_providers() if data["role"] != "sat" else [])
+                               if p.get("id")]}
 
 
 def _check_peer(peer, secret):
@@ -258,7 +273,7 @@ def _check_peer(peer, secret):
               "reachable": False, "authorized": False, "status": "error"}
     request = urllib.request.Request(peer["url"] + "/api/node/info", headers={
         "Authorization": "Bearer " + secret, "User-Agent": "e2proxy-node"})
-    opener = urllib.request.build_opener(_NoRedirect)
+    opener = urllib.request.build_opener(iptv.NoRedirect)
     try:
         with opener.open(request, timeout=PEER_TIMEOUT) as response:
             info = json.loads(response.read(64 * 1024).decode("utf-8"))
@@ -270,8 +285,8 @@ def _check_peer(peer, secret):
             result.update(status="ok", role=info.get("role"), remote_site=info.get("site"),
                           version=info.get("version"))
             capabilities = info.get("capabilities")
-            result["capabilities"] = [MEDIA_SOURCE_CAPABILITY] if isinstance(capabilities, list) \
-                and MEDIA_SOURCE_CAPABILITY in capabilities else []
+            result["capabilities"] = [c for c in CAPABILITIES if c in capabilities] \
+                if isinstance(capabilities, list) else []
     except urllib.error.HTTPError as error:
         result["reachable"] = True
         result["status"] = "unauthorized" if error.code in (401, 403) else f"http_{error.code}"
@@ -280,11 +295,6 @@ def _check_peer(peer, secret):
             else "unreachable"
     result["latency_ms"] = int((time.monotonic() - started) * 1000)
     return result
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
 
 
 def check_peers():
@@ -335,6 +345,10 @@ def save_settings_api(req):
             new = validate(data, current)
         except ValueError as error:
             return {"ok": False, "error": str(error)}, 400
+        missing = set(new["iptv_routes"].values()) - {peer["id"] for peer in new["peers"]}
+        if missing and "iptv_routes" in data:
+            return {"ok": False, "error": "IPTV route uses an unknown peer: "
+                                          + ", ".join(sorted(missing))}, 400
         if data.get("clear_token"):
             new["token"] = ""
         elif data.get("token"):

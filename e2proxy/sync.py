@@ -24,7 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Callable
 
-from e2proxy import extensions, node
+from e2proxy import extensions, iptv, node
 from e2proxy.logs import log
 
 FORMAT = 1
@@ -442,11 +442,6 @@ class Engine:
 
 # ── node wiring (only active when enabled) ───────────────────
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
 _engine = None
 _engine_lock = threading.Lock()
 _thread = None
@@ -489,7 +484,7 @@ def fetch_document(peer, secret, own, etag=None):
         headers["If-None-Match"] = etag
     request = urllib.request.Request(peer["url"] + "/api/node/sync", headers=headers)
     try:
-        with urllib.request.build_opener(_NoRedirect).open(request, timeout=PEER_TIMEOUT) as response:
+        with urllib.request.build_opener(iptv.NoRedirect).open(request, timeout=PEER_TIMEOUT) as response:
             body = response.read(MAX_DOC_BYTES + 1)
             new_etag = response.headers.get("ETag") or ""
     except urllib.error.HTTPError as error:
@@ -506,7 +501,7 @@ def fetch_blob(peer, secret, own, domain, item_id):
     request = urllib.request.Request(peer["url"] + "/api/node/sync/blob?" + query, headers={
         "Authorization": "Bearer " + secret, "User-Agent": "e2proxy-sync",
         "X-E2proxy-Node": own["id"], "X-E2proxy-Role": own["role"]})
-    with urllib.request.build_opener(_NoRedirect).open(request, timeout=PEER_TIMEOUT) as response:
+    with urllib.request.build_opener(iptv.NoRedirect).open(request, timeout=PEER_TIMEOUT) as response:
         data = response.read(MAX_BLOB_BYTES + 1)
     if len(data) > MAX_BLOB_BYTES:
         raise ValueError("blob too large")

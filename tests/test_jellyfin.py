@@ -675,6 +675,7 @@ def test_shared_iptv_opens_only_one_provider_connection(monkeypatch):
             pass
 
     class Handler:
+        client_address = ("127.0.0.1", 0)
         headers = {"User-Agent": "Jellyfin"}
 
         def __init__(self):

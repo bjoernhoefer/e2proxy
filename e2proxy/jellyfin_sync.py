@@ -114,12 +114,7 @@ def _public(data):
             "last": dict(_state["last"])}
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
-_opener = urllib.request.build_opener(_NoRedirect)
+_opener = urllib.request.build_opener(iptv.NoRedirect)
 
 
 def _call(settings, method, path, limit=1 << 20):

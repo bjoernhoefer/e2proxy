@@ -797,7 +797,7 @@ function renderIptvModal() {{
   document.getElementById('sm-title').textContent = '📡 ' + (s.name || s.item);
   let rows = '';
   rows += _smRow(t('sm.channel'), _esc(s.name || s.item));
-  rows += _smRow(t('sm.source'), _esc((s.provider || '?') + ' · ' + s.kind));
+  rows += _smRow(t('sm.source'), _esc((s.provider || '?') + ' · ' + s.kind + (s.via ? ' · → ' + s.via : '')));
   rows += _smRow(t('sm.viewers'), (s.clients || []).length ? s.clients.map(_fmtClient).join('<br>') : '<span class="sm-client">–</span>');
   rows += _smRow(t('sm.data'), _esc(_fmtBytes(s.bytes)));
   rows += _smRow(t('sm.runtime'), _fmtDur(s.duration));

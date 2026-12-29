@@ -852,28 +852,6 @@ def has_provider_activity():
         return active or _refresh_status["running"]
 
 
-def _open_upstream(provider, entry, user_agent, range_header):
-    """Open a VOD file on the first working server of this node (see iptv_servers)."""
-    from e2proxy import iptv_servers, iptv_stream
-
-    path = _upstream_path(provider, entry)
-    try:
-        return iptv_servers.open_with_failover(provider, path, lambda url: iptv_stream.open_stream(
-            url, user_agent, method="GET", range_header=range_header))
-    except ValueError as error:
-        raise iptv_stream.StreamOpenError(str(error)) from None
-
-
-def _upstream_path(provider, entry):
-    return "/{}/{}/{}/{}.{}".format(
-        "movie" if entry.kind == "movie" else "series",
-        urllib.parse.quote(provider["username"], safe=""),
-        urllib.parse.quote(provider["password"], safe=""),
-        urllib.parse.quote(entry.item_id, safe=""),
-        urllib.parse.quote(entry.extension, safe=""),
-    )
-
-
 def _send_simple(handler, method, status, message, headers=()):
     body = message.encode("utf-8")
     handler.send_response(status)
@@ -930,6 +908,7 @@ def describe_item(provider_id, kind, item_id, series_id=""):
 
 
 def _proxy_file(handler, entry, record=True, source="Plex (plexfs)"):
+    """Stream one file with Range support; ``source=None`` serves a peer (no usage booking)."""
     provider = iptv.get_provider(entry.provider)
     if not provider:
         _send_simple(handler, "GET", 404, "Not found")
@@ -948,7 +927,7 @@ def _proxy_file(handler, entry, record=True, source="Plex (plexfs)"):
         _send_simple(handler, "GET", 503, "IPTV VOD stream limit reached",
                      (("Retry-After", "5"),))
         return
-    from e2proxy import iptv_pool, iptv_stream, usage
+    from e2proxy import iptv_pool, iptv_route, iptv_stream, usage
     connection, session = handler.connection, None
     try:
         lease = iptv_pool.acquire(provider, ("vod",) + key, entry.kind, entry.item_id,
@@ -960,14 +939,19 @@ def _proxy_file(handler, entry, record=True, source="Plex (plexfs)"):
         return
     try:
         try:
-            response = _open_upstream(provider, entry, handler.headers.get("User-Agent", "e2proxy"),
-                                      range_header)
+            response = iptv_route.open_upstream(
+                provider, entry.kind, entry.item_id, entry.extension,
+                handler.headers.get("User-Agent", "e2proxy"), range_header,
+                handler.client_address[0])
+            lease.via = getattr(response, "peer_id", "")
         except iptv_stream.StreamOpenError as error:
             iptv_pool.count(entry.provider, "provider_errors")
             status = error.status if error.status and 400 <= error.status < 600 else 502
             log.warning("IPTV VOD stream failed provider=%s kind=%s status=%s",
                         entry.provider, entry.kind, status, extra={"component": "iptv"})
-            _send_simple(handler, "GET", status, "IPTV stream unavailable")
+            routed = isinstance(error, iptv_route.RouteError)
+            _send_simple(handler, "GET", status, str(error) if routed else "IPTV stream unavailable",
+                         () if source or routed else iptv_route.status_headers(error.status))
             return
         try:
             size = _size_from_response(response)
@@ -993,11 +977,13 @@ def _proxy_file(handler, entry, record=True, source="Plex (plexfs)"):
             handler.send_header("Cache-Control", "no-store")
             handler.send_header("Connection", "close")
             handler.end_headers()
-            session = usage.begin_vod(entry.provider, entry.kind, entry.item_id, entry.series_id,
-                                      source=source, **usage.client_of(handler))
+            if source:
+                session = usage.begin_vod(entry.provider, entry.kind, entry.item_id, entry.series_id,
+                                          source=source, **usage.client_of(handler))
             while chunk := response.read1(64 * 1024):
                 handler.wfile.write(chunk)
-                usage.progress_vod(session, len(chunk))
+                if session:
+                    usage.progress_vod(session, len(chunk))
         except (BrokenPipeError, ConnectionResetError):
             pass
         except OSError as error:
@@ -1137,7 +1123,7 @@ def _probe_one(provider, kind, item_id, extension):
     token = _acquire(("probe",), None, 0)
     if token is None:
         return None
-    from e2proxy import iptv_pool, iptv_stream
+    from e2proxy import iptv_pool, iptv_route, iptv_stream
     try:
         lease = iptv_pool.acquire(provider, ("probe",), "probe", item_id, wait=0)
     except iptv_pool.LimitReached:
@@ -1146,8 +1132,8 @@ def _probe_one(provider, kind, item_id, extension):
     size = None
     failure = ""
     try:
-        entry = _File(provider["id"], kind, "", item_id, extension.lower(), 0, 0)
-        response = _open_upstream(provider, entry, "e2proxy", "bytes=0-0")
+        response = iptv_route.open_upstream(provider, kind, item_id, extension.lower(),
+                                            "e2proxy", "bytes=0-0")
         try:
             if not response.read(1):
                 failure = "empty"
@@ -1158,6 +1144,8 @@ def _probe_one(provider, kind, item_id, extension):
                     failure = "size"
         finally:
             response.close()
+    except iptv_route.RouteError:
+        return False  # says nothing about the file: skip the provider now, no backoff
     except (iptv_stream.StreamOpenError, OSError, http.client.HTTPException) as error:
         failure = (f"HTTP {error.status}" if isinstance(error, iptv_stream.StreamOpenError)
                    and error.status else "connection")

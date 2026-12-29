@@ -717,6 +717,8 @@ def check_iptv_playback():
         thread.join()
 
     class Handler:
+        client_address = ("127.0.0.1", 1)
+
         def __init__(self):
             self.wfile = io.BytesIO()
             self.status = None
@@ -1014,6 +1016,34 @@ def check_peer_relay():
         peer_relay._roles.clear()
 
 
+def check_iptv_route():
+    """The exit endpoint needs the token; a routed provider never falls back to direct access."""
+    from e2proxy import iptv_route, iptv_stream, node, peer_relay
+
+    try:
+        status = urllib.request.urlopen(
+            BASE + iptv_route.EXIT_PATH + "?provider=p&kind=live&item=1&extension=ts", timeout=5).status
+    except urllib.request.HTTPError as error:
+        status = error.code
+    assert status == 401, f"IPTV exit without token answered {status}"
+    provider = {"id": "selftest", "url": "http://127.0.0.1:9", "username": "u", "password": "p"}
+    with tempfile.TemporaryDirectory() as d, patch.object(node, "DATA_DIR", d), \
+         patch.dict(os.environ, {"E2PROXY_NODE_TOKEN": "s" * 40}), \
+         patch.object(iptv_stream, "open_stream") as direct:
+        node._cache.update(mtime=None, data=None)
+        node._write(node.validate({"id": "a", "iptv_routes": {"selftest": "b"},
+                                   "peers": [{"id": "b", "url": "http://127.0.0.1:9"}]}))
+        peer_relay._roles.clear()
+        try:
+            iptv_route.open_upstream(provider, "live", "1", "ts", "selftest")
+            raise AssertionError("unreachable exit site was ignored")
+        except iptv_route.RouteError:
+            pass
+        assert not direct.called, "routed provider was contacted directly"
+    node._cache.update(mtime=None, data=None)
+    peer_relay._roles.clear()
+
+
 def check_jellyfin_sync():
     from e2proxy import jellyfin_sync
     from e2proxy.extensions import Request
@@ -1106,7 +1136,8 @@ def run_checks():
               ("iptv-playback", check_iptv_playback), ("iptv-servers", check_iptv_servers),
               ("iptv-vod", check_iptv_vod), ("usage", check_usage), ("iptv-pool", check_iptv_pool),
               ("backup", check_backup), ("node", check_node),
-              ("sync", check_sync), ("peer-relay", check_peer_relay)]
+              ("sync", check_sync), ("peer-relay", check_peer_relay),
+              ("iptv-route", check_iptv_route)]
     failed = 0
     for name, fn in checks:
         try:

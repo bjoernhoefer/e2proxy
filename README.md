@@ -342,6 +342,29 @@ or with `iptv_relay` = `off`, a node behaves exactly like v9.7 (standalone-safe)
   `X-E2proxy-Client` of a shared relayed channel names only the first remote client, also in
   the usage statistics.
 
+### IPTV traffic through another site (v10.4)
+
+Some providers refuse data-centre addresses (seen as HTTP 511 on a cloud VM). Settings → Node →
+**IPTV traffic** selects per provider whether this node connects directly (default) or through a peer
+("exit site"), so the provider sees the peer's address. Stored locally in `node.json` as
+`iptv_routes` (`{"<provider id>": "<peer id>"}`), not synchronised: each site chooses for itself.
+
+- **Requirements:** peer configured with the shared token, role `iptv` or `both`, e2proxy ≥ 10.4, and the
+  same provider account there (config sync does this). The asking node sends only provider id, kind and
+  item id to `GET {peer}/api/node/iptv/exit`; URLs and passwords never cross the link.
+- **Scope:** live TV, movies/episodes (single Range passthrough) and size probes. The Xtream gateway
+  proxies a routed provider even with `delivery` = `redirect`. Catalogue and EPG downloads stay direct.
+- **No silent fallback:** if the exit site is down, too old or refuses, the stream fails with the reason
+  or continues with the next source of the favorite; the provider is never contacted directly.
+  A provider refusal at the exit keeps its original status in the log.
+- **No loops:** an exit always connects directly and refuses providers it routes elsewhere itself.
+  This is independent of `iptv_relay`: a site may fetch IPTV from the central node while that node leaves
+  through the site (the video then crosses the link twice; set `iptv_relay` = `off` there to avoid it).
+- **Limits and load:** the exit counts the provider connection; both nodes apply `max_connections`. An HD
+  channel needs about 5–8 Mbit/s download **and upload** at the exit site.
+- ⚠️ OFFEN: the exit site's upload bandwidth and Pi load with several routed streams are not measured; a
+  VPN as exit is not implemented.
+
 ### Media Management
 
 The main page's **Media Management** button opens **/iptv**:

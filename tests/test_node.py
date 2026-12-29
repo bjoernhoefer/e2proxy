@@ -60,6 +60,8 @@ def test_settings_roundtrip_token_is_write_only(server, node_dir):
     {"sites": {"wien": ["not-a-net"]}}, {"sites": {"wien": ["10.0.0.0/8"] * 33}},
     {"token": "short"}, {"token": "x" * 40 + "\n"},
     {"iptv_relay": "on"}, {"iptv_relay_fallback": "sat"}, {"iptv_relay": None},
+    {"iptv_routes": ["wien"]}, {"iptv_routes": {"p1": "Not a slug!"}}, {"iptv_routes": {"p/1": "wien"}},
+    {"iptv_routes": {"p1": "wien"}},  # no such peer
 ])
 def test_invalid_settings_rejected(server, node_dir, data):
     assert http(server + "/api/node/settings", "POST", data)[0] == 400
@@ -100,7 +102,7 @@ def test_info_requires_peer_token(server, node_dir, monkeypatch):
             status, body = error.code, None
         assert status == expected
     assert body["role"] == "both" and "version" in body and "token" not in body
-    assert node.MEDIA_SOURCE_CAPABILITY in body["capabilities"]
+    assert set(node.CAPABILITIES) == set(body["capabilities"])
 
 
 def test_peer_check_reports_status(server, node_dir, monkeypatch):
