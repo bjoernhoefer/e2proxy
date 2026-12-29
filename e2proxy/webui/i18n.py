@@ -25,7 +25,8 @@ I18N_JS = r"""
 const I18N = {
   en: {
     "layout.edit": "Customize page", "layout.done": "Done", "layout.reset": "Reset order",
-    "layout.up": "Move up", "layout.down": "Move down", "layout.box": "Box",
+    "layout.up": "Move up", "layout.down": "Move down",
+    "layout.left": "Move left", "layout.right": "Move right", "layout.box": "Box",
     "layout.channels": "Channels", "layout.player": "Player", "layout.details": "Channel details",
     "layout.storage_error": "Order could not be saved in this browser.",
     "hub.title": "Media Management", "hub.vod": "Movies & series",
@@ -450,7 +451,8 @@ const I18N = {
   },
   de: {
     "layout.edit": "Seite anpassen", "layout.done": "Fertig", "layout.reset": "Reihenfolge zurücksetzen",
-    "layout.up": "Nach oben", "layout.down": "Nach unten", "layout.box": "Box",
+    "layout.up": "Nach oben", "layout.down": "Nach unten",
+    "layout.left": "Nach links", "layout.right": "Nach rechts", "layout.box": "Box",
     "layout.channels": "Sender", "layout.player": "Player", "layout.details": "Senderdetails",
     "layout.storage_error": "Die Reihenfolge konnte in diesem Browser nicht gespeichert werden.",
     "hub.title": "Medien Management", "hub.vod": "Filme & Serien",

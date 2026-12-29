@@ -13,11 +13,12 @@ HEADER_CSS = """
   .media-dialog button,.media-dialog input:not([type=checkbox]),.media-dialog select{min-height:44px}
   .media-workspace-content a.btn{display:inline-flex;align-items:center}
   .header-right .theme-toggle{min-width:44px}
+  .layout-toolbar .btn,.layout-controls .btn{min-width:44px;min-height:44px}
 }
 @media(max-width:700px){
-  .header{padding:12px 16px}
-  .header-right{min-width:0;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
-  .header-right>.layout-toolbar{flex-wrap:nowrap;flex-shrink:0}
+  .header{padding:12px 16px;flex-wrap:wrap;gap:8px}
+  .header-right{min-width:0;flex-wrap:wrap;gap:6px}
+  .header-right .btn,.header-right .select{padding-left:8px;padding-right:8px}
   .tab-panel>.card{overflow-x:auto}
   .help-card{min-width:0;overflow-x:auto;overflow-wrap:anywhere}
 }
@@ -28,6 +29,7 @@ LAYOUT_CSS = HEADER_CSS + """
   flex-wrap:wrap;margin:0 0 12px}
 .layout-toolbar [hidden]{display:none!important}
 .layout-status{color:var(--red);font-size:11px}
+.layout-status:empty{margin-left:-8px}
 .layout-controls{float:right;display:flex;gap:6px;margin:-4px 0 8px 8px}
 .layout-controls .btn:disabled{opacity:.4;cursor:default}
 .help-grid>.layout-toolbar{grid-column:1/-1}
@@ -90,11 +92,12 @@ document.addEventListener('DOMContentLoaded', function() {
     }
     function byIdHas(el) { return cards.includes(el); }
     function visible(card) {
-      return !(document.body.dataset.role === 'sat' && card.classList.contains('role-iptv')) &&
+      return !card.hidden && !(document.body.dataset.role === 'sat' && card.classList.contains('role-iptv')) &&
         !(document.body.dataset.role === 'iptv' && card.classList.contains('role-sat'));
     }
     function label(key, fallback) {
-      const value = typeof t === 'function' ? t(key) : key;
+      let value = key;
+      try { if (typeof t === 'function') value = t(key); } catch (error) { /* localStorage blocked */ }
       return value === key ? fallback : value;
     }
     function arrange(order) {
@@ -129,6 +132,10 @@ document.addEventListener('DOMContentLoaded', function() {
         const old = card.querySelector(':scope > .layout-controls');
         if (old) old.remove();
       });
+      const sideBySide = ordered.length > 1 &&
+        ordered[0].getBoundingClientRect().top === ordered[1].getBoundingClientRect().top;
+      const directions = sideBySide ? [['up', 'left', -1, '←'], ['down', 'right', 1, '→']] :
+        [['up', 'up', -1, '↑'], ['down', 'down', 1, '↓']];
       ordered.forEach((card, index) => {
         const old = card.querySelector(':scope > .layout-controls');
         if (old) old.remove();
@@ -138,11 +145,11 @@ document.addEventListener('DOMContentLoaded', function() {
         const heading = card.querySelector('.card-title, .help-card-title, h2');
         const name = card.dataset.layoutLabel ? label(card.dataset.layoutLabel, 'Box') :
           heading ? heading.textContent.trim() : label('layout.box', 'Box');
-        for (const [direction, offset, symbol] of [['up', -1, '↑'], ['down', 1, '↓']]) {
+        for (const [direction, text, offset, symbol] of directions) {
           const button = document.createElement('button');
           button.type = 'button'; button.className = 'btn'; button.textContent = symbol;
           button.disabled = index + offset < 0 || index + offset >= ordered.length;
-          button.setAttribute('aria-label', label('layout.' + direction, direction) + ': ' + name);
+          button.setAttribute('aria-label', label('layout.' + text, text) + ': ' + name);
           button.addEventListener('click', () => {
             const next = current(), active = next.filter(visible), at = active.indexOf(card), other = at + offset;
             if (other < 0 || other >= active.length) return;
@@ -168,6 +175,8 @@ document.addEventListener('DOMContentLoaded', function() {
     edit.addEventListener('click', () => { editing = !editing; render(); });
     reset.addEventListener('click', () => { arrange(defaults); save(); });
     render();
+    const observer = new MutationObserver(() => { if (editing) render(); });
+    cards.forEach(card => observer.observe(card, {attributes: true, attributeFilter: ['hidden']}));
   }
 });
 </script>
