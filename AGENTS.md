@@ -95,6 +95,7 @@ switching tabs must not visibly shift the shared header or navigation.
 | Health | `/api/health` answers < 1.5 s without touching receivers | `tests/test_http.py`, selftest `health`, image HEALTHCHECK |
 | Selftest isolation | synthetic selftest checks never alter the installation's persistent data | `tests/test_http.py`, container selftest |
 | WebUI | every page renders; all inline JS parses; no undefined handlers | `tests/test_webui.py` (node), `--selfcheck`, selftest `ui`/`webui-selfcheck` |
+| Card layout | home, media management, settings tabs and Help allow browser-local reordering and reset without changing application configuration; moving the home player never reconnects it | `tests/test_webui.py`, selftest `ui` |
 | Transcoding | ffmpeg with libx264 + aac works in the image | selftest `transcode` |
 | Tuner sharing | a tuner is freed only by its last user; stale epochs ignored | `tests/test_core.py` |
 | Receiver roles | Stream/Record receiver preferred for its task, one per role, fallback → rest; legacy `default` flag migrated + removed; locked receiver never streams live, only records as last resort | `tests/test_core.py`, `tests/test_http.py`, `tests/test_webui.py` (node click test) |
@@ -134,6 +135,7 @@ switching tabs must not visibly shift the shared header or navigation.
 | Manual promotion | push pause is build-only, explicit dispatch overrides it; prebuilt OCI index and both configs match full main SHA and branch before Pi deploy, no layers; operator verifies Azure without token-backed coordination | `tests/test_deploy.py`, `tests/test_release_image.py` |
 
 ### Resource profile
+- Card customization runs only in the browser and stores short per-page order lists in localStorage; it adds no server worker or persistent server data.
 - Unified TV: bounded in-memory policy resolution, paginated channel/source views and existing stream pools; no permanent availability polling or new transcoder. Proxy delivery adds network traffic on the traversed gateway/peer links; direct IPTV delivery cannot be measured or stopped locally. Online XMLTV uses bounded streamed refreshes and a cache, not network work when opening the editor.
 - Idle: ~110 MB RSS · Peak: + ~80–150 MB per transcoding ffmpeg (estimate – ⚠️ OFFEN: measure on the Pi) (passthrough: ~5 MB + ≤ 24 MB jitter buffer per stream)
 - OpenWebif list diagnostics hash the already-buffered response once and add one log line per client list request; no per-client cache, persistent state or background thread (health probes log at DEBUG).

@@ -6,8 +6,6 @@ from e2proxy.webui.page_media_js import MEDIA_JS
 
 CSS = """
 .media-workspace-content{margin-top:16px}
-.media-workspace-content button,.media-workspace-content select,.media-workspace-content input{min-height:44px}
-.media-workspace-content a.btn{min-height:44px;display:inline-flex;align-items:center}
 .media-workspace-content button:focus-visible,.media-workspace-content a:focus-visible,
 .media-workspace-content input:focus-visible,.media-workspace-content select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .media-workspace-content input:not([type=checkbox]),.media-workspace-content select{
@@ -38,27 +36,28 @@ CSS = """
 dialog.media-dialog{margin:auto;max-height:90vh;width:min(650px,calc(100% - 24px));overflow:auto;
  background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:16px}
 dialog.media-dialog::backdrop{background:#0009}
-.media-dialog button,.media-dialog input,.media-dialog select{min-height:44px;max-width:100%}
+.media-dialog button,.media-dialog input,.media-dialog select{max-width:100%}
 .media-dialog input,.media-dialog select{background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:8px}
 .media-dialog label{display:block;font-size:12px;margin:9px 0}
 .media-dialog label input:not([type=checkbox]),.media-dialog label select{display:block;width:100%;margin-top:4px}
 .media-dialog [hidden]{display:none!important}
 .media-dialog .media-checkbox{display:flex}
 .media-dialog .media-checkbox input{min-width:24px}
-@media(max-width:700px){.media-grid{display:block}.media-detail{margin-top:12px}
- body.media-detail-open #media-list-panel{display:none}body.media-detail-open .media-detail{margin-top:0}
+@media(max-width:700px){.media-grid{display:flex;flex-direction:column}
+ body.media-detail-open #media-list-panel{display:none}
  .media-back{display:inline-block!important}}
 """
 
 BODY = """
 <div class="header"><a class="logo" href="/">e2<span>proxy</span></a>
- <div class="header-right"><a class="btn" href="/" data-i18n="nav.mainpage">Main page</a>
+ <div class="header-right"><a class="btn" href="/" data-i18n="nav.mainpage">← Main page</a>
+ <a class="btn" href="/settings" data-i18n="nav.settings">Settings</a>
  <button class="theme-toggle" id="theme-toggle-btn" onclick="toggleTheme()" aria-label="Theme" data-i18n-aria="media.theme">☀</button></div></div>
 __NAV__
 <main class="media-workspace-content">
  <section id="workspace-tv">
-  <div class="media-grid">
-   <div id="media-list-panel" class="media-box">
+  <div class="media-grid layout-region" id="tv-layout">
+   <div id="media-list-panel" class="media-box layout-card" data-layout-label="layout.channels">
     <div class="media-toolbar"><input id="media-query" type="search" placeholder="Search" data-i18n-ph="common.search" aria-label="Search" data-i18n-aria="common.search">
       <select id="media-bouquet" aria-label="Bouquet" data-i18n-aria="media.bouquet"><option value="" data-i18n="media.all">All channels</option></select></div>
     <div class="media-actions"><button class="btn" id="media-add" data-i18n="media.add">Add channel</button>
@@ -67,7 +66,7 @@ __NAV__
     <div class="media-actions"><button class="btn" id="media-prev" data-i18n="media.previous">Previous</button>
       <button class="btn" id="media-next" data-i18n="media.next">Next</button></div>
    </div>
-   <div id="media-detail" class="media-box media-detail" hidden>
+   <div id="media-detail" class="media-box media-detail layout-card" data-layout-label="layout.details" hidden>
     <button class="btn media-back" id="media-back" style="display:none" data-i18n="media.back">Back to channels</button>
     <h2 id="media-detail-title"></h2>
     <div class="media-detail-tabs" role="tablist">
@@ -106,18 +105,22 @@ __NAV__
    </div>
   </div>
  </section>
- <section id="workspace-sources" class="media-box" hidden>
+ <section id="workspace-sources" hidden>
+  <div class="card">
   <h2 data-i18n="media.sources">Sources</h2>
   <p class="media-hint" data-i18n="media.source_hint">Provider and delivery settings remain in the existing editor. Receiver configuration remains in Settings.</p>
   <div class="media-actions"><a class="btn role-iptv" href="/iptv?tab=settings" data-i18n="media.provider_settings">Provider &amp; delivery settings</a>
    <a class="btn role-sat" href="/settings" data-i18n="media.receiver_settings">Receiver settings</a></div>
   <p class="media-hint" data-i18n="media.delivery_hint">Direct delivery cannot observe provider failures or stream duration, or control failover after redirect. Proxy delivery retains control.</p>
+  </div>
+  <div class="card">
   <h2 data-i18n="media.feeds">Online EPG feeds</h2><div id="feed-rows"></div>
   <div class="media-actions"><button class="btn" id="feed-add" data-i18n="media.add_feed">Add feed</button>
    <button class="btn btn-primary" id="feed-save" data-i18n="common.save">Save</button></div>
   <p id="feed-status" class="media-error" role="alert"></p>
+  </div>
  </section>
- <section id="workspace-rules" class="media-box" hidden>__RULES__</section>
+ <section id="workspace-rules" hidden>__RULES__</section>
 </main>
 <dialog id="picker-dialog" class="media-dialog"><h2 data-i18n="media.pick_source">Choose a source</h2>
  <p class="media-hint" data-i18n="media.picker_hint">Browse favorites or choose a provider and bouquet. Search covers all sources.</p>

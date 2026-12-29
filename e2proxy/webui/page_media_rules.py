@@ -1,15 +1,20 @@
 """Rules editor embedded in the media workspace."""
 
 RULES_HTML = """
+<div class="card">
 <h2 data-i18n="media.rules">Rules</h2>
 <p class="media-hint" data-i18n="media.rule_hint">Hard profile permissions are applied before site ordering.</p>
 <div id="policy-list"></div>
 <div class="media-actions"><button class="btn" id="policy-add" data-i18n="media.add_policy" disabled>Add policy</button></div>
+</div>
+<div class="card">
 <h2 data-i18n="media.profile_mapping">Profile policies</h2><div id="profile-mappings"></div>
 <div class="media-actions"><a class="btn" href="/settings#dp-table" data-i18n="media.profile_edit">Edit device profiles</a></div>
+</div>
+<div class="card">
 <h2 data-i18n="media.site_mapping">Site policies</h2><div id="site-mappings"></div>
-<div class="media-actions"><button class="btn btn-primary" id="rules-save" data-i18n="common.save" disabled>Save</button></div>
-<p id="rules-status" class="media-error" role="alert"></p>
+</div>
+<div class="card">
 <h2 data-i18n="media.simulate">Simulate</h2>
 <label><span data-i18n="media.sim_channel">Channel ID</span><input id="sim-channel" list="sim-channels"></label>
 <datalist id="sim-channels"></datalist>
@@ -17,6 +22,9 @@ RULES_HTML = """
 <label><span data-i18n="media.sim_ip">Client IP</span><input id="sim-ip"></label>
 <button class="btn" id="sim-run" data-i18n="media.simulate">Simulate</button>
 <div id="sim-result" role="status"></div>
+</div>
+<div class="media-actions"><button class="btn btn-primary" id="rules-save" data-i18n="common.save" disabled>Save</button></div>
+<p id="rules-status" class="media-error" role="alert"></p>
 """
 
 RULES_JS = r"""

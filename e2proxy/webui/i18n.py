@@ -24,6 +24,10 @@ I18N_JS = r"""
 <script>
 const I18N = {
   en: {
+    "layout.edit": "Customize page", "layout.done": "Done", "layout.reset": "Reset order",
+    "layout.up": "Move up", "layout.down": "Move down", "layout.box": "Box",
+    "layout.channels": "Channels", "layout.player": "Player", "layout.details": "Channel details",
+    "layout.storage_error": "Order could not be saved in this browser.",
     "hub.title": "Media Management", "hub.vod": "Movies & series",
     "hub.channels": "TV channels & favorites", "hub.settings": "Providers & settings",
     "hub.logos": "Logos & EPG", "set.logos_moved": "Channel logos and EPG links are managed on the IPTV page:",
@@ -445,6 +449,10 @@ const I18N = {
     "comp.profile_quality": "Quality (H.265 medium, ~65% smaller)",
   },
   de: {
+    "layout.edit": "Seite anpassen", "layout.done": "Fertig", "layout.reset": "Reihenfolge zurücksetzen",
+    "layout.up": "Nach oben", "layout.down": "Nach unten", "layout.box": "Box",
+    "layout.channels": "Sender", "layout.player": "Player", "layout.details": "Senderdetails",
+    "layout.storage_error": "Die Reihenfolge konnte in diesem Browser nicht gespeichert werden.",
     "hub.title": "Medien Management", "hub.vod": "Filme & Serien",
     "hub.channels": "TV-Sender & Favoriten", "hub.settings": "Anbieter & Einstellungen",
     "hub.logos": "Logos & EPG", "set.logos_moved": "Senderlogos und EPG-Verknüpfungen werden auf der IPTV-Seite verwaltet:",

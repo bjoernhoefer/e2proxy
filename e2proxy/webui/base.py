@@ -1,5 +1,6 @@
 """WebUI: base stylesheet and the shared page shell."""
 from e2proxy.webui.i18n import I18N_JS
+from e2proxy.webui.layout import LAYOUT_CSS, LAYOUT_JS
 
 CSS_BASE = """
 @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Inter:wght@300;400;500&display=swap');
@@ -56,7 +57,7 @@ def html_page(title, body, head_extra=""):
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>e2proxy · {title}</title>
 <script>(function(){{var t=localStorage.getItem('e2proxy-theme');if(t==='light')document.documentElement.setAttribute('data-theme','light');}})();</script>
-<style>{CSS_BASE}{head_extra}</style>
+<style>{CSS_BASE}{head_extra}{LAYOUT_CSS}</style>
 {I18N_JS}
 </head>
 <body data-role="{_role()}">
@@ -109,6 +110,7 @@ function toggleTheme() {{
   checkEpg();
 }})();
 </script>
+{LAYOUT_JS}
 </body>
 </html>"""
 

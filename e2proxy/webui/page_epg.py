@@ -2,6 +2,7 @@
 from e2proxy.config import get_proxy_host, get_proxy_port
 from e2proxy.webui.i18n import I18N_JS
 from e2proxy.webui.base import CSS_BASE
+from e2proxy.webui.layout import HEADER_CSS
 from e2proxy.recorder import is_enabled as recorder_enabled
 from e2proxy.recorder import ui as recorder_ui
 
@@ -14,15 +15,17 @@ def build_epg_browser():
 
     css = """
 /* EPG Browser */
-.epg-wrap{display:flex;flex-direction:column;height:100vh;overflow:hidden;background:var(--bg);}
-.epg-toolbar{background:var(--surface);border-bottom:1px solid var(--border);padding:10px 16px;display:flex;align-items:center;gap:12px;flex-shrink:0;z-index:10;}
-.epg-title{font-family:'JetBrains Mono',monospace;font-weight:700;font-size:13px;color:var(--accent2);margin-right:8px;}
+.epg-wrap{display:flex;flex-direction:column;height:calc(100vh - 85px);min-height:200px;margin:12px;overflow:hidden;background:var(--bg);border:1px solid var(--border);border-radius:8px;}
+.epg-toolbar{background:var(--surface);border-bottom:1px solid var(--border);padding:10px 16px;display:flex;align-items:center;gap:12px;flex-shrink:0;z-index:10;overflow-x:auto;}
+.epg-toolbar>*{flex-shrink:0;}
+.epg-title{font-family:'JetBrains Mono',monospace;font-weight:700;font-size:13px;color:var(--accent2);margin-right:8px;white-space:nowrap;}
 .epg-day-btn{font-family:'JetBrains Mono',monospace;font-size:10px;padding:4px 10px;border-radius:4px;border:1px solid var(--border);background:none;color:var(--muted);cursor:pointer;transition:all 0.15s;}
 .epg-day-btn.active{background:var(--accent);border-color:var(--accent);color:white;}
 .epg-search{background:var(--surface2);border:1px solid var(--border);color:var(--text);padding:5px 10px;border-radius:5px;font-size:11px;font-family:'JetBrains Mono',monospace;outline:none;width:200px;}
 .epg-search:focus{border-color:var(--accent);}
 .epg-now-btn{font-family:'JetBrains Mono',monospace;font-size:10px;padding:4px 10px;border-radius:4px;border:1px solid var(--accent);background:none;color:var(--accent2);cursor:pointer;}
 .epg-main{flex:1;overflow:hidden;display:flex;flex-direction:column;}
+@media(max-width:700px),(pointer:coarse){.epg-wrap{height:calc(100vh - 93px);}}
 /* Einziger Scroll-Container */
 .epg-scroll-wrap{flex:1;overflow:auto;position:relative;}
 .epg-scroll-wrap::-webkit-scrollbar{height:5px;width:5px;}
@@ -66,8 +69,8 @@ def build_epg_browser():
 <div class="header">
   <a class="logo" href="/" style="text-decoration:none">e2<span>proxy</span></a>
   <div class="header-right">
-    <a class="btn" href="/settings">⚙ <span data-i18n="nav.settings">Settings</span></a>
     <a class="btn" href="/" data-i18n="nav.mainpage">← Main page</a>
+    <a class="btn" href="/settings" data-i18n="nav.settings">Settings</a>
   </div>
 </div>
 
@@ -378,6 +381,7 @@ loadEpg();
 <style>
 *{{box-sizing:border-box;margin:0;padding:0;}}
 {CSS_BASE}
+{HEADER_CSS}
 html,body{{height:100%;overflow:hidden;}}
 {css}
 {recorder_ui.EPG_CSS}

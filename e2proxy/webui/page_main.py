@@ -145,8 +145,8 @@ def build_web_ui(channels):
 .sm-key{font-family:'JetBrains Mono',monospace;font-size:10px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);width:120px;flex-shrink:0;padding-top:1px;}
 .sm-val{color:var(--text);flex:1;word-break:break-word;}
 .sm-foot{padding:12px 18px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;}
-.main{display:flex;flex:1;overflow:hidden;height:calc(100vh - 80px);}
-.sidebar{width:320px;flex-shrink:0;display:flex;flex-direction:column;border-right:1px solid var(--border);overflow:hidden;}
+.main{display:flex;flex:1;overflow:hidden;height:calc(100vh - 80px);gap:12px;padding:12px;}
+.sidebar{width:320px;flex-shrink:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--surface);}
 .search-bar{padding:10px 12px;border-bottom:1px solid var(--border);background:var(--surface);}
 .search-input{width:100%;background:var(--surface2);border:1px solid var(--border);color:var(--text);padding:7px 10px;border-radius:5px;font-size:12px;outline:none;}
 .search-input:focus{border-color:var(--accent);}
@@ -174,7 +174,7 @@ def build_web_ui(channels):
 .btn-favorite:disabled{color:var(--accent);cursor:default;}
 .btn-play:hover{background:var(--accent);border-color:var(--accent);}
 .btn-copy:hover{background:var(--surface2);border-color:var(--accent);}
-.player-area{flex:1;display:flex;flex-direction:column;background:var(--bg);overflow:hidden;}
+.player-area{flex:1;display:flex;flex-direction:column;background:var(--bg);overflow:hidden;border:1px solid var(--border);border-radius:8px;}
 .player-header{background:var(--surface);border-bottom:1px solid var(--border);padding:9px 16px;display:flex;align-items:center;gap:10px;min-height:44px;}
 .now-playing{font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--accent2);}
 .now-playing.idle{color:var(--muted);}
@@ -188,7 +188,7 @@ video{width:100%;height:100%;object-fit:contain;}
 .spinner{width:32px;height:32px;border:3px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin 0.8s linear infinite;}
 @keyframes spin{to{transform:rotate(360deg);}}
 .loading-text{font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--muted);}
-@media(max-width:700px){.main{flex-direction:column;height:auto;}.sidebar{width:100%;height:50vh;border-right:none;border-bottom:1px solid var(--border);}.player-area{height:50vh;}.ch-actions{opacity:1;}}
+@media(max-width:700px){.main{flex-direction:column;height:auto;}.sidebar{width:100%;height:50vh;}.player-area{height:50vh;flex:0 0 50vh;}.ch-actions{opacity:1;}}
 """
 
     body = f"""
@@ -224,8 +224,8 @@ video{width:100%;height:100%;object-fit:contain;}
   </div>
 </div>
 
-<div class="main">
-  <div class="sidebar">
+<div class="main layout-region" id="home-layout" data-layout-toolbar=".header-right">
+  <div class="sidebar layout-card" id="home-channels" data-layout-label="layout.channels">
     <div class="search-bar">
       <input class="search-input" id="search" type="text" data-i18n-ph="common.search" placeholder="Search channels…" oninput="filterChannels(this.value)" autocomplete="off">
       <div class="stats" id="stats"><span id="favorite-count">{total}</span> <span data-i18n="browse.favorite_count">Favoriten</span></div>
@@ -236,7 +236,7 @@ video{width:100%;height:100%;object-fit:contain;}
     </div>
   </div>
 
-  <div class="player-area">
+  <div class="player-area layout-card" id="home-player" data-layout-label="layout.player">
     <div class="player-header">
       <span class="now-playing idle" id="now-playing" data-i18n="main.select_channel">Select a channel…</span>
       <div class="player-controls">
