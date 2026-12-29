@@ -165,6 +165,10 @@ async function run() {
         !tv.querySelector('#workspace-rules > .layout-toolbar'))
       throw Error('media cards missing customization');
     tv.querySelector('#workspace-tv > .layout-toolbar button').click();
+    if (!tv.querySelector('#media-list-panel .layout-controls button:nth-child(2)').disabled)
+      throw Error('TV list can move past the hidden details');
+    tv.querySelector('#media-detail').hidden = false;
+    await new Promise(resolve => setTimeout(resolve, 0));
     tv.querySelector('#media-list-panel .layout-controls button:nth-child(2)').click();
     if (tv.querySelector('#media-detail').style.order !== '0')
       throw Error('TV boxes did not move');
