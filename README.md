@@ -580,19 +580,43 @@ credentials, optional expiry and connection limit; at most 12 per provider) with
 - **Mixed versions:** older nodes keep using the first access and ignore the others; saving a provider
   *there* drops its renewals. Update all nodes before the first switch.
 
-#### Duplicate search between providers (v11.0)
+#### Move to a new provider / backup connection (v11.2)
 
-**Find duplicates** looks up every selected channel, movie and series of the old provider in the imported
-catalogue of the new one. Only a single, identical title is preselected; several hits, similar titles
-(ignoring country prefix, quality tag and accents) and manual search are left to the user. After the
-import of a provider without own selection, its row offers renewal or duplicate search.
+Both start on the row of the provider that has the entries today and look up every selected channel, movie
+and series in the imported catalogue of another provider. Only a single, identical title is preselected;
+several hits, similar titles (ignoring country prefix, quality tag and accents) and manual search are left to
+the user. After the import of a provider without own selection, its row offers renewal or this search.
 
-Movies and series move to the new provider, including folders and display names; series are matched by
-season and episode number and stay unchanged if the new provider has none of the selected episodes. Channels
-get the new source first with the old one as reserve (default), are replaced, or keep their first source.
-Changing the first source can make Plex/Jellyfin list the channel anew. At most 1000 entries per run, with a
-backup before the change. The station option does not apply to movies and series; they always move. *New source
-already attached* means the channel already has the found station as one of its sources.
+| Choice | Effect |
+|--------|--------|
+| **Move to the new provider** | The entries use only the new provider. |
+| **Move …, keep the old one as backup** | The new provider becomes the main one, the old one steps in. |
+| **Stay …, add the other one as backup** | Nothing moves; the other provider steps in. |
+
+The choice applies to channels, movies and series alike. Moves include folders and display names; series are
+matched by season and episode number and stay unchanged if the new provider has none of the selected episodes.
+Changing the first source of a channel can make Plex/Jellyfin list it anew. At most 1000 entries per run, with
+a backup before the change. *New source already attached* means the channel already has the found station as
+one of its sources.
+
+**When the backup steps in:** the main provider's connection limit is reached (e2proxy's limit per provider or
+the account limit), it answers with an error, or it cannot be reached. Each provider has its own connections, so
+two titles can play at once over two one-connection accounts. The next start tries the main provider again. A
+running or paused film stays with the provider it started on; in mid-film e2proxy only changes if both files
+have the same size, otherwise the player has to start again. If both refuse, the main provider's answer is
+reported. Limits:
+
+- Movies and series with a backup always flow through this node, even if the Xtream gateway is set to direct
+  redirects, because a redirected player could not change over. This costs the node's bandwidth.
+- Plex (`/iptv/plexfs/`) uses the backup only when its file has the known size of the main file.
+- A connection used by another device outside e2proxy is noticed only when the provider refuses.
+- Movies and series show their backup in the selection list and can drop it there. Backups are synchronized;
+  update all nodes to v11.2 before setting any, older nodes would discard them.
+
+**Compare** (next to each match) plays both files side by side: movies with a common position, series with
+the first episode both have, channels live. **Wrong match** clears the choice. It needs one connection per
+provider; if a side is refused, the dialog names the reason. Browsers cannot play every format (e.g. some
+MKV/HEVC files), which says nothing about the match.
 
 **Search by hand** searches the new provider's catalogue and lists the results below the row; click one to choose it.
 
@@ -1214,7 +1238,7 @@ Static analysis has limits — it finds missing functions and broken syntax, not
 |----------|--------|-------------|
 | `/api/iptv/providers/access` | POST/DELETE | Add/change or remove a dated access of a provider |
 | `/api/iptv/providers/adopt/preview`, `/api/iptv/providers/adopt` | POST | Compare with / take over an existing provider as renewal |
-| `/api/iptv/duplicates`, `/api/iptv/duplicates/apply` | POST | Find and move selected entries between providers |
+| `/api/iptv/duplicates`, `/api/iptv/duplicates/apply` | POST | Find selected entries at another provider; `live_action` `replace` moves, `reserve` moves and keeps the old one as backup, `add` only sets the backup |
 | `/api/iptv/duplicates/undo` | GET, POST | Latest move / take it back (`{"id": …}`) |
 | `/api/iptv/duplicates/hint?provider=…` | GET | Providers that may match a newly imported one |
 
@@ -1223,7 +1247,8 @@ Static analysis has limits — it finds missing functions and broken syntax, not
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/iptv/plex` | GET | Providers, selected media with per-title delivery counts/errors/check time, stream limit, pending size probes and refresh status |
-| `/api/iptv/plex/settings` | POST | `{"max_streams": 1–8, "section_id": "…"}` – provider connection limit and optional Plex library ID |
+| `/api/iptv/plex/backup` | POST | Remove the backup connection of a title `{"provider_id", "kind": "movie"&#124;"series", "id"}` |
+| `/api/iptv/plex/settings` | POST | `{"max_streams": 1–8, "section_id": "…"}` – connection limit per provider and optional Plex library ID |
 | `/api/iptv/plex/movie` | POST | Select or remove an imported movie |
 | `/api/iptv/plex/series?provider=…&id=…` | GET | Load bounded provider season/episode details |
 | `/api/iptv/plex/name` | POST | Set a display name `{"provider_id", "kind": "movie"&#124;"series", "id", "name"}`; empty name restores the provider title |

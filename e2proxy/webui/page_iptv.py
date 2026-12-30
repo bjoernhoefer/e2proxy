@@ -24,7 +24,7 @@ def build_iptv_ui():
     <p class="hint"><span data-i18n="vod.tree">Virtual Plex directory</span>: <code id="vod-tree">/iptv/plexfs/</code></p>
     <p class="hint" data-i18n="vod.mount_hint">Mount this URL with rclone (http backend) read-only and add its Movies and TV folders to Plex libraries. Files appear once their size is known.</p>
     <p class="hint"><span data-i18n="vod.pending">Files waiting for size check</span>: <b id="vod-pending">0</b> · <span data-i18n="vod.active">Active provider streams</span>: <b id="vod-active">0</b></p>
-    <label for="vod-streams" data-i18n="vod.max_streams">Concurrent provider connections (VOD)</label>
+    <label for="vod-streams" data-i18n="vod.max_streams">Concurrent connections per provider (VOD)</label>
     <input id="vod-streams" type="number" min="1" max="8" step="1" value="1">
     <label for="vod-section" data-i18n="vod.section">Plex library section ID (optional)</label>
     <input id="vod-section" type="text" inputmode="numeric" maxlength="20">
@@ -171,6 +171,26 @@ async function editSelected(item, button) {
     $('vod-selection-status').textContent = '';
   } catch (error) { $('vod-selection-status').textContent = error.message; }
   finally { button.disabled = false; }
+}
+function backupLine(row, item, mediaKind) {
+  if (!item.backup) return;
+  const line = document.createElement('div');
+  line.className = 'delivery-status';
+  line.append(text(t('vod.backup') + ': ' + item.backup + ' '));
+  const remove = document.createElement('button');
+  remove.className = 'btn';
+  remove.textContent = t('vod.backup_remove');
+  remove.addEventListener('click', async () => {
+    remove.disabled = true;
+    try {
+      await post('/api/iptv/plex/backup', {provider_id:item.provider_id, id:item.id, kind:mediaKind});
+      item.backup = '';
+      line.remove();
+    } catch (error) { $('vod-selection-status').textContent = error.message; }
+    finally { remove.disabled = false; }
+  });
+  line.append(remove);
+  row.append(line);
 }
 async function removeSelected(item, mediaKind, button) {
   if (!confirm(t('vod.remove_confirm') + ' ' + item.name)) return;
@@ -391,6 +411,7 @@ function refreshSelected() {
     row.className = 'selected-row';
     row.textContent = '🎬 ' + item.name + ' · ' + item.provider_name;
     deliveryStatus(row, item);
+    backupLine(row, item, 'movie');
     displayNameEditor(row, item, 'movie');
     selectionActions(row, item, 'movie');
     root.append(row);
@@ -403,6 +424,7 @@ function refreshSelected() {
       item.episodes.length + ' ' + t('vod.episodes');
     row.textContent = '📺 ' + item.name + ' · ' + item.provider_name + ' · ' + rule;
     deliveryStatus(row, item);
+    backupLine(row, item, 'series');
     displayNameEditor(row, item, 'series');
     selectionActions(row, item, 'series');
     root.append(row);

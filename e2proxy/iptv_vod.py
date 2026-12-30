@@ -22,7 +22,7 @@ import uuid
 from contextlib import closing
 from email.utils import formatdate
 
-from e2proxy import central_catalog, extensions, iptv, iptv_catalog, jellyfin_sync
+from e2proxy import central_catalog, extensions, iptv, iptv_backup, iptv_catalog, jellyfin_sync
 from e2proxy.logs import log
 
 MAX_SERIES_INFO = 4 * 1024 * 1024
@@ -30,6 +30,7 @@ MAX_EPISODES = 5000
 MAX_EXPORT_FILES = 50000
 MAX_STREAMS_LIMIT = 8
 SLOT_GRACE_SECONDS = 3.0
+FAILOVER_WAIT_SECONDS = 0.5  # another title keeps the main provider busy: use the backup soon
 PROBE_RETRY_SECONDS = 600  # failed probes (often: account connection busy) retry after this
 # A failed probe waits as long as it has been failing (≈ doubling), capped at one day:
 # on a one-connection account every probe blocks the provider slot for minutes.
@@ -83,6 +84,7 @@ def _db():
     db.execute("""CREATE TABLE IF NOT EXISTS gateway_ids (
         provider TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT NOT NULL, origin TEXT NOT NULL,
         PRIMARY KEY(provider,kind,item_id))""")
+    iptv_backup.create_tables(db)
     db.execute("""CREATE TABLE IF NOT EXISTS vod_folders (
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS vod_memberships (
@@ -458,6 +460,7 @@ def get_state(req):
                       """SELECT s.provider,s.series_id,s.name,d.name,s.mode,s.seasons,s.episodes
                          FROM series_rules s """ + _SERIES_NAME_JOIN +
                       " ORDER BY COALESCE(d.name,s.name)")]
+        backups = iptv_backup.all_links(db)
         pending = db.execute(f"""SELECT COUNT(*) FROM ({_SELECTED_SQL}) AS s
                                 WHERE s.size IS NULL OR s.size <= 0"""
                              ).fetchone()[0]
@@ -484,6 +487,10 @@ def get_state(req):
                 delivery["failures"].append({"error": error, "count": count})
             if checked:
                 delivery["checked"] = max(delivery["checked"] or 0, checked)
+    for kind, titles in (("movie", movies), ("series", series)):
+        for title in titles:
+            backup = backups.get((kind, title["provider_id"], title["id"]))
+            title["backup"] = providers.get(backup["provider"], {}).get("name", "") if backup else ""
     for movie in movies:
         movie["provider_name"] = providers.get(movie["provider_id"], {}).get("name", "")
         movie["delivery"] = deliveries.get((movie["provider_id"], "movie", movie["id"]))
@@ -600,7 +607,7 @@ def select_movie(req):
             else:
                 db.execute("DELETE FROM movies WHERE provider=? AND item_id=?",
                            (provider_id, item_id))
-                for table in ("display_names", "gateway_ids"):
+                for table in ("display_names", "gateway_ids", "backups"):
                     db.execute(f"DELETE FROM {table} WHERE provider=? AND kind='movie' AND item_id=?",
                                (provider_id, item_id))
                 db.execute("""DELETE FROM vod_memberships WHERE provider=? AND item_id=?
@@ -677,7 +684,7 @@ def select_series(req):
             with closing(_db()) as db, db:
                 db.execute("DELETE FROM series_rules WHERE provider=? AND series_id=?",
                            (provider_id, series_id))
-                for table in ("display_names", "gateway_ids"):
+                for table in ("display_names", "gateway_ids", "backups"):
                     db.execute(f"DELETE FROM {table} WHERE provider=? AND kind='series' AND item_id=?",
                                (provider_id, series_id))
                 db.execute("DELETE FROM episodes WHERE provider=? AND series_id=?",
@@ -866,8 +873,8 @@ def _shutdown(connection):
         pass
 
 
-def _acquire(key, connection, wait):
-    """Take a provider connection slot; never queue longer than ``wait`` seconds.
+def _acquire(key, connection, wait, provider=None):
+    """Take a connection slot of ``provider``; never queue longer than ``wait`` seconds.
 
     A new reader of the same file pre-empts the older one: rclone/Plex seek by
     abandoning a range request and opening another, which must not be refused
@@ -876,7 +883,8 @@ def _acquire(key, connection, wait):
     deadline = time.monotonic() + wait
     token = object()
     with _slot_cond:
-        while len(_active_streams) >= _stream_limit():
+        while sum(provider is None or len(other) < 3 or other[0] == provider
+                  for other, _ in _active_streams.values()) >= _stream_limit():
             for other_key, other_connection in list(_active_streams.values()):
                 if other_key == key and other_connection is not None:
                     _shutdown(other_connection)
@@ -957,10 +965,117 @@ def describe_item(provider_id, kind, item_id, series_id=""):
     return {"id": item_id, "name": row[0] if row else "", "episode": episode}
 
 
-def _proxy_file(handler, entry, record=True, source="Plex (plexfs)"):
-    """Stream one file with Range support; ``source=None`` serves a peer (no usage booking)."""
+class _Refused(Exception):
+    """One provider could not serve the file; nothing was sent to the client yet."""
+
+    def __init__(self, status, message, headers=(), final=False):
+        super().__init__(message)
+        self.status, self.message, self.headers, self.final = status, message, headers, final
+
+
+def _open_file(handler, entry, range_header, wait, peer):
+    """Open one provider: (response, lease, slot token) or ``_Refused``."""
+    from e2proxy import iptv_pool, iptv_route, iptv_stream
+
     provider = iptv.get_provider(entry.provider)
     if not provider:
+        raise _Refused(404, "Not found")
+    key, connection = (entry.provider, entry.kind, entry.item_id), handler.connection
+    token = _acquire(key, connection, wait, entry.provider)
+    if token is None:
+        log.info("IPTV VOD stream refused: provider connection limit reached provider=%s",
+                 entry.provider, extra={"component": "iptv"})
+        raise _Refused(503, "IPTV VOD stream limit reached", (("Retry-After", "5"),))
+    lease = None
+    try:
+        lease = iptv_pool.acquire(provider, ("vod",) + key, entry.kind, entry.item_id,
+                                  consumer=iptv_pool.consumer_from(handler),
+                                  wait=wait, cancel=lambda: _shutdown(connection))
+        response = iptv_route.open_upstream(
+            provider, entry.kind, entry.item_id, entry.extension,
+            handler.headers.get("User-Agent", "e2proxy"), range_header,
+            handler.client_address[0])
+        lease.via = getattr(response, "peer_id", "")
+        return response, lease, token
+    except BaseException as error:
+        if lease:
+            lease.release()
+        _release(token)
+        if isinstance(error, iptv_pool.LimitReached):
+            raise _Refused(503, str(error), (("Retry-After", "5"),)) from None
+        if not isinstance(error, iptv_stream.StreamOpenError):
+            raise
+        iptv_pool.count(entry.provider, "provider_errors")
+        status = error.status if error.status and 400 <= error.status < 600 else 502
+        log.warning("IPTV VOD stream failed provider=%s kind=%s status=%s",
+                    entry.provider, entry.kind, status, extra={"component": "iptv"})
+        routed = isinstance(error, iptv_route.RouteError)
+        raise _Refused(status, str(error) if routed else "IPTV stream unavailable",
+                       () if not peer or routed else iptv_route.status_headers(error.status or 502),
+                       final=status == 416) from None
+
+
+def _reading(entry):
+    with _slot_cond:
+        return any(key == (entry.provider, entry.kind, entry.item_id)
+                   for key, _ in _active_streams.values())
+
+
+def _open_any(handler, entry, range_header, failover, peer):
+    """Open the main provider or, when it refuses, the backup of this title.
+
+    A seek must continue in the same file: another provider may only take over in the
+    middle when its file has the same size.
+    """
+    from_start = not range_header or bool(re.fullmatch(r"bytes=0-\d*", range_header))
+    client = handler.client_address[0]
+    backup, size = iptv_backup.resolve(entry) if failover else (None, 0)
+    current, current_size = iptv_backup.remembered(client, entry, from_start) if backup else (None, 0)
+    candidates = [item for item in (entry, backup) if item]
+    if backup and current == backup.provider:
+        candidates.reverse()
+    first = None
+    for index, item in enumerate(candidates):
+        last = index == len(candidates) - 1
+        wait = (SLOT_GRACE_SECONDS if last or item.provider == current or _reading(item)
+                else FAILOVER_WAIT_SECONDS)
+        try:
+            response, lease, token = _open_file(handler, item, range_header, wait, peer)
+        except _Refused as error:
+            first = first or error
+            if error.final:
+                break
+            continue
+        found = _size_from_response(response)
+        problem = ""
+        if not from_start and response.status == 200:
+            # Forwarding the full body for an offset request would corrupt seeks.
+            log.warning("IPTV VOD provider ignored Range provider=%s", item.provider,
+                        extra={"component": "iptv"})
+            problem = "Provider does not support byte ranges"
+        elif item.provider != (current or entry.provider) and (not from_start or entry.size):
+            if not found or found != (current_size or size):
+                log.info("IPTV VOD backup not used, the file differs provider=%s", item.provider,
+                         extra={"component": "iptv"})
+                problem = "The backup connection has a different file"
+        if problem:
+            response.close()
+            lease.release()
+            _release(token)
+            first = first or _Refused(502, problem)
+            continue
+        if backup:
+            iptv_backup.remember(client, entry, item.provider, found)
+            if item is backup and item.provider != current:
+                log.info("IPTV VOD served by the backup connection kind=%s item=%s provider=%s",
+                         entry.kind, entry.item_id, item.provider, extra={"component": "iptv"})
+        return item, response, lease, token, found
+    raise first
+
+
+def _proxy_file(handler, entry, record=True, source="Plex (plexfs)", failover=True):
+    """Stream one file with Range support; ``source=None`` serves a peer (no usage booking)."""
+    if not iptv.get_provider(entry.provider):
         _send_simple(handler, "GET", 404, "Not found")
         return
     range_header = handler.headers.get("Range")
@@ -969,54 +1084,21 @@ def _proxy_file(handler, entry, record=True, source="Plex (plexfs)"):
         _send_simple(handler, "GET", 416, "Only a single byte range is supported",
                      (("Content-Range", f"bytes */{entry.size}"),) if entry.size else ())
         return
-    key = (entry.provider, entry.kind, entry.item_id)
-    token = _acquire(key, handler.connection, SLOT_GRACE_SECONDS)
-    if token is None:
-        log.info("IPTV VOD stream refused: provider connection limit reached",
-                 extra={"component": "iptv"})
-        _send_simple(handler, "GET", 503, "IPTV VOD stream limit reached",
-                     (("Retry-After", "5"),))
-        return
-    from e2proxy import iptv_pool, iptv_route, iptv_stream, usage
-    connection, session = handler.connection, None
+    from e2proxy import usage
     try:
-        lease = iptv_pool.acquire(provider, ("vod",) + key, entry.kind, entry.item_id,
-                                  consumer=iptv_pool.consumer_from(handler),
-                                  wait=SLOT_GRACE_SECONDS, cancel=lambda: _shutdown(connection))
-    except iptv_pool.LimitReached as error:
-        _release(token)
-        _send_simple(handler, "GET", 503, str(error), (("Retry-After", "5"),))
+        served, response, lease, token, size = _open_any(
+            handler, entry, range_header, failover and source is not None, source is None)
+    except _Refused as error:
+        _send_simple(handler, "GET", error.status, error.message, error.headers)
         return
+    session = None
     try:
         try:
-            response = iptv_route.open_upstream(
-                provider, entry.kind, entry.item_id, entry.extension,
-                handler.headers.get("User-Agent", "e2proxy"), range_header,
-                handler.client_address[0])
-            lease.via = getattr(response, "peer_id", "")
-        except iptv_stream.StreamOpenError as error:
-            iptv_pool.count(entry.provider, "provider_errors")
-            status = error.status if error.status and 400 <= error.status < 600 else 502
-            log.warning("IPTV VOD stream failed provider=%s kind=%s status=%s",
-                        entry.provider, entry.kind, status, extra={"component": "iptv"})
-            routed = isinstance(error, iptv_route.RouteError)
-            _send_simple(handler, "GET", status, str(error) if routed else "IPTV stream unavailable",
-                         () if source or routed else iptv_route.status_headers(error.status or 502))
-            return
-        try:
-            size = _size_from_response(response)
-            if record and size is not None and size != entry.size:
+            if record and served is entry and size is not None and size != entry.size:
                 _record_size(entry.provider, entry.kind, entry.item_id, size)
-            if (range_header and response.status == 200 and
-                    not re.fullmatch(r"bytes=0-\d*", range_header)):
-                # Forwarding the full body for an offset request would corrupt seeks.
-                log.warning("IPTV VOD provider ignored Range provider=%s", entry.provider,
-                            extra={"component": "iptv"})
-                _send_simple(handler, "GET", 502, "Provider does not support byte ranges")
-                return
             handler.send_response(response.status)
             handler.send_header("Content-Type",
-                                _CONTENT_TYPES.get(entry.extension, "application/octet-stream"))
+                                _CONTENT_TYPES.get(served.extension, "application/octet-stream"))
             for header in ("Content-Length", "Content-Range"):
                 value = response.headers.get(header)
                 if value and "\r" not in value and "\n" not in value:
@@ -1038,7 +1120,7 @@ def _proxy_file(handler, entry, record=True, source="Plex (plexfs)"):
             pass
         except OSError as error:
             log.info("IPTV VOD client disconnected provider=%s error=%s",
-                     entry.provider, type(error).__name__, extra={"component": "iptv"})
+                     served.provider, type(error).__name__, extra={"component": "iptv"})
         finally:
             response.close()
     finally:
@@ -1160,7 +1242,7 @@ def serve_preview(handler, params):
         return
     series_id = arg("series") if _id(arg("series")) else ""
     _proxy_file(handler, _File(provider_id, kind, series_id, item_id, extension, 0, 0),
-                record=False, source="WebUI preview")
+                record=False, source="WebUI preview", failover=False)
 
 
 def _record_probe(provider_id, kind, item_id, error):
@@ -1174,7 +1256,7 @@ def _probe_one(provider, kind, item_id, extension):
 
     Returns None when no local slot is free, otherwise whether the provider answered.
     """
-    token = _acquire(("probe",), None, 0)
+    token = _acquire((provider["id"], "probe", item_id), None, 0, provider["id"])
     if token is None:
         return None
     from e2proxy import iptv_pool, iptv_route, iptv_stream
@@ -1240,7 +1322,8 @@ def _probe_pending():
                 continue
             answered = _probe_one(provider, kind, item_id, extension)
             if answered is None:
-                return found  # playback takes priority; the next wake retries
+                refused.add(provider_id)  # playback takes priority; the next wake retries
+                continue
             if answered:
                 found += 1
             else:
@@ -1325,6 +1408,7 @@ def _cleanup_legacy_export():
 
 def _refresh_series(provider, series_id):
     """Load a selected series again and add episodes its rule now covers."""
+    iptv_backup.refresh(provider["id"], series_id)
     details = _load_series(provider, series_id)
     with closing(_db()) as db:
         rule = db.execute("""SELECT mode,seasons,episodes FROM series_rules

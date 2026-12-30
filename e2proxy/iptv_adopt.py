@@ -203,13 +203,14 @@ def _move_vod(db, source_id, target_id):
     # A series that both entries had selected keeps the target's rule and episodes only.
     db.execute("""DELETE FROM episodes WHERE provider=? AND series_id IN
                   (SELECT series_id FROM series_rules WHERE provider=?)""", (source_id, target_id))
-    from e2proxy import iptv_vod
+    from e2proxy import iptv_backup, iptv_vod
 
     for kind, table, column in (("movie", "movies", "item_id"), ("series", "series_rules", "series_id")):
         for (ident,) in db.execute(f"""SELECT {column} FROM {table} WHERE provider=? AND {column} NOT IN
                 (SELECT {column} FROM {table} WHERE provider=?)""", (source_id, target_id)).fetchall():
             iptv_vod.carry_origin(db, kind, (source_id, ident), (target_id, ident))
     db.execute("DELETE FROM gateway_ids WHERE provider=?", (source_id,))
+    iptv_backup.rename_provider(db, source_id, target_id)
     for table in _VOD_TABLES:
         count = db.execute(f"UPDATE OR IGNORE {table} SET provider=? WHERE provider=?",
                            (target_id, source_id)).rowcount

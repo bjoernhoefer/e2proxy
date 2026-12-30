@@ -515,7 +515,7 @@ def _vod_name(name, ident):
 
 
 def vod_export():
-    from e2proxy import iptv_vod
+    from e2proxy import iptv_backup, iptv_vod
     items = {}
     with closing(iptv_vod._db()) as db:
         db.execute("BEGIN")
@@ -526,6 +526,7 @@ def vod_export():
         display = {row[:3]: row[3] for row in db.execute("SELECT kind,provider,item_id,name FROM display_names")}
         origins = {row[:3]: json.loads(row[3]) for row in db.execute(
             "SELECT kind,provider,item_id,origin FROM gateway_ids")}
+        backups = iptv_backup.all_links(db)
         members = {}
         for folder, provider, ident in db.execute("SELECT folder_id,provider,item_id FROM vod_memberships"):
             members.setdefault((kinds.get(folder), provider, ident), []).append(folder)
@@ -533,7 +534,8 @@ def vod_export():
         def common(kind, provider, ident):
             key = (kind, provider, ident)
             return {"display": display.get(key, ""), "folders": sorted(members.get(key, [])),
-                    **({"gateway": origins[key]} if key in origins else {})}
+                    **({"gateway": origins[key]} if key in origins else {}),
+                    **({"backup": backups[key]} if key in backups else {})}
 
         for provider, ident, name, extension in db.execute("SELECT provider,item_id,name,extension FROM movies"):
             items[f"movie/{provider}/{ident}"] = {
@@ -562,9 +564,13 @@ def _valid_origin(value):
 
 
 def _valid_vod_item(kind, value):
+    from e2proxy import iptv_backup
+
     if not isinstance(value, dict) or not _text(value.get("name")):
         return False
     if "gateway" in value and not _valid_origin(value["gateway"]):
+        return False
+    if "backup" in value and not iptv_backup.valid(kind, value["backup"]):
         return False
     display, folders = value.get("display"), value.get("folders")
     if (not isinstance(display, str) or len(display) > 200
@@ -607,16 +613,17 @@ def vod_join(item_id, local, remote):
     else:
         merged.update(mode="custom", seasons=sorted({*local["seasons"], *remote["seasons"]}),
                       episodes=sorted({*local["episodes"], *remote["episodes"]}))
-    origins = [value["gateway"] for value in (local, remote) if value.get("gateway")]
-    if origins:
-        merged["gateway"] = max(origins, key=lambda origin: json.dumps(origin, sort_keys=True))
+    for field in ("gateway", "backup"):
+        known = [value[field] for value in (local, remote) if value.get(field)]
+        if known:
+            merged[field] = max(known, key=lambda entry: json.dumps(entry, sort_keys=True))
     return (merged, len(displays) > 1) if _valid_vod_item(kind, merged) else None
 
 
 def _remove_vod(db, kind, provider, ident):
     table, column, _ = _VOD_KINDS[kind]
     db.execute(f"DELETE FROM {table} WHERE provider=? AND {column}=?", (provider, ident))
-    for table in ("display_names", "gateway_ids"):
+    for table in ("display_names", "gateway_ids", "backups"):
         db.execute(f"DELETE FROM {table} WHERE provider=? AND kind=? AND item_id=?", (provider, kind, ident))
     if kind == "series":
         db.execute("DELETE FROM episodes WHERE provider=? AND series_id=?", (provider, ident))
@@ -624,6 +631,8 @@ def _remove_vod(db, kind, provider, ident):
 
 def _store_vod(db, kind, provider, ident, value):
     """Write one selection; True when its episodes have to be loaded."""
+    from e2proxy import iptv_backup
+
     load = False
     if kind == "movie":
         db.execute("INSERT OR REPLACE INTO movies VALUES (?,?,?,?)",
@@ -652,6 +661,8 @@ def _store_vod(db, kind, provider, ident, value):
     if value.get("gateway"):
         db.execute("INSERT INTO gateway_ids VALUES (?,?,?,?)",
                    (provider, kind, ident, json.dumps(value["gateway"], separators=(",", ":"))))
+    if iptv_backup.put(db, kind, provider, ident, value.get("backup")) and value.get("backup"):
+        load = load or kind == "series"
     return load
 
 

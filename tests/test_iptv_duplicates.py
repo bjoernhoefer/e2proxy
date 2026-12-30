@@ -1,11 +1,12 @@
 """Duplicate search between two providers and moving the found selections."""
 import json
+import re
 import shutil
 import subprocess
 
 import pytest
 
-from e2proxy import (extensions, favorites, iptv, iptv_adopt, iptv_catalog, iptv_duplicates, iptv_undo, iptv_vod,
+from e2proxy import (extensions, favorites, iptv, iptv_adopt, iptv_backup, iptv_catalog, iptv_duplicates, iptv_undo, iptv_vod,
                      sync_domains, unified_channels, xtream_gateway)
 from test_iptv_access import call, catalogue, data, provider, store, vod  # noqa: F401
 
@@ -214,7 +215,8 @@ def test_invalid_synced_identity_is_refused(vendors):
         assert sync_domains.vod_apply({key: {**value, "gateway": origin}}) == [key]
 
 
-TABLES = ("movies", "series_rules", "episodes", "display_names", "vod_memberships", "gateway_ids")
+TABLES = ("movies", "series_rules", "episodes", "display_names", "vod_memberships", "gateway_ids",
+          "backups")
 
 
 def state(folder):
@@ -264,7 +266,7 @@ def test_undo_splits_merged_channels(vendors):
 
 def test_undo_keeps_later_edits(vendors):
     move(("live", "1", "71"), ("live", "2", "72"), ("movies", "10", "90"), ("movies", "12", "91"),
-         ("series", "20", "80"), live_action="add")
+         ("series", "20", "80"), live_action="reserve")
     channels = favorites.load_favorites()
     channels[0]["name"] = "Renamed"
     channels[1]["sources"] = []
@@ -281,6 +283,33 @@ def test_undo_keeps_later_edits(vendors):
     assert vod("SELECT provider,item_id FROM movies") == [("old", "10")]
     assert vod("SELECT provider,item_id,name FROM display_names") == [("old", "10", "Neuer Titel")]
     assert vod("SELECT provider,series_id FROM series_rules") == [("new", "80")]
+
+
+def links():
+    return {key: value["id"] for key, value in iptv_backup.all_links(iptv_vod._db()).items()}
+
+
+def test_backup_connection_moves_nothing(vendors):
+    before = {table: vod(f"SELECT * FROM {table}") for table in TABLES[:-1]}
+    result = move(("movies", "10", "90"), ("series", "20", "80"), live_action="add")
+    assert result["moved"] == {"live": 0, "movies": 1, "series": 1}
+    assert result["episodes_missing"] == 1
+    assert {table: vod(f"SELECT * FROM {table}") for table in TABLES[:-1]} == before
+    assert links() == {("movie", "old", "10"): "90", ("series", "old", "20"): "80"}
+    rows = {row["id"]: row for row in call("POST", "/api/iptv/duplicates", PAIR)[0]["items"]}
+    assert rows["10"]["linked"] == ["90"] and rows["12"]["linked"] == []
+    vod("DELETE FROM backups WHERE kind='movie'")  # removed by hand: undo leaves it
+    result = undo()[0]
+    assert result["restored"]["series"] == 1 and result["skipped"] == ["Mein Film"] and links() == {}
+
+
+def test_move_can_keep_the_old_provider_as_backup(vendors):
+    move(("movies", "10", "90"), ("series", "20", "80"), live_action="reserve")
+    assert links() == {("movie", "new", "90"): "10", ("series", "new", "80"): "20"}
+    assert ("old", "20", 1, 1, "e1", "mkv") in vod(
+        "SELECT provider,series_id,season,episode,episode_id,extension FROM backup_episodes")
+    move(("movies", "90", "10"), source="new", target="old", live_action="replace")
+    assert ("movie", "old", "10") not in links()  # an account is never its own backup
 
 
 def test_failed_undo_changes_nothing_and_can_be_repeated(vendors, monkeypatch):
@@ -314,6 +343,16 @@ const base = entry('one', [row('base', 'active', ''), row('next', 'planned', '20
 const zero = {total:0, same:0, renamed:0, missing:0};
 window.confirm = () => true;
 window.fetch = async (url, options) => {
+  if (url.startsWith('/stream?') || url.startsWith('/iptv/preview?')) {
+    window.probed = [...(window.probed || []), url];
+    return {ok:!url.includes('two'), status:503};
+  }
+  if (url.startsWith('/api/iptv/plex/series?')) {
+    const other = url.includes('two') ? 'n' : 'o';
+    return {ok:true, json:async () => ({ok:true, seasons:[{number:1, episodes:[
+      ...(other === 'o' ? [{id:'o1', season:1, episode:1, extension:'mkv'}] : []),
+      {id:other + '2', season:1, episode:2, extension:'mkv'}]}]})};
+  }
   const body = options && options.body ? JSON.parse(options.body) : null;
   if (body) window.posts.push([url, body]);
   let data = {ok:true, items:[], more:false};
@@ -389,6 +428,20 @@ const last = url => window.posts.filter(p => p[0] === url).slice(-1)[0][1];
   await new Promise(resolve => setTimeout(resolve, 400));
   await press(line, '<i>Film</i> · Kino (9)');
   checks.push(film.value === '9');
+  const compare = async label => { await press(line, 'Compare'); await new Promise(r => setTimeout(r, 300));
+    const box = Array.from(document.querySelectorAll('dialog[open]')).pop(), said = box.textContent;
+    await press(box, label); return said; };
+  const said = await compare('Correct match');
+  checks.push(said.includes('cannot play the format') && said.includes('(HTTP 503)') && said.includes('<i>Film</i>'),
+    ['one&kind=movie&id=2', 'two&kind=movie&id=9'].every(p => window.probed.some(u => u.endsWith(p))),
+    film.value === '9');
+  await compare('Wrong match');
+  checks.push(film.value === '' && !!Array.from(dialog().querySelectorAll('button')).find(b => b.textContent === 'Apply 1 selected'));
+  film.value = '9'; film.dispatchEvent(new Event('change'));
+  const sides = [{provider:'one', id:'5'}, {provider:'two', id:'6'}];
+  const episodes = await accComparePair({kind:'series'}, sides), live = await accComparePair({kind:'live'}, sides);
+  checks.push(episodes[0].includes('id=o2') && episodes[1].includes('id=n2') && episodes.note === 'Season 1, episode 2',
+    live[1].includes('ref=iptv%3Atwo%3A6') && live[1].includes('exact=1'));
   await press(dialog(), 'Apply 2 selected'); await tick();
   const applied = last('/api/iptv/duplicates/apply');
   checks.push(applied.items.map(i => i.kind + i.id + i.new_id).join() === 'live17,movies29',
@@ -399,6 +452,14 @@ const last = url => window.posts.filter(p => p[0] === url).slice(-1)[0][1];
     dialog().textContent.includes('Undone: 1 stations, 0 films') && dialog().textContent.includes('as they are: Film'),
     !Array.from(dialog().querySelectorAll('.acc-row')).some(r => !r.hidden));
   await press(dialog(), 'Close');
+  for (const [label, action] of [['Move to a new provider …', 'replace'], ['Set up a backup connection …', 'add']]) {
+    await press(document.querySelectorAll('#iptv-providers > details')[0], label);
+    await press(dialog(), 'Apply 1 selected'); await tick();
+    const sent = last('/api/iptv/duplicates/apply');
+    checks.push(sent.live_action === action && sent.source === 'one' && sent.provider === 'two',
+      dialog().textContent.includes(action === 'add' ? 'Backup connection added: 1 stations' : 'Moved: 1 stations'));
+    await press(dialog(), 'Close');
+  }
   await press(document.querySelectorAll('#iptv-providers > details')[1], 'Keep separate');
   await loadIptv(); await tick();
   checks.push(!document.querySelector('.acc-hint'));
@@ -420,6 +481,6 @@ def test_renewal_and_duplicate_dialogs_in_browser(monkeypatch, tmp_path):
     result = subprocess.run(
         [browser, "--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
          "--host-resolver-rules=MAP * ~NOTFOUND", f"--user-data-dir={tmp_path / 'chrome'}",
-         "--virtual-time-budget=8000", "--dump-dom", page.as_uri()],
+         "--virtual-time-budget=15000", "--dump-dom", page.as_uri()],
         capture_output=True, text=True, timeout=60)
-    assert f'data-ui-result="{",".join(["true"] * 25)}"' in result.stdout, str(__import__("re").findall(r"data-ui-(?:result|error)=.{0,300}", result.stdout)[:2])
+    assert f'data-ui-result="{",".join(["true"] * 35)}"' in result.stdout, str(re.findall(r"data-ui-(?:result|error)=.{0,300}", result.stdout)[:2])
