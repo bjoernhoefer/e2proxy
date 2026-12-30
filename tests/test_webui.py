@@ -1603,7 +1603,17 @@ const noProviders = routes();
 nodeProviders = [{id: 'p1', name: '<Try>'}, {id: 'p2', name: 'Two'}]; nodeRoutes = {p1: 'vm'}; nodeRenderRoutes();
 const missing = routes();
 nodeSetRoute(0, 'pc'); nodeSetRoute(1, ''); nodeRenderRoutes();
-console.log(JSON.stringify({parsed: parsed, noProviders, missing, routed: routes(), edited: nodeParse(), lists: listsBefore, sum, checked,
+global.centralError = data => data.reason + ' ' + data.node;
+const catHidden = els['cat-card'].style.display;
+const cat = {ok: true, mode: 'auto', self: 'wien', owner: 'vm', candidates: ['vm'], surplus: 4, providers: [
+  {id: 'p1', name: '<P>', known: true, counts: {live: 2}}, {id: 'p2', name: 'Zwei', known: true, counts: {}}]};
+catRender(cat);
+const catAuto = els['cat-mode'].innerHTML, catStatus = els['cat-status'].innerHTML, catButton = els['cat-prune'].style.display;
+catRender({...cat, providers: [], surplus: 0, reason: 'central_unreachable'});
+const catError = els['cat-status'].innerHTML;
+catRender({...cat, candidates: []});
+const catGone = els['cat-card'].style.display;
+console.log(JSON.stringify({catHidden, catAuto, catStatus, catPrune: catButton, catError, catGone, parsed: parsed, noProviders, missing, routed: routes(), edited: nodeParse(), lists: listsBefore, sum, checked,
                             clear: els['node-clear'].style.display,
                             site: els['node-client-site'].textContent, mode: els['sync-mode-row'].style.display,
                             peers: els['sync-peer-table'].innerHTML, conflicts: els['sync-conflict-table'].innerHTML}));
@@ -1619,7 +1629,12 @@ console.log(JSON.stringify({parsed: parsed, noProviders, missing, routed: routes
         {"id": "vm2", "site": "azure", "url": "http://h2"}],  # configured order survives the grouping
         "sites": {"pc": ["192.168.188.0/24", "10.203.10.2/32"]},
         "sync": True, "sync_mode": "seed", "local_profiles": ["Pi", "TV"],
-        "iptv_relay": "auto", "iptv_relay_fallback": "local"}
+        "iptv_relay": "auto", "iptv_relay_fallback": "local", "iptv_catalog": "auto"}
+    assert out["catHidden"] == "none" and out["catGone"] == "none"
+    assert "currently: vm" in out["catAuto"] and '<option value="peer:vm">vm' in out["catAuto"]
+    assert "&lt;P&gt;: 2 channels" in out["catStatus"] and "Zwei: –" in out["catStatus"]
+    assert "4 old entries" in out["catStatus"] and out["catPrune"] == ""
+    assert out["catError"] == "<div>⚠️ central_unreachable vm</div>"
     assert out["lists"].count('class="provider-row"') == 3 and "<details" in out["lists"] and " open" not in out["lists"]
     assert out["checked"].startswith("⚠️ azure") and "timeout" in out["checked"] and "iptv" in out["checked"]
     assert "10.203.20.1:8888" in out["lists"] and "2 networks" in out["lists"]

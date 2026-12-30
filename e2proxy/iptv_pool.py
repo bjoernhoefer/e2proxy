@@ -191,7 +191,8 @@ def _refresh_account(provider):
     except Exception as exc:  # noqa: BLE001 - metrics must never fail
         details, error = {}, type(exc).__name__
     with _cond:
-        _accounts[provider["id"]] = {"checked": int(time.time()), "error": error,
+        _accounts[provider["id"]] = {"login": provider["username"],
+                                     "checked": int(time.time()), "error": error,
                                      **{k: details[k] for k in ("max_connections", "active_connections",
                                                                 "status") if k in details}}
         _account_refresh.discard(provider["id"])
@@ -201,13 +202,15 @@ def _account(provider, refresh):
     """Cached player_api connection counters; refreshed in the background."""
     with _cond:
         cached = _accounts.get(provider["id"])
+        if cached and cached.get("login") != provider.get("username"):
+            cached = None  # a renewal took over; its counters are different
         stale = not cached or time.time() - cached["checked"] > ACCOUNT_TTL
         if refresh and stale and provider["id"] not in _account_refresh and \
                 all(provider.get(k) for k in ("url", "username", "password")):
             _account_refresh.add(provider["id"])
             threading.Thread(target=_refresh_account, args=(provider,), daemon=True,
                              name="iptv-account").start()
-        return dict(cached) if cached else {}
+        return {k: v for k, v in cached.items() if k != "login"} if cached else {}
 
 
 def snapshot(refresh_accounts=False):

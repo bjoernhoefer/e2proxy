@@ -92,7 +92,7 @@ function option(select, value, label) { const o=element('option','',label); o.va
 async function request(url, options) {
  const r=await fetch(url,options); let data;
  try { data=await r.json(); } catch (_) { throw new Error(t('media.error')); }
- if(!r.ok || data.ok===false) { const e=new Error(data.error||data.message||t('media.error')); e.status=r.status; e.data=data; throw e; }
+ if(!r.ok || data.ok===false) { const e=new Error(centralError(data)||data.error||data.message||t('media.error')); e.status=r.status; e.data=data; throw e; }
  return data;
 }
 function post(url,data) { return request(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}); }

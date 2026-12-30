@@ -155,6 +155,10 @@ def browse_bouquets(req):
     for provider in iptv.get_providers() if source != "sat" else ():
         response = iptv_catalog.live_bouquets(extensions.Request(
             "GET", "", {"id": provider["id"]}, {}, req.client_ip))
+        if isinstance(response, tuple):
+            if response[0].get("reason") in ("central_empty", "central_provider_missing"):
+                continue  # this provider has nothing to browse yet, the others do
+            return response
         for bouquet in response["bouquets"]:
             bouquets.append({"source": "iptv", "provider": provider["id"],
                              "provider_name": provider["name"], **bouquet})
@@ -187,8 +191,7 @@ def browse_bouquet(req):
 
 @extensions.route("GET", "/api/channel-search")
 def search_channels(req):
-    from contextlib import closing
-    from e2proxy import iptv, iptv_catalog
+    from e2proxy import central_catalog, iptv, iptv_catalog
 
     query = req.arg("q").strip()
     if not query or len(query) > 100:
@@ -207,14 +210,10 @@ def search_channels(req):
     items = sat[offset:offset + 51]
     ids = [p["id"] for p in iptv.get_providers()] if source != "sat" else []
     if len(items) < 51 and ids:
-        search = iptv_catalog._normalize(query).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        placeholders = ",".join("?" for _ in ids)
-        with closing(iptv_catalog._db()) as db:
-            rows = db.execute(f"""SELECT provider,item_id,name,category FROM items
-                WHERE kind='live' AND provider IN ({placeholders}) AND search LIKE ? ESCAPE '\\'
-                ORDER BY search,provider,item_id LIMIT ? OFFSET ?""",
-                              (*ids, "%" + search + "%", 51 - len(items),
-                               max(0, offset - len(sat)))).fetchall()
+        try:
+            rows = iptv_catalog.search_live(ids, query, 51 - len(items), max(0, offset - len(sat)))
+        except central_catalog.CentralError as error:
+            return error.response()
         items.extend({"ref": f"iptv:{provider}:{ident}", "name": name, "bouquet": category}
                      for provider, ident, name, category in rows)
     return {"ok": True, "items": items[:50], "more": len(items) > 50}

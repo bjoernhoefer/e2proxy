@@ -27,7 +27,8 @@ from e2proxy.paths import DATA_DIR
 ROLES = ("sat", "iptv", "both")
 MEDIA_SOURCE_CAPABILITY = "media_source_v1"
 IPTV_EXIT_CAPABILITY = "iptv_exit_v1"
-CAPABILITIES = (MEDIA_SOURCE_CAPABILITY, IPTV_EXIT_CAPABILITY)
+CATALOG_CAPABILITY = "catalog_v1"
+CAPABILITIES = (MEDIA_SOURCE_CAPABILITY, IPTV_EXIT_CAPABILITY, CATALOG_CAPABILITY)
 MAX_PEERS = 16
 MAX_SITES = 16
 MAX_NETWORKS = 32
@@ -57,6 +58,7 @@ def _defaults():
     return {"id": _default_id(), "site": "", "role": "both", "peers": [], "sites": {}, "token": "",
             "sync": False, "sync_mode": "join", "local_profiles": [],
             "iptv_relay": "auto", "iptv_relay_fallback": "local",
+            "iptv_catalog": "auto",  # auto | own | peer:<id>
             "iptv_routes": {}}  # provider id -> peer id; missing = direct
 
 
@@ -124,6 +126,10 @@ def validate(data, current=None):
     iptv_fallback = data.get("iptv_relay_fallback", current.get("iptv_relay_fallback", "local"))
     if iptv_fallback not in IPTV_RELAY_FALLBACKS:
         raise ValueError("Invalid IPTV relay fallback")
+    catalog = data.get("iptv_catalog", current.get("iptv_catalog", "auto"))
+    if catalog not in ("auto", "own") and not (
+            isinstance(catalog, str) and catalog.startswith("peer:") and _SLUG.fullmatch(catalog[5:])):
+        raise ValueError("Invalid catalogue node")
     routes = data.get("iptv_routes", current.get("iptv_routes", {}))
     if not isinstance(routes, dict) or len(routes) > MAX_IPTV_ROUTES or not all(
             isinstance(peer_id, str) and _PROVIDER.fullmatch(provider)
@@ -146,6 +152,7 @@ def validate(data, current=None):
     result.update(id=node_id, site=site, role=role, peers=clean_peers, sites=clean_sites,
                   sync=sync, sync_mode=sync_mode, local_profiles=clean_profiles,
                   iptv_relay=iptv_relay, iptv_relay_fallback=iptv_fallback,
+                  iptv_catalog=catalog,
                   iptv_routes={provider: peer for provider, peer in routes.items() if peer})
     return result
 
@@ -250,11 +257,13 @@ def authorized(headers):
 
 
 def identity():
+    from e2proxy import central_catalog
     from e2proxy.version import INTERNAL_VERSION, VERSION
     data = settings()
     return {"id": data["id"], "site": data["site"], "role": data["role"],
             "version": VERSION, "internal_version": INTERNAL_VERSION,
-            "capabilities": list(CAPABILITIES)}
+            "capabilities": list(CAPABILITIES),
+            "catalog_node": central_catalog.known_owner_id()}
 
 
 def public(data=None):
@@ -267,6 +276,7 @@ def public(data=None):
             "local_profiles": data.get("local_profiles", []),
             "iptv_relay": data.get("iptv_relay", "auto"),
             "iptv_relay_fallback": data.get("iptv_relay_fallback", "local"),
+            "iptv_catalog": data.get("iptv_catalog", "auto"),
             "iptv_routes": data.get("iptv_routes", {}),
             "iptv_providers": [{"id": p["id"], "name": p.get("name") or p["id"]}
                                for p in (iptv.get_providers() if data["role"] != "sat" else [])
@@ -293,6 +303,9 @@ def _check_peer(peer, secret):
             capabilities = info.get("capabilities")
             result["capabilities"] = [c for c in CAPABILITIES if c in capabilities] \
                 if isinstance(capabilities, list) else []
+            catalog_node = info.get("catalog_node")
+            result["catalog_node"] = catalog_node if isinstance(catalog_node, str) \
+                and _SLUG.fullmatch(catalog_node) else ""
     except urllib.error.HTTPError as error:
         result["reachable"] = True
         result["status"] = "unauthorized" if error.code in (401, 403) else f"http_{error.code}"
@@ -355,6 +368,9 @@ def save_settings_api(req):
         if missing and "iptv_routes" in data:
             return {"ok": False, "error": "IPTV route uses an unknown peer: "
                                           + ", ".join(sorted(missing))}, 400
+        if ("iptv_catalog" in data and new["iptv_catalog"].startswith("peer:")
+                and new["iptv_catalog"][5:] not in {peer["id"] for peer in new["peers"]}):
+            return {"ok": False, "error": "The catalogue node is not a configured peer"}, 400
         if data.get("clear_token"):
             new["token"] = ""
         elif data.get("token"):
@@ -369,8 +385,9 @@ def save_settings_api(req):
             return {"ok": False, "error": "Could not save node settings"}, 500
     log.info("Node settings saved: id=%s site=%s role=%s peers=%d", new["id"], new["site"] or "-",
              new["role"], len(new["peers"]), extra={"component": "node"})
-    from e2proxy import sync
+    from e2proxy import central_catalog, sync
     sync.ensure_running()
+    central_catalog.schedule()
     return {"ok": True, "settings": public(new), "restart_required": restart}
 
 

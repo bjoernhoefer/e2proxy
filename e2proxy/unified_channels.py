@@ -67,7 +67,9 @@ def _validate_channel(data, existing=None, *, allow_alias_update=False):
     if (not isinstance(export_refs, dict) or len(export_refs) > 100
             or any(not source_policy.valid_id(k) or not _ref(v) for k, v in export_refs.items())):
         raise ValueError("Invalid export source references")
-    if existing and any(export_refs.get(k) != v for k, v in existing.get("export_source_refs", {}).items()):
+    # A provider renewal replaces a reference; the old one must survive as an alias.
+    if existing and any(export_refs.get(k) != v and not (allow_alias_update and k in export_refs and v in aliases)
+                        for k, v in existing.get("export_source_refs", {}).items()):
         raise ValueError("Export identities cannot change")
     if not _text(channel.get("name"), 500) or not channel["name"].strip():
         raise ValueError("Invalid channel name")

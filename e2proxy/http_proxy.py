@@ -174,6 +174,9 @@ import e2proxy.channel_media  # noqa: F401  registers logo / EPG link routes
 import e2proxy.unified_channels  # noqa: F401  registers the unified sender workspace
 import e2proxy.iptv  # noqa: F401  registers IPTV settings routes
 import e2proxy.iptv_catalog  # noqa: F401  registers catalogue routes
+import e2proxy.central_catalog  # noqa: F401  registers the shared catalogue routes
+import e2proxy.iptv_adopt  # noqa: F401  registers provider renewal routes
+import e2proxy.iptv_duplicates  # noqa: F401  registers duplicate search routes
 import e2proxy.iptv_vod  # noqa: F401  registers IPTV VOD routes
 import e2proxy.iptv_pool  # noqa: F401  registers /api/iptv/connections
 import e2proxy.xtream_config  # noqa: F401  registers Xtream settings routes

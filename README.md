@@ -21,7 +21,7 @@ Pure-stdlib Python package, runs in Docker on a Raspberry Pi, manages SAT receiv
 - **Favorites** — Drag & drop channel ordering with group/category assignments
 - **Editable Logos** — Set a custom logo per favorite (upload or URL), auto-converted to PNG via ffmpeg. An optional image-only Cloudflare tunnel makes cached and uploaded channel logos publicly reachable for Plex.
 - **Bilingual UI** — English/German with browser language auto-detection
-- **IPTV account setup** — store an Xtream Codes server URL, username, password and optional expiry; test authentication without starting a stream
+- **IPTV account setup** — store an Xtream Codes server URL, username, password and optional expiry; dated renewals and duplicate search keep selections; test authentication without starting a stream
 - **IPTV VOD for Plex** — choose movies, full series, seasons or individual episodes; Plex sees them as real `.mkv`/`.mp4` files via an rclone HTTP mount of `/iptv/plexfs/`, streamed on demand through e2proxy (no local copies)
 - **Dark/Light Theme** — Switchable in settings
 
@@ -343,6 +343,33 @@ or with `iptv_relay` = `off`, a node behaves exactly like v9.7 (standalone-safe)
   `X-E2proxy-Client` of a shared relayed channel names only the first remote client, also in
   the usage statistics.
 
+### Central IPTV catalogue (v11.0)
+
+With several IPTV-capable nodes, one of them can hold the provider catalogues; the others search it live
+instead of importing their own. Settings → Node → **IPTV catalogue** (`iptv_catalog` in the local
+`node.json`; the card appears only with an IPTV-capable peer):
+
+| Value | Behaviour |
+|-------|-----------|
+| `auto` (default) | a `both` node uses the peer if exactly one peer has role `iptv`; otherwise its own catalogue |
+| `own` | always the own catalogue |
+| `peer:<id>` | that peer |
+
+- **Port:** `POST /api/node/catalog` on the existing port 8888 with the peer token. A separate port would add
+  a listener and firewall rule without additional protection. Queries are paged and bounded; provider URLs
+  and credentials never cross the link.
+- **Outage:** search, import and duplicate search report that the catalogue node is missing; there is no
+  silent fallback. Playback, Plex and the gateway continue, because the rows of selected entries are kept
+  locally. In `auto`, an unreachable peer does not move the catalogue.
+- **Refresh:** only the catalogue node imports (button from any node, or nightly). The provider must exist
+  there with the same ID, which config sync ensures, and must have been imported once.
+- **Old local catalogue:** kept until **Delete old catalogue** is confirmed; refused while the catalogue
+  node lacks a list this node has.
+- **Selection sync:** config sync also shares selected movies/series, their folders and display names
+  between IPTV nodes; the first join merges both sides. Sizes, delivery checks and settings stay local.
+- Provider XMLTV and series details are still fetched by each node.
+- ⚠️ OFFEN: search latency over WireGuard between Pi and VM is not measured.
+
 ### IPTV traffic through another site (v10.4)
 
 Some providers refuse data-centre addresses (seen as HTTP 511 on a cloud VM). Settings → Node →
@@ -530,6 +557,41 @@ network is allowed on. Gateway redirects for Jellyfin, VOD and the catalogue
 still use the active server or the alternative direct URL; existing alternatives
 remain in effect until cleared. Existing single-URL accounts retain their active URL
 and provider ID.
+
+#### Renewals: several accesses per provider (v11.0)
+
+A renewal keeps the provider entry and its ID, so selected channels, movies, series, folders and
+Plex/Jellyfin identities stay. **Accesses and renewal** in the provider row adds an access (server,
+credentials, optional expiry and connection limit; at most 12 per provider) with a start date.
+
+- **Switch:** the last access whose date has been reached is used, by the *local system date of each
+  node* (the image normally runs in UTC). Clients keep running streams; new requests use the new access.
+- **Early switch:** only if the provider clearly rejects the current access (HTTP 401, `auth` ≠ 1 or
+  status expired/banned/disabled) **and** the next one works. Timeouts, 429, 5xx and busy accounts never
+  switch. Checked after a refused stream (at most every 5 minutes) and hourly. Remembered per node in
+  `/data/iptv_access.json` (hashes only, never synced). There is no way back to an old access after its
+  successor's date.
+- **Existing second entry:** **Use an existing provider as renewal** compares both catalogues by ID and
+  name, then moves its credentials and own selection into the kept entry and removes the second one. A
+  manual backup is written first; differing catalogues need an explicit confirmation. Channels whose first
+  source was the removed entry may appear as new channels in Plex/Jellyfin.
+- **Mixed versions:** older nodes keep using the first access and ignore the others; saving a provider
+  *there* drops its renewals. Update all nodes before the first switch.
+
+#### Duplicate search between providers (v11.0)
+
+**Find duplicates** looks up every selected channel, movie and series of the old provider in the imported
+catalogue of the new one. Only a single, identical title is preselected; several hits, similar titles
+(ignoring country prefix, quality tag and accents) and manual search are left to the user. After the
+import of a provider without own selection, its row offers renewal or duplicate search.
+
+Movies and series move to the new provider, including folders and display names; series are matched by
+season and episode number and stay unchanged if the new provider has none of the selected episodes. Channels
+get the new source first with the old one as reserve (default), are replaced, or keep their first source.
+Changing the first source can make Plex/Jellyfin list the channel anew. At most 1000 entries per run, with a
+backup before the change.
+
+#### Channels and favorites
 
 The previously configured single account is retained automatically. Use
 **IPTV → TV channels & favorites** to maintain SAT and IPTV
@@ -799,8 +861,9 @@ does not set `TZ`, so the image normally uses UTC. Every ten minutes during
 that window it retries a provider whose connection status is unavailable or
 reports active connections. It also checks local streams and VOD activity.
 It refuses the automatic run when a configured peer is unreachable or is
-itself IPTV-capable: local catalogues are not synchronized and there is no
-cross-node provider lease yet. All relevant nodes must be configured as peers
+IPTV-capable and keeps its own catalogue: there is no cross-node provider lease.
+Peers that use this node's catalogue do not pause it; nodes that use another
+node's catalogue never import themselves. All relevant nodes must be configured as peers
 for this safeguard to see them. The provider's connection count is a snapshot,
 not a lock: a stream can start after the check or be omitted by the provider.
 An import error is logged and retried the following night; completed catalogue
@@ -1126,6 +1189,15 @@ Static analysis has limits — it finds missing functions and broken syntax, not
 | `/api/recordings` | GET | Recorded files |
 | `/api/recordings/delete` | DELETE | Delete recording |
 
+### IPTV providers
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/api/iptv/providers/access` | POST/DELETE | Add/change or remove a dated access of a provider |
+| `/api/iptv/providers/adopt/preview`, `/api/iptv/providers/adopt` | POST | Compare with / take over an existing provider as renewal |
+| `/api/iptv/duplicates`, `/api/iptv/duplicates/apply` | POST | Find and move selected entries between providers |
+| `/api/iptv/duplicates/hint?provider=…` | GET | Providers that may match a newly imported one |
+
 ### IPTV VOD for Plex
 
 | Endpoint | Method | Description |
@@ -1165,6 +1237,9 @@ Static analysis has limits — it finds missing functions and broken syntax, not
 | `/api/backups/delete` | POST | Delete a backup (`{name}`) |
 | `/api/backups/settings` | POST | Set (`{password}`) or remove (`{clear: true}`) the backup encryption password |
 | `/api/node/settings` | GET/POST | Node ID, site, role, peers, sites; token write-only (`{token}` / `{clear_token: true}`); private direct clients only |
+| `/api/node/catalog` | POST | Catalogue query of a peer (`{op, args}`; peer token, otherwise 401) |
+| `/api/node/catalog/state` | GET | Which node holds the IPTV catalogue, imported lists and unused local rows; private clients only |
+| `/api/node/catalog/prune` | POST | Delete the unused local catalogue (`{confirm: true}`); private clients only |
 | `/api/node/info` | GET | Identity of this node for peers (`Authorization: Bearer <token>`, otherwise 401) |
 | `/api/node/peers` | GET | Check all configured peers (status, role, version, latency) |
 | `/api/node/epg` | POST | Cached SAT EPG events for `{"refs": [...]}` (peer token, otherwise 401; ≤ 2048 refs) |
@@ -1391,6 +1466,7 @@ sum by (kind) (count_over_time({container="e2proxy"} |= `DIAG event=ffmpeg_issue
 | `/data/config.json` | Configuration |
 | `/data/favorites.json` | Favorite channels |
 | `/data/epg_sat_events.json` | Last known SAT EPG events (own receivers or peer), served to peers; 0600 |
+| `/data/iptv_access.json` | Early switches to a renewal on this node (0600, hashes only, never synced) |
 | `/data/iptv_servers.json` | Last working IPTV server per provider on this node (0600, local only, never synced) |
 | `/data/node.json` | Node ID, site, role, peers, sites, peer token (0600, local only) |
 | `/data/e2proxy.log` | System log (daily rotation) |

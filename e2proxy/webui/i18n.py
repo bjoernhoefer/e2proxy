@@ -66,7 +66,7 @@ const I18N = {
     "vod.max_streams": "Concurrent provider connections (VOD)",
     "vod.selection": "Media selection", "vod.provider": "Provider", "vod.current": "Currently selected",
     "vod.catalog_refresh": "Update catalogue now",
-    "vod.catalog_refresh_hint": "Updates channels, movies and series when no streams are active and the provider reports zero connections. Automatic attempts run 03:00–06:00 container system time (normally UTC); unavailable or IPTV-capable peers pause them.",
+    "vod.catalog_refresh_hint": "Updates channels, movies and series when no streams are active and the provider reports zero connections. Automatic attempts run 03:00–06:00 container system time (normally UTC); peers that are unavailable or keep their own catalogue pause them.",
     "vod.catalog_refreshing": "Updating catalogue…", "vod.catalog_updated": "Catalogue updated.",
     "vod.catalog_inspected": "Catalogue sizes checked; these lists have not yet been imported.",
     "vod.catalog_busy": "Provider is in use or its connection status is unavailable. Try again later.",
@@ -195,6 +195,13 @@ const I18N = {
     "iptv.import_done": "Catalogue imported.", "iptv.catalog_error": "Catalogue import or search failed.",
     "iptv.import_completed": "Successfully imported before the error",
     "iptv.failed_stage": "Failed step", "iptv.error_reason": "Reason",
+    "iptv.error.central_unreachable": "The catalogue is held by {node}, which cannot be reached. Search and import need this connection; selected channels, movies and series keep playing.",
+    "iptv.error.central_unauthorized": "The catalogue node {node} rejected the peer token. Check the token on both nodes.",
+    "iptv.error.central_unsupported": "The catalogue node {node} needs a newer e2proxy version.",
+    "iptv.error.central_not_owner": "{node} does not hold a catalogue itself. Check the setting under Settings → Node.",
+    "iptv.error.central_provider_missing": "The catalogue node {node} does not have this provider yet.",
+    "iptv.error.central_empty": "The catalogue node {node} has not imported this catalogue yet. Start the catalogue update.",
+    "iptv.error.central_failed": "The catalogue node {node} could not answer the request.",
     "iptv.error.http_error": "Provider returned an HTTP error",
     "iptv.error.http_protocol_error": "Invalid provider HTTP response",
     "iptv.error.timeout": "Provider request timed out",
@@ -491,7 +498,7 @@ const I18N = {
     "vod.max_streams": "Gleichzeitige Anbieter-Verbindungen (VOD)",
     "vod.selection": "Medienauswahl", "vod.provider": "Anbieter", "vod.current": "Aktuelle Auswahl",
     "vod.catalog_refresh": "Katalog jetzt aktualisieren",
-    "vod.catalog_refresh_hint": "Aktualisiert Sender, Filme und Serien, wenn keine Streams laufen und der Anbieter null Verbindungen meldet. Automatische Versuche 03:00–06:00 Container-Systemzeit (normalerweise UTC); nicht erreichbare oder IPTV-fähige Partner pausieren sie.",
+    "vod.catalog_refresh_hint": "Aktualisiert Sender, Filme und Serien, wenn keine Streams laufen und der Anbieter null Verbindungen meldet. Automatische Versuche 03:00–06:00 Container-Systemzeit (normalerweise UTC); nicht erreichbare Partner oder solche mit eigenem Katalog pausieren sie.",
     "vod.catalog_refreshing": "Katalog wird aktualisiert…", "vod.catalog_updated": "Katalog aktualisiert.",
     "vod.catalog_inspected": "Kataloggrößen geprüft; diese Listen wurden noch nicht importiert.",
     "vod.catalog_busy": "Der Anbieter ist belegt oder sein Verbindungsstatus nicht verfügbar. Bitte später erneut versuchen.",
@@ -617,6 +624,13 @@ const I18N = {
     "iptv.import_done": "Katalog importiert.", "iptv.catalog_error": "Katalogimport oder Suche fehlgeschlagen.",
     "iptv.import_completed": "Vor dem Fehler erfolgreich importiert",
     "iptv.failed_stage": "Fehlgeschlagener Schritt", "iptv.error_reason": "Ursache",
+    "iptv.error.central_unreachable": "Den Katalog führt {node}, und dieser Node ist nicht erreichbar. Suche und Import brauchen die Verbindung; ausgewählte Sender, Filme und Serien laufen weiter.",
+    "iptv.error.central_unauthorized": "Der Katalog-Node {node} hat das Partner-Token abgelehnt. Bitte das Token auf beiden Nodes prüfen.",
+    "iptv.error.central_unsupported": "Der Katalog-Node {node} braucht eine neuere e2proxy-Version.",
+    "iptv.error.central_not_owner": "{node} führt selbst keinen Katalog. Bitte die Einstellung unter Einstellungen → Node prüfen.",
+    "iptv.error.central_provider_missing": "Der Katalog-Node {node} kennt diesen Provider noch nicht.",
+    "iptv.error.central_empty": "Der Katalog-Node {node} hat diesen Katalog noch nicht importiert. Bitte die Katalog-Aktualisierung starten.",
+    "iptv.error.central_failed": "Der Katalog-Node {node} konnte die Anfrage nicht beantworten.",
     "iptv.error.http_error": "Provider meldet einen HTTP-Fehler",
     "iptv.error.http_protocol_error": "Ungültige HTTP-Antwort des Providers",
     "iptv.error.timeout": "Provider-Anfrage hat das Zeitlimit überschritten",
@@ -880,6 +894,10 @@ function getLang() {
   return (l === 'de') ? 'de' : 'en';
 }
 
+function centralError(data) {
+  const key = data && String(data.reason || '').startsWith('central_') ? 'iptv.error.' + data.reason : '';
+  return key && t(key) !== key ? t(key).replace('{node}', data.node || '?') : '';
+}
 function t(key) {
   const lang = getLang();
   return (I18N[lang] && I18N[lang][key]) || (I18N.en[key]) || key;

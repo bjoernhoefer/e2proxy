@@ -33,6 +33,7 @@ html{scrollbar-gutter:stable;}
 
 IPTV_CATALOG_STATUS_JS = """
 function iptvCatalogMessage(state) {
+  if (centralError(state)) return centralError(state);
   const names = {live:t('iptv.channels'), movies:t('iptv.movies'),
                  series:t('iptv.series'), epg:'EPG'};
   if (state.running) {

@@ -100,6 +100,11 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v11.0</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-29</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>IPTV-Provider verlängern ohne Verlust der Auswahl.</b> Ein Provider kann mehrere Zugänge mit Startdatum haben; am Datum (oder früher, wenn der Anbieter den alten Zugang eindeutig ablehnt) wechseln nur Server und Zugangsdaten. Ein bereits angelegter zweiter Eintrag lässt sich als Verlängerung übernehmen. <b>Duplikate suchen:</b> überträgt ausgewählte Sender, Filme und Serien nach gleichem Namen auf einen anderen Provider, auch von Hand. <b>Zentraler Katalog:</b> Bei mehreren verbundenen Knoten führt genau ein Knoten den IPTV-Katalog, die anderen suchen live darin (Einstellungen → Knoten; automatisch, wenn es genau einen reinen IPTV-Knoten gibt); die Film- und Serienauswahl wird mit synchronisiert. Alle Knoten sollten v11.0 haben, bevor ein Zugang wechselt oder bearbeitet wird. Grund: Mit jedem neuen Provider-Eintrag gingen bisher Filme, Serien und Sender verloren.</div>
+        </div>
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v10.6</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-29</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Boxen individuell anordnen.</b> Startseite, Medien Management, Einstellungen und Hilfe bieten „Seite anpassen“ und eine Rücksetzung. Die Reihenfolge bleibt lokal im Browser. Der EPG bleibt als zusammenhängende Übersicht erhalten; der Player wird beim Verschieben nicht neu verbunden. Kopfzeilen und Bedienelemente sind auf allen Seiten gleich hoch; auf Touch-Geräten bleiben sie groß genug zum Tippen. Grund: zusammengehörende Bereiche leichter finden und die Darstellung vereinheitlichen.</div>

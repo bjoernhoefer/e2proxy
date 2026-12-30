@@ -9,7 +9,9 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import tempfile
+from contextlib import closing
 
 from e2proxy import node
 from e2proxy.logs import log
@@ -416,11 +418,7 @@ def providers_export():
     return items
 
 
-def _valid_provider(iptv, ident, value):
-    if not isinstance(value, dict) or value.get("id") != ident or not _PROVIDER_ID.fullmatch(ident):
-        return False
-    if len(json.dumps(value)) > MAX_PROVIDER_BYTES or not _text(str(value.get("name", "")).strip(), 100):
-        return False
+def _valid_servers(iptv, value):
     try:
         iptv._validate_url(value.get("url", ""))
         urls = value.get("urls", [value.get("url")])
@@ -430,8 +428,25 @@ def _valid_provider(iptv, ident, value):
             iptv._validate_url(url)
     except ValueError:
         return False
+    return True
+
+
+def _valid_credentials(value):
     return all(isinstance(value.get(key), str) and 0 < len(value[key]) <= 1024
                for key in ("username", "password"))
+
+
+def _valid_provider(iptv, ident, value):
+    from e2proxy import iptv_access
+    if not isinstance(value, dict) or value.get("id") != ident or not _PROVIDER_ID.fullmatch(ident):
+        return False
+    if len(json.dumps(value)) > MAX_PROVIDER_BYTES or not _text(str(value.get("name", "")).strip(), 100):
+        return False
+    if not _valid_servers(iptv, value):
+        return False
+    return _valid_credentials(value) and iptv_access.valid_list(
+        value.get("accesses", []), lambda access: _valid_servers(iptv, access)
+        and _valid_credentials(access))
 
 
 def providers_apply(changes, _fetch=None):
@@ -452,6 +467,11 @@ def providers_apply(changes, _fetch=None):
         order = changes.get(ORDER)
         keys = _ordered(current, order if isinstance(order, list) else list(current), updates)
         iptv._write([current[key] for key in keys])
+    from e2proxy import iptv_adopt
+    try:
+        iptv_adopt.reconcile()
+    except (OSError, ValueError, sqlite3.Error):
+        log.exception("IPTV renewal: local selections could not be moved")  # retried hourly
     return failed
 
 
@@ -484,6 +504,171 @@ def xtream_apply(changes, _fetch=None):
     return []
 
 
+# ── selected movies, series and VOD folders (iptv_plex.sqlite3) ──
+
+_VOD_KINDS = {"movie": ("movies", "item_id", "movies"), "series": ("series_rules", "series_id", "series")}
+
+
+def vod_export():
+    from e2proxy import iptv_vod
+    items = {}
+    with closing(iptv_vod._db()) as db:
+        db.execute("BEGIN")
+        kinds = {}
+        for ident, kind, name, position in db.execute("SELECT id,kind,name,position FROM vod_folders"):
+            kinds[ident] = kind
+            items[f"folder/{ident}"] = {"kind": kind, "name": name, "position": position}
+        display = {row[:3]: row[3] for row in db.execute("SELECT kind,provider,item_id,name FROM display_names")}
+        members = {}
+        for folder, provider, ident in db.execute("SELECT folder_id,provider,item_id FROM vod_memberships"):
+            members.setdefault((kinds.get(folder), provider, ident), []).append(folder)
+
+        def common(kind, provider, ident):
+            key = (kind, provider, ident)
+            return {"display": display.get(key, ""), "folders": sorted(members.get(key, []))}
+
+        for provider, ident, name, extension in db.execute("SELECT provider,item_id,name,extension FROM movies"):
+            items[f"movie/{provider}/{ident}"] = {
+                "name": name, "extension": extension, **common("movie", provider, ident)}
+        for provider, ident, name, mode, seasons, episodes in db.execute(
+                "SELECT provider,series_id,name,mode,seasons,episodes FROM series_rules"):
+            items[f"series/{provider}/{ident}"] = {
+                "name": name, "mode": mode, "seasons": sorted(json.loads(seasons)),
+                "episodes": sorted(json.loads(episodes)), **common("series", provider, ident)}
+    return items
+
+
+def _valid_vod_folder(ident, value):
+    return (isinstance(value, dict) and value.get("kind") in _VOD_KINDS and _text(value.get("name"), 100)
+            and type(value.get("position")) is int and 0 <= value["position"] <= 100000
+            and (ident not in ("movies", "series")
+                 or ident == _VOD_KINDS[value["kind"]][2]))
+
+
+def _valid_vod_item(kind, value):
+    if not isinstance(value, dict) or not _text(value.get("name")):
+        return False
+    display, folders = value.get("display"), value.get("folders")
+    if (not isinstance(display, str) or len(display) > 200
+            or any(ord(char) < 32 or char in "/\\" for char in display)
+            or not isinstance(folders, list) or len(folders) > 100
+            or not all(isinstance(folder, str) and _PROVIDER_ID.match(folder) for folder in folders)):
+        return False
+    if kind == "movie":
+        return isinstance(value.get("extension"), str) and bool(
+            re.fullmatch(r"[A-Za-z0-9]{1,10}", value["extension"]))
+    seasons, episodes = value.get("seasons"), value.get("episodes")
+    return (value.get("mode") in ("all", "custom")
+            and isinstance(seasons, list) and len(seasons) <= 1000
+            and all(type(season) is int and 0 <= season <= 999 for season in seasons)
+            and isinstance(episodes, list) and len(episodes) <= 5000
+            and all(isinstance(ident, str) and _PROVIDER_ID.match(ident) for ident in episodes))
+
+
+def _remove_vod(db, kind, provider, ident):
+    table, column, _ = _VOD_KINDS[kind]
+    db.execute(f"DELETE FROM {table} WHERE provider=? AND {column}=?", (provider, ident))
+    db.execute("DELETE FROM display_names WHERE provider=? AND kind=? AND item_id=?", (provider, kind, ident))
+    if kind == "series":
+        db.execute("DELETE FROM episodes WHERE provider=? AND series_id=?", (provider, ident))
+
+
+def _store_vod(db, kind, provider, ident, value):
+    """Write one selection; True when its episodes have to be loaded."""
+    load = False
+    if kind == "movie":
+        db.execute("INSERT OR REPLACE INTO movies VALUES (?,?,?,?)",
+                   (provider, ident, value["name"], value["extension"]))
+    else:
+        rule = (value["mode"], json.dumps(value["seasons"], separators=(",", ":")),
+                json.dumps(value["episodes"], separators=(",", ":")))
+        load = db.execute("SELECT mode,seasons,episodes FROM series_rules WHERE provider=? AND series_id=?",
+                          (provider, ident)).fetchone() != rule
+        db.execute("INSERT OR REPLACE INTO series_rules VALUES (?,?,?,?,?,?)",
+                   (provider, ident, value["name"], *rule))
+        if load and value["mode"] == "custom":
+            keep, seasons = set(value["episodes"]), set(value["seasons"])
+            stale = [row[0] for row in db.execute(
+                "SELECT episode_id,season FROM episodes WHERE provider=? AND series_id=?",
+                (provider, ident)).fetchall() if row[0] not in keep and row[1] not in seasons]
+            db.executemany("DELETE FROM episodes WHERE provider=? AND series_id=? AND episode_id=?",
+                           [(provider, ident, episode) for episode in stale])
+    if value["display"]:
+        db.execute("INSERT OR REPLACE INTO display_names VALUES (?,?,?,?)",
+                   (provider, kind, ident, value["display"]))
+    else:
+        db.execute("DELETE FROM display_names WHERE provider=? AND kind=? AND item_id=?",
+                   (provider, kind, ident))
+    return load
+
+
+def _set_vod_folders(db, kind, provider, ident, folders):
+    db.execute("""DELETE FROM vod_memberships WHERE provider=? AND item_id=?
+                  AND folder_id IN (SELECT id FROM vod_folders WHERE kind=?)""", (provider, ident, kind))
+    known = {row[0] for row in db.execute("SELECT id FROM vod_folders WHERE kind=?", (kind,))}
+    db.executemany("INSERT INTO vod_memberships VALUES (?,?,?)",
+                   [(folder, provider, ident)
+                    for folder in sorted(known & set(folders)) or [_VOD_KINDS[kind][2]]])
+
+
+def vod_apply(changes, _fetch=None):
+    from e2proxy import iptv_vod
+    failed, load = [], []
+    try:
+        with closing(iptv_vod._db()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            kinds = dict(db.execute("SELECT id,kind FROM vod_folders"))
+            selections, removed = [], []
+            for item_id, value in changes.items():
+                kind, _, rest = item_id.partition("/")
+                if kind == "folder":
+                    if not _PROVIDER_ID.match(rest) or value is None and rest in ("movies", "series"):
+                        failed.append(item_id)
+                    elif value is None:
+                        removed.append(rest)
+                    elif not _valid_vod_folder(rest, value) or kinds.get(rest, value["kind"]) != value["kind"]:
+                        failed.append(item_id)
+                    else:
+                        db.execute("INSERT OR REPLACE INTO vod_folders VALUES (?,?,?,?)",
+                                   (rest, value["kind"], value["name"], value["position"]))
+                    continue
+                provider, _, ident = rest.partition("/")
+                if (kind not in _VOD_KINDS or not _PROVIDER_ID.match(provider) or not _PROVIDER_ID.match(ident)
+                        or value is not None and not _valid_vod_item(kind, value)):
+                    failed.append(item_id)
+                else:
+                    selections.append((kind, provider, ident, value))
+            for kind, provider, ident, value in selections:
+                if value is None:
+                    _remove_vod(db, kind, provider, ident)
+                    db.execute("""DELETE FROM vod_memberships WHERE provider=? AND item_id=?
+                                  AND folder_id IN (SELECT id FROM vod_folders WHERE kind=?)""",
+                               (provider, ident, kind))
+                    continue
+                if _store_vod(db, kind, provider, ident, value):
+                    load.append((provider, ident))
+                _set_vod_folders(db, kind, provider, ident, value["folders"])
+            for ident in removed:
+                default = _VOD_KINDS[kinds[ident]][2] if ident in kinds else None
+                if default:
+                    db.execute("""INSERT OR IGNORE INTO vod_memberships
+                        SELECT ?,a.provider,a.item_id FROM vod_memberships a
+                        WHERE a.folder_id=? AND NOT EXISTS
+                          (SELECT 1 FROM vod_memberships other JOIN vod_folders f ON f.id=other.folder_id
+                           WHERE other.folder_id<>a.folder_id AND f.kind=?
+                           AND other.provider=a.provider AND other.item_id=a.item_id)""",
+                               (default, ident, kinds[ident]))
+                db.execute("DELETE FROM vod_memberships WHERE folder_id=?", (ident,))
+                db.execute("DELETE FROM vod_folders WHERE id=?", (ident,))
+    except (OSError, sqlite3.Error) as error:
+        log.error("Synced VOD selection could not be saved: %s", type(error).__name__)
+        return list(changes)
+    iptv_vod._selection_changed()
+    if load:
+        iptv_vod.load_synced_series(load)
+    return failed
+
+
 def default_domains():
     """Domains in apply order (bouquets before favorites: memberships need the bouquets)."""
     return [
@@ -493,5 +678,6 @@ def default_domains():
         Domain("policies", policies_export, policies_apply),
         Domain("logos", logos_export, logos_apply, blob=logos_blob),
         Domain("iptv", providers_export, providers_apply, roles=IPTV_ROLES, secret=True),
+        Domain("vod", vod_export, vod_apply, roles=IPTV_ROLES),
         Domain("xtream", xtream_export, xtream_apply, roles=IPTV_ROLES, secret=True),
     ]

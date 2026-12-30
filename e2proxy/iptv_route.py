@@ -10,7 +10,7 @@ import http.client
 import re
 import urllib.parse
 
-from e2proxy import iptv, iptv_servers, iptv_stream, node, peer_relay
+from e2proxy import iptv, iptv_access, iptv_servers, iptv_stream, node, peer_relay
 from e2proxy.logs import log
 
 EXIT_PATH = "/api/node/iptv/exit"
@@ -48,6 +48,18 @@ def open_upstream(provider, kind, item_id, extension, user_agent, range_header=N
     if peer_id:
         return _open_via(peer_id, provider["id"], kind, item_id, extension, user_agent,
                          range_header, client_ip)
+    try:
+        return _open_direct(provider, kind, item_id, extension, user_agent, range_header)
+    except iptv_stream.StreamOpenError as error:
+        # 4xx may mean an expired subscription; only a verified rejection switches the access.
+        if (error.status and 400 <= error.status < 500 and error.status not in (416, 429)
+                and iptv_access.check(provider.get("id"))):
+            return _open_direct(iptv.get_provider(provider["id"]), kind, item_id, extension,
+                                user_agent, range_header)
+        raise
+
+
+def _open_direct(provider, kind, item_id, extension, user_agent, range_header):
     path = "/{}/{}/{}/{}.{}".format(KINDS[kind], *(
         urllib.parse.quote(part, safe="")
         for part in (provider["username"], provider["password"], item_id, extension)))

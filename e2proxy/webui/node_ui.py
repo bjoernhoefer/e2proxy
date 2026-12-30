@@ -45,6 +45,20 @@ _I18N = {
         "sync.no_conflicts": "No conflicts.", "sync.clear": "Clear conflict log",
         "sync.winner": "Winner", "sync.loser": "Overwritten", "sync.value": "Overwritten value",
         "sync.item": "Item", "sync.time": "Time",
+        "cat.title": "IPTV catalogue",
+        "cat.desc": "One node loads the provider catalogues, the others search it live. Selected channels, movies and "
+                    "series stay stored on every node and keep playing without this connection.",
+        "cat.mode": "Catalogue is held by", "cat.auto": "Automatic", "cat.now": "currently",
+        "cat.this": "this node", "cat.own": "This node (own catalogue)",
+        "cat.auto_hint": "Automatic uses the only pure IPTV node. With none or several, every node keeps its own "
+                         "catalogue.",
+        "cat.holder": "holds the catalogue", "cat.empty": "not imported yet",
+        "cat.unknown": "not present on this node", "cat.channels": "channels", "cat.movies": "movies",
+        "cat.series": "series", "cat.surplus": "entries of the old own catalogue are still on this node.",
+        "cat.prune": "Delete old catalogue", "cat.pruned": "Old catalogue deleted",
+        "cat.prune_confirm": "Delete this node's own catalogue? Selected channels, movies and series stay. "
+                             "Going back requires a new import.",
+        "cat.failed": "The catalogue status could not be loaded.",
     },
     "de": {
         "node.tab": "Knoten", "node.title": "Knoten & Rolle",
@@ -90,6 +104,20 @@ _I18N = {
         "sync.no_conflicts": "Keine Konflikte.", "sync.clear": "Konfliktliste leeren",
         "sync.winner": "Gewinner", "sync.loser": "Überschrieben", "sync.value": "Überschriebener Wert",
         "sync.item": "Eintrag", "sync.time": "Zeit",
+        "cat.title": "IPTV-Katalog",
+        "cat.desc": "Ein Node lädt die Kataloge der Provider, die anderen suchen live darin. Ausgewählte Sender, Filme "
+                    "und Serien bleiben auf jedem Node gespeichert und laufen auch ohne diese Verbindung.",
+        "cat.mode": "Katalog wird geführt von", "cat.auto": "Automatisch", "cat.now": "derzeit",
+        "cat.this": "diesem Node", "cat.own": "Diesem Node (eigener Katalog)",
+        "cat.auto_hint": "Automatisch nutzt den einzigen reinen IPTV-Node. Gibt es keinen oder mehrere, "
+                         "führt jeder Node seinen eigenen Katalog.",
+        "cat.holder": "führt den Katalog", "cat.empty": "noch nicht importiert",
+        "cat.unknown": "auf diesem Node nicht vorhanden", "cat.channels": "Sender", "cat.movies": "Filme",
+        "cat.series": "Serien", "cat.surplus": "Einträge des alten eigenen Katalogs liegen noch auf diesem Node.",
+        "cat.prune": "Alten Katalog löschen", "cat.pruned": "Alter Katalog gelöscht",
+        "cat.prune_confirm": "Den eigenen Katalog auf diesem Node löschen? Ausgewählte Sender, Filme und Serien "
+                             "bleiben erhalten. Zurück geht es nur mit einem neuen Import.",
+        "cat.failed": "Katalogstatus konnte nicht geladen werden.",
     },
 }
 
@@ -141,6 +169,18 @@ SETTINGS_PANEL = I18N_PATCH + r"""
         <button class="btn" onclick="nodeCheck()" data-i18n="node.check">Check peers</button>
       </div>
       <p class="card-desc" style="margin-top:10px"><span data-i18n="node.client_site">Your site</span>: <code id="node-client-site">–</code></p>
+    </div>
+    <div class="card" id="cat-card" style="display:none">
+      <div class="card-title">🗂️ <span data-i18n="cat.title">IPTV catalogue</span></div>
+      <p class="card-desc" data-i18n="cat.desc">One node loads the provider catalogues.</p>
+      <div class="field"><label class="label" for="cat-mode" data-i18n="cat.mode">Catalogue is held by</label>
+        <select class="input" id="cat-mode" style="max-width:420px"></select></div>
+      <p class="card-desc" data-i18n="cat.auto_hint">Automatic uses the only pure IPTV node.</p>
+      <div id="cat-status" class="card-desc" role="status"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+        <button class="btn btn-primary" onclick="nodeSave()" data-i18n="node.save">Save</button>
+        <button class="btn btn-danger" id="cat-prune" style="display:none" onclick="catPrune()" data-i18n="cat.prune">Delete old catalogue</button>
+      </div>
     </div>
     <div class="card">
       <div class="card-title">🔄 <span data-i18n="sync.title">Config sync</span></div>
@@ -276,6 +316,43 @@ function nodeRender(s){
   document.getElementById('sync-mode').value=s.sync_mode||'join';
   document.getElementById('sync-local-profiles').value=(s.local_profiles||[]).join('\n');
   syncLoad();
+  catLoad(s);
+}
+function catOptions(mode,ids,auto){
+  if(mode.indexOf('peer:')===0&&ids.indexOf(mode.slice(5))<0)ids=ids.concat(mode.slice(5));
+  document.getElementById('cat-mode').innerHTML=[['auto',nodeTr('cat.auto','Automatic')+(auto?' ('+nodeTr('cat.now','currently')+': '+auto+')':'')],
+    ['own',nodeTr('cat.own','This node')]].concat(ids.map(function(x){return ['peer:'+x,x];})).map(function(o){
+      return '<option value="'+nodeEsc(o[0])+'"'+(o[0]===mode?' selected':'')+'>'+nodeEsc(o[1])+'</option>';}).join('');
+}
+function catLoad(s){
+  var show=s.role!=='sat'&&s.peers.length>0,mode=s.iptv_catalog||'auto';
+  document.getElementById('cat-card').style.display=show?'':'none';
+  document.getElementById('cat-prune').style.display='none';
+  catOptions(mode,mode.indexOf('peer:')===0?[mode.slice(5)]:[],'');
+  if(!show)return;
+  return fetch('/api/node/catalog/state').then(function(r){return r.json();}).then(function(d){if(!d.ok)throw new Error();catRender(d);})
+    .catch(function(){document.getElementById('cat-status').textContent=nodeTr('cat.failed','The catalogue status could not be loaded.');});
+}
+function catRender(d){
+  var own=d.owner===d.self,html='';
+  document.getElementById('cat-card').style.display=d.candidates.length||d.mode!=='auto'?'':'none';
+  catOptions(d.mode,d.candidates,d.mode==='auto'?(own?nodeTr('cat.this','this node'):d.owner):'');
+  if(d.reason)html='<div>⚠️ '+nodeEsc(centralError({reason:d.reason,node:d.owner})||d.error)+'</div>';
+  else html='<div><b>'+nodeEsc(d.owner)+'</b> '+nodeEsc(nodeTr('cat.holder','holds the catalogue'))+'</div>'
+    +d.providers.map(function(p){
+      var c=[['live','channels'],['movies','movies'],['series','series']].filter(function(k){return p.counts[k[0]];}).map(function(k){
+        return p.counts[k[0]].toLocaleString()+' '+nodeTr('cat.'+k[1],k[1]);}).join(' · ');
+      return '<div>'+nodeEsc(p.name)+': '+nodeEsc(c||nodeTr(p.known?'cat.empty':'cat.unknown','–'))+'</div>';}).join('');
+  if(d.surplus)html+='<div style="margin-top:8px">'+d.surplus.toLocaleString()+' '+nodeEsc(nodeTr('cat.surplus','old entries'))+'</div>';
+  document.getElementById('cat-status').innerHTML=html;
+  document.getElementById('cat-prune').style.display=d.surplus&&!d.reason?'':'none';
+}
+function catPrune(){
+  if(!confirm(nodeTr('cat.prune_confirm','Delete the old catalogue?')))return;
+  apiPost('/api/node/catalog/prune',{confirm:true}).then(function(d){
+    showToast(d.ok?nodeTr('cat.pruned','Deleted'):(centralError(d)||d.error||'Fehler'),d.ok?'success':'error');
+    if(d.ok)nodeLoad();
+  }).catch(function(){showToast('Fehler','error');});
 }
 function syncTime(ts){return ts?new Date(ts*1000).toLocaleString():'–';}
 function syncLoad(){
@@ -317,6 +394,7 @@ function nodeParse(){
     role:document.getElementById('node-role').value,peers:peers,sites:sites,
     iptv_relay:document.getElementById('node-iptv-relay').value,
     iptv_relay_fallback:document.getElementById('node-iptv-fallback').value,
+    iptv_catalog:document.getElementById('cat-mode').value||'auto',
     sync:document.getElementById('sync-enabled').checked,sync_mode:document.getElementById('sync-mode').value,
     local_profiles:document.getElementById('sync-local-profiles').value.split('\n').map(function(x){return x.trim();}).filter(Boolean)};
   if(nodeProviders.length){
