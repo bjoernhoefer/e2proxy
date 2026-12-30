@@ -1409,16 +1409,15 @@ def _refresh_xtream_series():
 def _hourly_refresh():
     while True:
         time.sleep(60 * 60)
-        try:
-            from e2proxy import iptv_access, iptv_adopt
+        from e2proxy import iptv_access, iptv_adopt
 
-            iptv_adopt.reconcile()
-            iptv_access.check_planned()
-            central_catalog.schedule()
-            _refresh_xtream_series()
-        except Exception as error:
-            log.error("IPTV hourly Xtream refresh failed: %s", type(error).__name__,
-                      extra={"component": "iptv"})
+        for step in (iptv_adopt.reconcile, iptv_access.check_planned, central_catalog.schedule,
+                     _refresh_xtream_series):
+            try:
+                step()
+            except Exception as error:
+                log.error("IPTV hourly %s failed: %s", step.__name__, type(error).__name__,
+                          extra={"component": "iptv"})
 
 
 def _startup():

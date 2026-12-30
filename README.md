@@ -366,7 +366,9 @@ instead of importing their own. Settings → Node → **IPTV catalogue** (`iptv_
 - **Old local catalogue:** kept until **Delete old catalogue** is confirmed; refused while the catalogue
   node lacks a list this node has.
 - **Selection sync:** config sync also shares selected movies/series, their folders and display names
-  between IPTV nodes; the first join merges both sides. Sizes, delivery checks and settings stay local.
+  between IPTV nodes; the first join merges
+  both sides (custom names win over the default, folders and series rules are combined; a name customised
+  differently on both sides is listed as a conflict) after a backup. Sizes, delivery checks and settings stay local.
 - Provider XMLTV and series details are still fetched by each node.
 - ⚠️ OFFEN: search latency over WireGuard between Pi and VM is not measured.
 
@@ -566,7 +568,7 @@ credentials, optional expiry and connection limit; at most 12 per provider) with
 
 - **Switch:** the last access whose date has been reached is used, by the *local system date of each
   node* (the image normally runs in UTC). Clients keep running streams; new requests use the new access.
-- **Early switch:** only if the provider clearly rejects the current access (HTTP 401, `auth` ≠ 1 or
+- **Early switch:** only if no saved server accepts the current access and one clearly rejects it (HTTP 401, `auth` ≠ 1 or
   status expired/banned/disabled) **and** the next one works. Timeouts, 429, 5xx and busy accounts never
   switch. Checked after a refused stream (at most every 5 minutes) and hourly. Remembered per node in
   `/data/iptv_access.json` (hashes only, never synced). There is no way back to an old access after its

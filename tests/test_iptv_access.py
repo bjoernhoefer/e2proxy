@@ -354,3 +354,40 @@ def test_gateway_and_rules_follow_the_kept_provider(two):
 def test_vod_database_errors_do_not_break_sync(data, monkeypatch):
     monkeypatch.setattr(iptv_adopt, "reconcile", lambda: (_ for _ in ()).throw(sqlite3.OperationalError()))
     assert sync_domains.providers_apply({"provider/p1": provider()}) == []
+
+
+@pytest.mark.parametrize("first, second, switched", [
+    (http_error(401), ACTIVE, False), (TimeoutError(), EXPIRED, True), (REJECTED, TimeoutError(), True)])
+def test_all_servers_are_asked_before_switching(data, monkeypatch, first, second, switched):
+    store(provider(urls=["http://old.example", "http://backup.example"], accesses=[access(5)]))
+
+    def info(current):
+        reply = ACTIVE if current["username"] == "new" else \
+            second if current["url"] == "http://backup.example" else first
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+    monkeypatch.setattr(iptv, "_account_info", info)
+    assert iptv_access.check("p1") is switched
+
+
+def test_refusal_counts_even_if_the_last_server_times_out_and_parallel_requests_retry(data, monkeypatch):
+    store(provider(urls=["http://old.example", "http://backup.example"], accesses=[access(5)]))
+    answers(monkeypatch, {"old": REJECTED, "new": ACTIVE})
+
+    def open_stream(url, *args, **kwargs):
+        if "/new/" in url:
+            return "stream"
+        raise iptv_stream.StreamOpenError("no", status=None if "backup" in url else 401)
+    monkeypatch.setattr(iptv_stream, "open_stream", open_stream)
+    first, second = iptv.get_provider("p1"), iptv.get_provider("p1")
+    for current in (first, second):  # the second one finds the switch already done
+        assert iptv_route.open_upstream(current, "live", "7", "ts", "agent") == "stream"
+
+
+def test_routed_provider_is_not_checked_from_here(data, monkeypatch):
+    store(provider(accesses=[access(5)]))
+    asked = answers(monkeypatch, {"old": REJECTED, "new": ACTIVE})
+    monkeypatch.setattr(iptv_route, "peer_of", lambda provider_id: "vm")
+    iptv_access.check_planned()
+    assert asked == []

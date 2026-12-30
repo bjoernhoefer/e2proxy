@@ -84,13 +84,14 @@ def open_with_failover(provider, path, opener):
     ``opener`` raises an exception with an optional ``status`` attribute on
     failure; the last error is re-raised once every server was tried.
     """
-    last = None
+    last, refused = None, False
     for base in candidates(provider):
         try:
             result = opener(base + path)
         except Exception as error:  # noqa: BLE001 - re-raised below
             last = error
             status = getattr(error, "status", None)
+            refused = refused or bool(status and 400 <= status < 500 and status not in (416, 429))
             log.info("IPTV provider %s: server %s failed (%s)", provider.get("id", "?"),
                      base.split("://", 1)[-1].split("/", 1)[0], status or type(error).__name__,
                      extra={"component": "iptv"})
@@ -101,4 +102,5 @@ def open_with_failover(provider, path, opener):
         return result
     if last is None:
         raise ValueError("IPTV provider has no server URL")
+    last.refused = refused  # a server refused, even if the last one merely timed out
     raise last

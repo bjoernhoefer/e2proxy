@@ -346,11 +346,7 @@ def _store(db, provider_id, answer, wanted):
             db.execute("INSERT OR IGNORE INTO partial_catalogues VALUES (?,?)", (provider_id, kind))
         db.executemany("INSERT OR REPLACE INTO items VALUES (?,?,?,?,?,?,?,?)",
                        [(provider_id, kind, *row, iptv_catalog._normalize(row[1])) for row in rows])
-        if kind in answer.get("imported", ()):
-            found = {row[0] for row in rows}
-            db.executemany("DELETE FROM items WHERE provider=? AND kind=? AND item_id=?",
-                           [(provider_id, kind, ident) for ident in wanted.get(kind, ())
-                            if ident not in found])
+        # Entries the owner does not know keep their row: its catalogue may simply be older.
 
 
 def ensure(provider_id, kind, ident):

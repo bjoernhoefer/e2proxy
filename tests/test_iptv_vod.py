@@ -143,7 +143,7 @@ def test_hourly_refresh_waits_before_first_run_and_survives_errors(monkeypatch, 
     with pytest.raises(StopIteration):
         iptv_vod._hourly_refresh()
     assert events == [3600, "refresh", 3600]
-    assert "hourly Xtream refresh failed" in caplog.text
+    assert "IPTV hourly" in caplog.text
 
 
 @pytest.fixture

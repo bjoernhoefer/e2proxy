@@ -103,6 +103,25 @@ def test_seed_wins_join_adopts_and_backs_up_once(tmp_path):
     assert store_b.data["y"] == 5 and b.backups == ["b"]
 
 
+def test_new_domain_with_join_hook_merges_after_a_backup(tmp_path):
+    a, b = Mem({"x": [1]}), Mem({"x": [2]})
+    left, right = make(tmp_path, "a", fav=Mem()), make(tmp_path, "b", fav=Mem())
+    for engine, store in ((left, a), (right, b)):
+        engine.scan()
+        engine.state["backup_done"] = True  # synced for a long time before the update
+        engine.domains.append(Domain("new", store.export, store.apply,
+                                     join=lambda _id, x, y: (sorted({*x, *y}), False)))
+    pull(left, right)
+    pull(right, left)
+    pull(left, right)
+    assert a.data == b.data == {"x": [1, 2]}
+    assert left.backups == ["a"] and right.backups == ["b"]
+    assert (a.applied, b.applied) == (1, 1) and not left.state["conflicts"] + right.state["conflicts"]
+    a.data["x"] = [3]
+    pull(right, left)
+    assert b.data == {"x": [3]}
+
+
 def test_edits_and_deletes_propagate_and_tombstones_expire(tmp_path):
     clock = Clock()
     sa, sb = Mem({"x": 1}), Mem()

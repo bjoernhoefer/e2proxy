@@ -48,13 +48,14 @@ def limit_of(provider):
 
 
 class Lease:
-    __slots__ = ("id", "provider_id", "key", "kind", "item", "name", "started",
+    __slots__ = ("id", "provider_id", "account", "key", "kind", "item", "name", "started",
                  "cancel", "stop", "via", "consumers", "_consumer_ids")
 
-    def __init__(self, provider_id, key, kind, item, name, cancel):
+    def __init__(self, provider_id, key, kind, item, name, cancel, account=""):
         self.id = next(_ids)
         self.provider_id, self.key, self.kind = provider_id, key, kind
         self.item, self.name, self.cancel = item, name, cancel
+        self.account = account  # user name: a renewal has its own connection limit
         self.stop = cancel  # WebUI "stop"; live leases replace it with their hub
         self.via = ""  # exit site when the connection is routed (see iptv_route)
         self.started = time.time()
@@ -90,12 +91,13 @@ def count(provider_id, name):
 
 def acquire(provider, key, kind, item="", name="", consumer=None, wait=3.0, cancel=None):
     """Take a connection lease or raise ``LimitReached`` after ``wait`` seconds."""
-    provider_id = provider["id"]
+    provider_id, account = provider["id"], provider.get("username", "")
     deadline = time.monotonic() + wait
     with _cond:
         while True:
             limit = limit_of(provider)
-            active = [lease for lease in _leases.values() if lease.provider_id == provider_id]
+            active = [lease for lease in _leases.values() if lease.provider_id == provider_id
+                      and lease.account == account]
             if limit is None or len(active) < limit:
                 break
             for lease in active:
@@ -109,7 +111,7 @@ def acquire(provider, key, kind, item="", name="", consumer=None, wait=3.0, canc
                          limit, kind, name or item, extra={"component": "iptv"})
                 raise LimitReached(provider_id, limit)
             _cond.wait(remaining)
-        lease = Lease(provider_id, key, kind, item, name, cancel)
+        lease = Lease(provider_id, key, kind, item, name, cancel, account)
         _leases[lease.id] = lease
         _count(provider_id, "opened")
         if consumer:

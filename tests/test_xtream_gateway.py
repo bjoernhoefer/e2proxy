@@ -251,6 +251,16 @@ def test_xtream_selection_errors_fail_closed(server, gateway, monkeypatch):
     assert http(url)[0] == 503
 
 
+def test_xtream_skips_a_single_missing_channel(server, gateway, monkeypatch):
+    from e2proxy import iptv_catalog
+
+    gateway[3].append({"ref": "iptv:dedicated:43", "name": "Gone", "folders": ["iptv"]})
+    monkeypatch.setattr(iptv_catalog, "get_live_item",
+                        lambda pid, ident: {"id": ident, "extension": "ts"} if ident == "42" else None)
+    status, streams = _api(server, "get_live_streams")
+    assert status == 200 and [stream["name"] for stream in streams] == ["News", "News"]
+
+
 def test_xtream_guide_limit_fails_instead_of_truncating(server, gateway, monkeypatch):
     from e2proxy import xtream_gateway
 

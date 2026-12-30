@@ -350,6 +350,9 @@ def adopt_api(req):
             log.error("IPTV adoption stopped, backup failed: %s", type(error).__name__)
             return {"ok": False, "error": "Backup failed, nothing was changed"}, 500
         files = _snapshot()
+        with iptv._lock:
+            if any(p not in iptv._read() for p in (target, source)):
+                raise AdoptError("The providers changed in the meantime, please try again")
         try:
             with closing(iptv_vod._db()) as db, db:
                 db.execute("BEGIN IMMEDIATE")

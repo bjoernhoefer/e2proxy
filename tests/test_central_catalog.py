@@ -320,3 +320,37 @@ def test_vod_rejects_invalid_peer_data(sites, loaded, item, value):
     before = sync_domains.vod_export()
     assert sync_domains.vod_apply({item: value}) == [item]
     assert sync_domains.vod_export() == before
+
+
+def test_older_owner_catalogue_never_drops_a_selected_channel(sites):
+    vm = sites(rows=ROWS[:1])
+    configure("both", [vm])
+    fill(ROWS)
+    favorites.save_favorites([{"ref": "iptv:p1:1", "name": "Eins"}, {"ref": "iptv:p1:2", "name": "Zwei"}])
+    central_catalog.fetch_selected()
+    assert iptv_catalog.get_live_item("p1", "2")["name"] == "DE: Sender Zwei"
+
+
+def test_first_vod_join_merges_and_converges_in_any_order():
+    default = {"kind": "series", "name": "Series", "position": 0}
+    custom = {**default, "name": "Serien", "position": 2}
+    plain = {**SERIES, "display": "", "folders": ["series"], "mode": "custom", "seasons": [1], "episodes": []}
+    edited = {**plain, "display": "Eigener Name", "folders": ["kids"], "seasons": [2], "episodes": ["e9"]}
+    for item, left, right, wanted in (
+            ("folder/series", default, custom, {**custom, "position": 0}),
+            ("series/p1/20", plain, edited, {**edited, "seasons": [1, 2]}),
+            ("series/p1/20", {**plain, "mode": "all", "seasons": []}, edited,
+             {**edited, "mode": "all", "seasons": [], "episodes": []})):
+        assert sync_domains.vod_join(item, left, right) == sync_domains.vod_join(item, right, left) \
+            == (wanted, False)
+        assert sync_domains.vod_join(item, wanted, right)[0] == wanted
+    other = {**edited, "display": "Anderer Name"}
+    assert sync_domains.vod_join("series/p1/20", edited, other)[1] is True
+    assert sync_domains.vod_join("series/p1/20", edited, {"name": 1}) is None
+
+
+def test_exported_titles_are_always_accepted_by_peers(sites, loaded):
+    with closing(iptv_vod._db()) as db, db:
+        db.execute("INSERT INTO movies VALUES ('p1','10',?,'mkv')", ("Ein\tFilm\n2" + "x" * 2000,))
+    value = sync_domains.vod_export()["movie/p1/10"]
+    assert value["name"].startswith("Ein Film 2") and sync_domains._valid_vod_item("movie", value)

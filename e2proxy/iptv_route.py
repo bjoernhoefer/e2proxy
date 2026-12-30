@@ -52,11 +52,14 @@ def open_upstream(provider, kind, item_id, extension, user_agent, range_header=N
         return _open_direct(provider, kind, item_id, extension, user_agent, range_header)
     except iptv_stream.StreamOpenError as error:
         # 4xx may mean an expired subscription; only a verified rejection switches the access.
-        if (error.status and 400 <= error.status < 500 and error.status not in (416, 429)
-                and iptv_access.check(provider.get("id"))):
-            return _open_direct(iptv.get_provider(provider["id"]), kind, item_id, extension,
-                                user_agent, range_header)
-        raise
+        if not getattr(error, "refused", False) or error.status in (416, 429):
+            raise
+        iptv_access.check(provider.get("id"))
+        # Also retry when a parallel request has just switched.
+        current = iptv.get_provider(provider.get("id"))
+        if not current or all(current.get(key) == provider.get(key) for key in ("username", "password")):
+            raise
+        return _open_direct(current, kind, item_id, extension, user_agent, range_header)
 
 
 def _open_direct(provider, kind, item_id, extension, user_agent, range_header):

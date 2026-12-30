@@ -184,6 +184,23 @@ def clear_early(provider_id):
             _save(early)
 
 
+def _probe(provider_id, access):
+    """(rejected, reason, usable) over all servers playback would try, not only the active one.
+
+    One accepting server means the subscription is fine, whatever a retired server answers.
+    """
+    from e2proxy import iptv, iptv_servers
+
+    refusal = ""
+    for base in iptv_servers.candidates({**access, "id": provider_id}):
+        rejected, reason, usable = iptv.probe_access({**access, "url": base})
+        if usable:
+            return False, "", True
+        if rejected:
+            refusal = refusal or reason
+    return bool(refusal), refusal, False
+
+
 def check(provider_id, force=False):
     """Switch early when the current access is rejected and the next one works.
 
@@ -204,11 +221,11 @@ def check(provider_id, force=False):
         if not force and now - _checked.get(provider_id, -CHECK_INTERVAL) < CHECK_INTERVAL:
             return False
         _checked[provider_id] = now
-    rejected, reason = iptv.probe_access(accesses[current])[:2]
+    rejected, reason = _probe(provider_id, accesses[current])[:2]
     if not rejected:
         return False
     following = accesses[current + 1]
-    refused, _, reachable = iptv.probe_access(following)
+    refused, _, reachable = _probe(provider_id, following)
     if refused or not reachable:
         log.warning("IPTV provider %s: current access rejected (%s), planned access not usable yet",
                     provider_id, reason, extra={"component": "iptv"})
@@ -231,10 +248,15 @@ def check(provider_id, force=False):
 
 def check_planned():
     """Hourly: notice a rejection even when only redirects are delivered."""
-    from e2proxy import iptv
+    from e2proxy import iptv, iptv_route
 
     for provider in iptv.get_providers():
-        if provider.get("id"):
+        try:
+            # A routed provider sees the exit site's address; asking from here proves nothing.
+            routed = iptv_route.peer_of(provider.get("id"))
+        except iptv_route.RouteError:
+            continue
+        if provider.get("id") and not routed:
             check(provider["id"])
 
 

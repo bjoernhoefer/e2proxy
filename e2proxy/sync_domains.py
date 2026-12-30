@@ -509,6 +509,11 @@ def xtream_apply(changes, _fetch=None):
 _VOD_KINDS = {"movie": ("movies", "item_id", "movies"), "series": ("series_rules", "series_id", "series")}
 
 
+def _vod_name(name, ident):
+    """Provider titles may contain tabs or line breaks, which peers would reject."""
+    return " ".join(name.split())[:500] or ident
+
+
 def vod_export():
     from e2proxy import iptv_vod
     items = {}
@@ -529,11 +534,11 @@ def vod_export():
 
         for provider, ident, name, extension in db.execute("SELECT provider,item_id,name,extension FROM movies"):
             items[f"movie/{provider}/{ident}"] = {
-                "name": name, "extension": extension, **common("movie", provider, ident)}
+                "name": _vod_name(name, ident), "extension": extension, **common("movie", provider, ident)}
         for provider, ident, name, mode, seasons, episodes in db.execute(
                 "SELECT provider,series_id,name,mode,seasons,episodes FROM series_rules"):
             items[f"series/{provider}/{ident}"] = {
-                "name": name, "mode": mode, "seasons": sorted(json.loads(seasons)),
+                "name": _vod_name(name, ident), "mode": mode, "seasons": sorted(json.loads(seasons)),
                 "episodes": sorted(json.loads(episodes)), **common("series", provider, ident)}
     return items
 
@@ -563,6 +568,33 @@ def _valid_vod_item(kind, value):
             and all(type(season) is int and 0 <= season <= 999 for season in seasons)
             and isinstance(episodes, list) and len(episodes) <= 5000
             and all(isinstance(ident, str) and _PROVIDER_ID.match(ident) for ident in episodes))
+
+
+def vod_join(item_id, local, remote):
+    """Merge what two nodes selected before they first synced: customised beats default."""
+    kind, _, ident = item_id.partition("/")
+    if kind == "folder":
+        if not _valid_vod_folder(ident, remote) or local["kind"] != remote["kind"]:
+            return None
+        default = {"movies": "Movies", "series": "Series"}.get(ident)
+        names = {local["name"], remote["name"]} - {default}
+        return {"kind": local["kind"], "name": max(names) if names else default,
+                "position": min(local["position"], remote["position"])}, len(names) > 1
+    if kind not in _VOD_KINDS or not _valid_vod_item(kind, remote):
+        return None
+    default = [_VOD_KINDS[kind][2]]
+    folders = [value["folders"] for value in (local, remote) if value["folders"] not in ([], default)]
+    displays = {local["display"], remote["display"]} - {""}
+    merged = {"name": max(local["name"], remote["name"]), "display": max(displays, default=""),
+              "folders": sorted(set().union(*folders)) if folders else default}
+    if kind == "movie":
+        merged["extension"] = max(local["extension"], remote["extension"])
+    elif "all" in (local["mode"], remote["mode"]):
+        merged.update(mode="all", seasons=[], episodes=[])
+    else:
+        merged.update(mode="custom", seasons=sorted({*local["seasons"], *remote["seasons"]}),
+                      episodes=sorted({*local["episodes"], *remote["episodes"]}))
+    return (merged, len(displays) > 1) if _valid_vod_item(kind, merged) else None
 
 
 def _remove_vod(db, kind, provider, ident):
@@ -663,7 +695,8 @@ def vod_apply(changes, _fetch=None):
     except (OSError, sqlite3.Error) as error:
         log.error("Synced VOD selection could not be saved: %s", type(error).__name__)
         return list(changes)
-    iptv_vod._selection_changed()
+    if len(failed) < len(changes):
+        iptv_vod._selection_changed()
     if load:
         iptv_vod.load_synced_series(load)
     return failed
@@ -678,6 +711,6 @@ def default_domains():
         Domain("policies", policies_export, policies_apply),
         Domain("logos", logos_export, logos_apply, blob=logos_blob),
         Domain("iptv", providers_export, providers_apply, roles=IPTV_ROLES, secret=True),
-        Domain("vod", vod_export, vod_apply, roles=IPTV_ROLES),
+        Domain("vod", vod_export, vod_apply, roles=IPTV_ROLES, join=vod_join),
         Domain("xtream", xtream_export, xtream_apply, roles=IPTV_ROLES, secret=True),
     ]
