@@ -45,9 +45,16 @@ _I18N = {
         "dup.from": "Old provider", "dup.to": "New provider", "dup.search": "Search",
         "dup.none": "No selected entries at the old provider.",
         "dup.id": "same ID", "dup.name": "same title", "dup.similar": "similar title", "dup.no": "not found",
-        "dup.linked": "already linked", "dup.leave": "– leave as it is –", "dup.manual": "Search by hand",
+        "dup.linked": "new source already attached", "dup.leave": "– leave as it is –", "dup.manual": "Search by hand",
         "dup.live_action": "Stations", "dup.reserve": "New source first, old one stays as reserve",
         "dup.replace": "Replace the old source", "dup.add": "Old source first, new one as reserve",
+        "dup.scope": "Applies to stations only. Films and series have one source and always move to the new provider.",
+        "dup.found": "{0} found, choose one:", "dup.found_more": "More than {0} found, refine the search:",
+        "dup.no_result": "Nothing found in the catalogue of the new provider.",
+        "dup.last": "Last move ({0}): {1} → {2}. {3} stations, {4} films, {5} series.",
+        "dup.undo": "Undo", "dup.undo_confirm": "Undo this move? Entries you changed since then stay as they are.",
+        "dup.undone": "Undone: {0} stations, {1} films, {2} series.",
+        "dup.undo_skipped": "Changed since the move and left as they are: {0}",
         "dup.identity": "With a new first source, Plex and Jellyfin may list the station again.",
         "dup.all": "Select all unique", "dup.nothing": "Select none", "dup.more": "Show more",
         "dup.apply": "Apply {0} selected",
@@ -100,9 +107,16 @@ _I18N = {
         "dup.from": "Alter Provider", "dup.to": "Neuer Provider", "dup.search": "Suchen",
         "dup.none": "Beim alten Provider ist nichts ausgewählt.",
         "dup.id": "gleiche ID", "dup.name": "gleicher Titel", "dup.similar": "ähnlicher Titel", "dup.no": "nicht gefunden",
-        "dup.linked": "bereits verknüpft", "dup.leave": "– unverändert lassen –", "dup.manual": "Von Hand suchen",
+        "dup.linked": "neue Quelle bereits hinterlegt", "dup.leave": "– unverändert lassen –", "dup.manual": "Von Hand suchen",
         "dup.live_action": "Sender", "dup.reserve": "Neue Quelle zuerst, alte bleibt als Reserve",
         "dup.replace": "Alte Quelle ersetzen", "dup.add": "Alte Quelle zuerst, neue als Reserve",
+        "dup.scope": "Gilt nur für Sender. Filme und Serien haben eine einzige Quelle und ziehen immer zum neuen Provider um.",
+        "dup.found": "{0} gefunden, bitte wählen:", "dup.found_more": "Mehr als {0} gefunden, Suche verfeinern:",
+        "dup.no_result": "Im Katalog des neuen Providers nichts gefunden.",
+        "dup.last": "Letzte Übernahme ({0}): {1} → {2}. {3} Sender, {4} Filme, {5} Serien.",
+        "dup.undo": "Rückgängig machen", "dup.undo_confirm": "Diese Übernahme rückgängig machen? Seitdem geänderte Einträge bleiben, wie sie sind.",
+        "dup.undone": "Rückgängig gemacht: {0} Sender, {1} Filme, {2} Serien.",
+        "dup.undo_skipped": "Seit der Übernahme geändert und daher belassen: {0}",
         "dup.identity": "Mit einer neuen ersten Quelle führen Plex und Jellyfin den Sender eventuell neu auf.",
         "dup.all": "Alle eindeutigen wählen", "dup.nothing": "Keine wählen", "dup.more": "Mehr anzeigen",
         "dup.apply": "{0} ausgewählte übernehmen",
@@ -143,6 +157,9 @@ CSS = """
 .acc-match{display:grid;grid-template-columns:1fr 1fr auto;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--border)}
 .acc-match>*{min-width:0;overflow-wrap:anywhere}.acc-match small{color:var(--muted)}
 .acc-match .acc-manual{grid-column:1/-1}
+.acc-results{max-height:240px;overflow:auto;margin-top:6px}
+.acc-result{display:block;width:100%;text-align:left;font:inherit;font-size:13px;color:var(--text);background:none;border:0;border-bottom:1px solid var(--border);padding:8px;cursor:pointer}
+.acc-result:hover,.acc-result:focus-visible{background:var(--surface2)}.acc-result[aria-pressed=true]{color:var(--green)}
 @media(max-width:700px){.acc-two,.acc-sum,.acc-match{grid-template-columns:1fr}.acc-match .acc-pill{justify-self:start}}
 """
 
@@ -373,13 +390,20 @@ function accAdopt(p, sourceId) {
   return preview();
 }
 
+function dupQuery(name) {
+  // Country and quality prefixes or the year differ between vendors.
+  const short = name.replace(/^(?:\|[^|]*\|\s*|[A-Z0-9+]{2,6}(?:\s+-\s+|\s*[:|]\s*))+/, '')
+    .replace(/\s*\(\d{4}\)\s*$/, '').trim();
+  return short || name;
+}
+
 function accDuplicates(sourceId, targetId) {
   const dialog = accDialog(t('dup.title'));
   const names = iptvProviders.map(o => [o.id, o.name]);
   const source = accSelect(t('dup.from'), names, sourceId);
   const target = accSelect(t('dup.to'), names, targetId || iptvProviders.find(o => o.id !== sourceId).id);
   const action = accSelect(t('dup.live_action'), ['reserve', 'replace', 'add'].map(k => [k, t('dup.' + k)]), 'reserve');
-  action.wrap.append(accEl('span', 'card-desc', t('dup.identity')));
+  action.wrap.append(accEl('span', 'card-desc', t('dup.scope') + ' ' + t('dup.identity')));
   const status = accEl('p', 'card-desc');
   status.setAttribute('role', 'status');
   const list = accEl('div');
@@ -423,30 +447,53 @@ function accDuplicates(sourceId, targetId) {
     const right = accEl('div', 'flex');
     right.append(accEl('span', 'acc-pill ' + row.match, t('dup.' + (row.match || 'no')) +
       (row.count > 1 ? ' ×' + row.count : '')), accButton(t('dup.manual'), () => {
-      if (el.querySelector('.acc-manual')) return;
-      const search = accEl('input', 'input acc-manual');
+      const open = el.querySelector('.acc-manual');
+      if (open) { open.remove(); return; }
+      const box = accEl('div', 'acc-manual');
+      const search = accEl('input', 'input');
       search.type = 'search';
+      search.value = dupQuery(row.name);
       search.placeholder = t('common.search');
       search.setAttribute('aria-label', t('dup.manual') + ': ' + row.name);
+      const info = accEl('small');
+      info.setAttribute('role', 'status');
+      const results = accEl('div', 'acc-results');
       let timer = null, serial = 0;
-      search.addEventListener('input', () => {
-        clearTimeout(timer);
-        timer = setTimeout(async () => {
-          const mine = ++serial;
-          try {
-            const r = await fetch('/api/iptv/catalog?' + new URLSearchParams(
-              {id:target.input.value, kind:row.kind, q:search.value, offset:'0'}));
-            const d = await r.json();
-            if (mine !== serial) return;
-            if (!d.ok) throw new Error();
-            Array.from(select.options).forEach(o => { if (o.value && o.value !== select.value) o.remove(); });
-            fill(d.items.map(item => ({id:String(item.id), name:item.name, category:item.category_name || ''})));
-            select.options[0].textContent = t('dup.leave') + ' (' + (select.options.length - 1) + ')';
-          } catch (e) { showToast(t('iptv.catalog_error'), 'error'); }
-        }, 250);
-      });
-      el.append(search);
+      const lookup = async () => {
+        const mine = ++serial;
+        results.replaceChildren();
+        if (!search.value.trim()) { info.textContent = ''; return; }
+        info.textContent = t('acc.comparing');
+        let d;
+        try {
+          const r = await fetch('/api/iptv/catalog?' + new URLSearchParams(
+            {id:target.input.value, kind:row.kind, q:search.value.trim(), offset:'0'}));
+          d = await r.json();
+        } catch (e) { d = {ok:false}; }
+        if (mine !== serial) return;
+        if (!d.ok) { info.textContent = centralError(d) || d.error || t('iptv.catalog_error'); return; }
+        info.textContent = !d.items.length ? t('dup.no_result')
+          : accText(d.more ? 'dup.found_more' : 'dup.found', d.items.length);
+        d.items.forEach(item => {
+          const id = String(item.id);
+          const pick = accEl('button', 'acc-result',
+            item.name + (item.category ? ' · ' + item.category : '') + ' (' + id + ')');
+          pick.type = 'button';
+          pick.setAttribute('aria-pressed', String(select.value === id));
+          pick.addEventListener('click', () => {
+            fill([{id, name:item.name, category:item.category}]);
+            select.value = id;
+            select.dispatchEvent(new Event('change'));
+            results.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === pick)));
+          });
+          results.append(pick);
+        });
+      };
+      search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(lookup, 250); });
+      box.append(search, info, results);
+      el.append(box);
       search.focus();
+      return lookup();
     }));
     el.append(left, select, right);
     return el;
@@ -480,12 +527,36 @@ function accDuplicates(sourceId, targetId) {
     } catch (e) { d = {ok:false}; }
     if (!d.ok) { status.textContent = centralError(d) || d.error || t('acc.failed'); return; }
     await search();
+    await loadUndo();
     status.textContent = [accText('dup.done', d.moved.live, d.moved.movies, d.moved.series),
       d.series_failed ? accText('dup.series_failed', d.series_failed) : '',
       d.episodes_missing ? accText('dup.episodes_missing', d.episodes_missing) : '',
       d.skipped_channels.length ? accText('dup.skipped', d.skipped_channels.join(', ')) : '',
       accText('acc.adopted', d.backup)].filter(Boolean).join(' ');
   }, 'btn-primary');
+  const undo = accEl('div', 'acc-row');
+  const loadUndo = async () => {
+    let last = null;
+    try { last = (await (await fetch('/api/iptv/duplicates/undo')).json()).last; } catch (e) {}
+    undo.hidden = !last;
+    undo.replaceChildren();
+    if (!last) return;
+    undo.append(accEl('span', 'acc-text', accText('dup.last', new Date(last.time * 1000).toLocaleString(),
+      last.source.name, last.target.name, last.moved.live, last.moved.movies, last.moved.series)),
+    accButton(t('dup.undo'), async () => {
+      if (!confirm(t('dup.undo_confirm'))) return;
+      status.textContent = t('acc.comparing');
+      let d;
+      try { d = await apiPost('/api/iptv/duplicates/undo', {id:last.id}); } catch (e) { d = {ok:false}; }
+      if (d.ok) await search();
+      await loadUndo();
+      status.textContent = !d.ok ? d.error || t('acc.failed') : [
+        accText('dup.undone', d.restored.live, d.restored.movies, d.restored.series),
+        d.skipped.length ? accText('dup.undo_skipped', d.skipped.join(', ')) : '',
+        accText('acc.adopted', d.backup)].filter(Boolean).join(' ');
+    }));
+  };
+  undo.hidden = true;
   // The generic button helper re-enables the button; an empty choice must stay disabled.
   apply.addEventListener('click', () => setTimeout(count, 0));
   source.input.addEventListener('change', search);
@@ -497,8 +568,8 @@ function accDuplicates(sourceId, targetId) {
     accButton(t('dup.nothing'), () => { choice = new Map(); draw(true); }));
   const actions = accEl('div', 'flex');
   actions.append(apply, accButton(t('acc.close'), async () => { dialog.close(); await loadIptv(); }));
-  dialog.append(accEl('p', 'card-desc', t('dup.hint')), grid, action.wrap, tools, list, more, status, actions);
-  return search();
+  dialog.append(accEl('p', 'card-desc', t('dup.hint')), undo, grid, action.wrap, tools, list, more, status, actions);
+  return Promise.all([search(), loadUndo()]);
 }
 
 async function accHint(p, panel) {

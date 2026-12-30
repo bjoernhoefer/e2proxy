@@ -524,13 +524,16 @@ def vod_export():
             kinds[ident] = kind
             items[f"folder/{ident}"] = {"kind": kind, "name": name, "position": position}
         display = {row[:3]: row[3] for row in db.execute("SELECT kind,provider,item_id,name FROM display_names")}
+        origins = {row[:3]: json.loads(row[3]) for row in db.execute(
+            "SELECT kind,provider,item_id,origin FROM gateway_ids")}
         members = {}
         for folder, provider, ident in db.execute("SELECT folder_id,provider,item_id FROM vod_memberships"):
             members.setdefault((kinds.get(folder), provider, ident), []).append(folder)
 
         def common(kind, provider, ident):
             key = (kind, provider, ident)
-            return {"display": display.get(key, ""), "folders": sorted(members.get(key, []))}
+            return {"display": display.get(key, ""), "folders": sorted(members.get(key, [])),
+                    **({"gateway": origins[key]} if key in origins else {})}
 
         for provider, ident, name, extension in db.execute("SELECT provider,item_id,name,extension FROM movies"):
             items[f"movie/{provider}/{ident}"] = {
@@ -550,8 +553,18 @@ def _valid_vod_folder(ident, value):
                  or ident == _VOD_KINDS[value["kind"]][2]))
 
 
+def _valid_origin(value):
+    episodes = value.get("episodes") if isinstance(value, dict) else None
+    return (isinstance(episodes, dict) and set(value) == {"provider", "id", "episodes"}
+            and len(episodes) <= 5000
+            and all(isinstance(ident, str) and bool(_PROVIDER_ID.match(ident))
+                    for ident in (value["provider"], value["id"], *episodes, *episodes.values())))
+
+
 def _valid_vod_item(kind, value):
     if not isinstance(value, dict) or not _text(value.get("name")):
+        return False
+    if "gateway" in value and not _valid_origin(value["gateway"]):
         return False
     display, folders = value.get("display"), value.get("folders")
     if (not isinstance(display, str) or len(display) > 200
@@ -594,13 +607,17 @@ def vod_join(item_id, local, remote):
     else:
         merged.update(mode="custom", seasons=sorted({*local["seasons"], *remote["seasons"]}),
                       episodes=sorted({*local["episodes"], *remote["episodes"]}))
+    origins = [value["gateway"] for value in (local, remote) if value.get("gateway")]
+    if origins:
+        merged["gateway"] = max(origins, key=lambda origin: json.dumps(origin, sort_keys=True))
     return (merged, len(displays) > 1) if _valid_vod_item(kind, merged) else None
 
 
 def _remove_vod(db, kind, provider, ident):
     table, column, _ = _VOD_KINDS[kind]
     db.execute(f"DELETE FROM {table} WHERE provider=? AND {column}=?", (provider, ident))
-    db.execute("DELETE FROM display_names WHERE provider=? AND kind=? AND item_id=?", (provider, kind, ident))
+    for table in ("display_names", "gateway_ids"):
+        db.execute(f"DELETE FROM {table} WHERE provider=? AND kind=? AND item_id=?", (provider, kind, ident))
     if kind == "series":
         db.execute("DELETE FROM episodes WHERE provider=? AND series_id=?", (provider, ident))
 
@@ -631,6 +648,10 @@ def _store_vod(db, kind, provider, ident, value):
     else:
         db.execute("DELETE FROM display_names WHERE provider=? AND kind=? AND item_id=?",
                    (provider, kind, ident))
+    db.execute("DELETE FROM gateway_ids WHERE provider=? AND kind=? AND item_id=?", (provider, kind, ident))
+    if value.get("gateway"):
+        db.execute("INSERT INTO gateway_ids VALUES (?,?,?,?)",
+                   (provider, kind, ident, json.dumps(value["gateway"], separators=(",", ":"))))
     return load
 
 

@@ -226,7 +226,7 @@ def test_find_stale_only_removes_fully_superseded_older_folders():
 
 
 class _Library(BaseHTTPRequestHandler):
-    calls, deleted, task_runs = [], [], []
+    calls, deleted, task_runs, started = [], [], [], []
 
     def log_message(self, *args):
         pass
@@ -240,7 +240,9 @@ class _Library(BaseHTTPRequestHandler):
 
     def do_GET(self):
         type(self).calls.append(self.path)
-        if self.path.startswith("/ScheduledTasks/abc"):
+        if self.path.startswith("/ScheduledTasks?"):
+            self._json([{"Key": jellyfin_sync.TASK_KEY, "Id": "abc"}])
+        elif self.path.startswith("/ScheduledTasks/abc"):
             done = time.strftime("%Y-%m-%dT%H:%M:%S.1234567Z", time.gmtime())
             self._json({"State": "Idle" if type(self).task_runs else "Running",
                         "LastExecutionResult": {"EndTimeUtc": done, "Status": "Completed"}})
@@ -251,6 +253,11 @@ class _Library(BaseHTTPRequestHandler):
         else:
             self._json({"Items": []})
 
+    def do_POST(self):
+        type(self).started.append(self.path)
+        self.send_response(204)
+        self.end_headers()
+
     def do_DELETE(self):
         type(self).deleted.append(self.path.rsplit("/", 1)[-1])
         self.send_response(204)
@@ -260,7 +267,7 @@ class _Library(BaseHTTPRequestHandler):
 def test_sync_then_cleanup_removes_superseded_entry(monkeypatch, tmp_path):
     from e2proxy import xtream_config
 
-    _Library.calls, _Library.deleted, _Library.task_runs = [], [], []
+    _Library.calls, _Library.deleted, _Library.task_runs, _Library.started = [], [], [], []
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _Library)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     monkeypatch.setattr(jellyfin_sync, "POLL_SECONDS", 0.01)
@@ -273,7 +280,8 @@ def test_sync_then_cleanup_removes_superseded_entry(monkeypatch, tmp_path):
     finally:
         srv.shutdown()
     assert _Library.deleted == ["old1"]
-    assert len(_Library.task_runs) == 2  # waited for the running task before cleaning up
+    # Waited for the running task; one more sync recreates titles whose folder was only outdated.
+    assert _Library.started == ["/ScheduledTasks/Running/abc"] and len(_Library.task_runs) == 3
     assert jellyfin_sync._state["last"]["ok"] and "1 old" in jellyfin_sync._state["last"]["message"]
 
 

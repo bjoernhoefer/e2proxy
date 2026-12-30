@@ -441,6 +441,33 @@ def test_xtream_uses_real_provider_scoped_vod_selections(server, gateway, monkey
         "episodes"]["1"][0]["title"] == "Selected episode"
 
 
+def test_xtream_exports_all_existing_providers(server, gateway, monkeypatch, tmp_path):
+    """A channel or title of a second provider plays with that provider's own account."""
+    from e2proxy import iptv, iptv_vod
+
+    settings, dedicated, _, favorites = gateway
+    second = {**dedicated, "id": "second", "username": "second-user", "password": "second-pass"}
+    monkeypatch.setattr(iptv, "get_providers", lambda: [dedicated, second])
+    monkeypatch.setattr(iptv, "get_provider", lambda ident: {"dedicated": dedicated, "second": second}.get(ident))
+    monkeypatch.setattr(iptv, "DATA_DIR", str(tmp_path))
+    favorites.append({"ref": "iptv:second:50", "name": "Second", "folders": ["iptv"]})
+    with iptv_vod._db() as db, db:
+        db.execute("INSERT INTO movies VALUES ('second','43','Second movie','mp4')")
+        db.execute("INSERT INTO vod_memberships VALUES ('movies','second','43')")
+    _, movies = _api(server, "get_vod_streams")
+    _, live = _api(server, "get_live_streams")
+    assert [item["name"] for item in movies] == ["Second movie"]
+    assert "Second" in [item["name"] for item in live] and "Hidden" not in [item["name"] for item in live]
+    assert not any(key.startswith("_") for key in movies[0])
+    channel = next(item for item in live if item["name"] == "Second")
+    for path in (f"/movie/gateway/gateway-pass/{movies[0]['stream_id']}.mp4",
+                 f"/live/gateway/gateway-pass/{channel['stream_id']}.ts"):
+        status, headers = _response(server + path)
+        assert status == 302 and "/second-user/second-pass/" in headers["Location"]
+    settings["delivery"] = "proxy"
+    assert _response(server + path)[1]["Location"].startswith("/stream?")
+
+
 def test_xtream_exception_does_not_log_credentials(server, monkeypatch, caplog):
     from e2proxy import xtream_gateway
 
