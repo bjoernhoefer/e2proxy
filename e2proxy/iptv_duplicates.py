@@ -137,14 +137,18 @@ def _move_memberships(db, kind, source_id, old, target_id, new):
 
 
 def _move_movies(db, source_id, target_id, chosen, catalogue):
+    from e2proxy import iptv_vod
+
     moved = 0
     for old, new in chosen.items():
         if not db.execute("DELETE FROM movies WHERE provider=? AND item_id=?",
                           (source_id, old)).rowcount:
             continue
         name, extension = catalogue[new]
-        if db.execute("INSERT OR IGNORE INTO movies VALUES (?,?,?,?)",
-                      (target_id, new, name, extension)).rowcount:
+        added = db.execute("INSERT OR IGNORE INTO movies VALUES (?,?,?,?)",
+                           (target_id, new, name, extension)).rowcount
+        iptv_vod.carry_origin(db, "movie", (source_id, old), (target_id, new) if added else None)
+        if added:
             for table in ("sizes", "probes"):
                 db.execute(f"DELETE FROM {table} WHERE provider=? AND kind='movie' AND item_id=?",
                            (target_id, new))
@@ -155,6 +159,8 @@ def _move_movies(db, source_id, target_id, chosen, catalogue):
 
 def _move_series(db, source_id, target_id, chosen, details):
     """Rules and single episodes follow by season and episode number."""
+    from e2proxy import iptv_vod
+
     moved, lost, kept = 0, 0, 0
     for old, new in chosen.items():
         rule = db.execute("SELECT mode,seasons,episodes FROM series_rules WHERE provider=? AND series_id=?",
@@ -186,6 +192,11 @@ def _move_series(db, source_id, target_id, chosen, details):
                     db.execute("INSERT OR REPLACE INTO episodes VALUES (?,?,?,?,?,?,?)",
                                (target_id, new, episode["id"], episode["name"], episode["season"],
                                 episode["episode"], episode["extension"]))
+        same = {}
+        for ident, number in previous.items():
+            if number in by_number:
+                same.setdefault(by_number[number], ident)
+        iptv_vod.carry_origin(db, "series", (source_id, old), None if exists else (target_id, new), same)
         db.execute("DELETE FROM series_rules WHERE provider=? AND series_id=?", (source_id, old))
         db.execute("DELETE FROM episodes WHERE provider=? AND series_id=?", (source_id, old))
         _move_memberships(db, "series", source_id, old, target_id, new)
@@ -249,7 +260,7 @@ def hint_api(req):
 
 @extensions.route("POST", "/api/iptv/duplicates/apply")
 def apply_api(req):
-    from e2proxy import backup, iptv_vod, unified_channels
+    from e2proxy import backup, iptv_undo, iptv_vod, unified_channels
 
     action = req.data.get("live_action", "reserve")
     if action not in ACTIONS:
@@ -267,6 +278,8 @@ def apply_api(req):
             log.error("IPTV duplicates stopped, backup failed: %s", type(error).__name__)
             return {"ok": False, "error": "Backup failed, nothing was changed"}, 500
         files, live, skipped = iptv_adopt._snapshot(), 0, []
+        previous = favorites.load_favorites(strict=True) if chosen["live"] else []
+        undo = iptv_undo.capture(source, target, chosen)
         try:
             with closing(iptv_vod._db()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
@@ -291,7 +304,10 @@ def apply_api(req):
             unified_channels.schedule_epg_refresh()
         log.info("IPTV duplicates moved from %s to %s: live=%d movies=%d series=%d", source["id"],
                  target["id"], live, movies, series, extra={"component": "iptv"})
-        return {"ok": True, "backup": saved, "moved": {"live": live, "movies": movies, "series": series},
+        moved = {"live": live, "movies": movies, "series": series}
+        if any(moved.values()):
+            iptv_undo.record(undo, action, moved, saved, previous)
+        return {"ok": True, "backup": saved, "moved": moved,
                 "skipped_channels": skipped[:100], "series_failed": len(failed) + kept, "episodes_missing": lost}
     except AdoptError as error:
         return {"ok": False, "error": str(error)}, 400

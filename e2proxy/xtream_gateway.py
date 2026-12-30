@@ -54,10 +54,13 @@ def _stable_id(kind, *parts):
 
 
 def _provider(settings):
+    """The preferred provider; after its removal the first remaining one keeps the export alive."""
     ident = settings.get("provider_id")
     if not ident:
         return None
-    provider = next((item for item in iptv.get_providers() if item.get("id") == ident), None)
+    providers = iptv.get_providers()
+    provider = next((item for item in providers if item.get("id") == ident),
+                    providers[0] if providers else None)
     if not provider:
         raise ValueError("IPTV provider not found")
     iptv.direct_base_url(provider)
@@ -69,6 +72,7 @@ def _live_snapshot(provider):
     favorites = get_favorites()
     categories, streams, seen, folder_ids = [], [], {}, {}
     provider_id = provider["id"] if provider else None
+    known = {item["id"] for item in iptv.get_providers()} if provider else set()
     absent = 0
     sat_names, icons = channel_media.sat_channel_names(), {}
     for folder in folders:
@@ -91,6 +95,8 @@ def _live_snapshot(provider):
             ref = next((value for value in ordered
                         if not value.startswith("iptv:")
                         or (provider_id and value.startswith(f"iptv:{provider_id}:"))), None)
+            if ref is None:
+                ref = next((value for value in ordered if value.split(":", 2)[1] in known), None)
             from e2proxy import source_policy
             routed = source_policy.configured()
             if ref is None and routed:
@@ -141,9 +147,28 @@ def _public_live(stream):
 
 
 def _vod_snapshot(provider):
+    """Selected VOD of all providers, the preferred one first.
+
+    Exported IDs come from the entry a title was first selected as (``gateway_ids``), so
+    moving it to another provider does not change what Jellyfin stored.
+    """
     if not provider:
         return [], [], [], []
-    snapshot = iptv_vod.get_vod_snapshot(provider["id"])
+    ids = dict.fromkeys([provider["id"], *(item["id"] for item in iptv.get_providers())])
+    snapshots = {ident: iptv_vod.get_vod_snapshot(ident) for ident in ids}
+    origins = iptv_vod.gateway_origins()
+    selected = {(kind, ident, item["id"]) for ident, snapshot in snapshots.items()
+                for kind, items in (("movie", snapshot["movies"]), ("series", snapshot["series"]))
+                for item in items}
+    keys, used = {}, set()
+    for entry in sorted(selected):
+        kind, ident, item_id = entry
+        origin = origins.get(entry)
+        source = (kind, origin["provider"], origin["id"]) if origin else entry
+        if source in used or (source != entry and source in selected):
+            origin, source = None, entry
+        used.add(source)
+        keys[entry] = (source[1:], origin["episodes"] if origin else {})
     categories, movies, series, episodes = [], [], [], []
     category_ids = {}
     seen = {}
@@ -155,53 +180,59 @@ def _vod_snapshot(provider):
         seen[(kind, ident)] = key
         return ident
 
-    for folder in snapshot["folders"]:
+    for folder in snapshots[provider["id"]]["folders"]:
         kind = folder["kind"]
         ident = unique("vod-folder", kind, folder["id"])
         category_ids[(kind, folder["id"])] = str(ident)
         categories.append({"category_id": str(ident), "category_name": folder["name"],
                            "parent_id": 0, "_kind": kind})
-    for item in snapshot["movies"]:
-        if not _SAFE_EXTENSION.fullmatch(item["extension"] or ""):
-            raise ValueError("Invalid selected movie extension")
-        ident = unique("movie", provider["id"], item["id"])
-        for folder in item["folder_ids"]:
-            category = category_ids.get(("movie", folder))
-            if category:
-                movies.append({"num": len(movies) + 1, "name": item["name"],
-                               "stream_type": "movie", "stream_id": ident,
-                               "category_id": category, "stream_icon": "",
-                               "container_extension": item["extension"].lower(),
-                               "_item_id": item["id"]})
-    for item in snapshot["series"]:
-        for folder in item["folder_ids"]:
-            category = category_ids.get(("series", folder))
-            if category:
-                ident = unique("series", provider["id"], item["id"], folder)
-                series.append({"num": len(series) + 1, "name": item["name"],
-                               "series_id": ident, "category_id": category,
-                               "cover": "", "last_modified": "0", "_item_id": item["id"]})
-    exported_series = {item["_item_id"] for item in series}
-    for item in snapshot["episodes"]:
-        if item["series_id"] not in exported_series:
-            continue
-        if not _SAFE_EXTENSION.fullmatch(item["extension"] or ""):
-            raise ValueError("Invalid selected episode extension")
-        ident = unique("episode", provider["id"], item["series_id"], item["id"])
-        episodes.append({"id": str(ident), "episode_num": item["episode"],
-                         "season": item["season"], "title": item["name"],
-                         "container_extension": item["extension"].lower(),
-                         "info": {}, "_item_id": item["id"], "_series_id": item["series_id"]})
+    for provider_id, snapshot in snapshots.items():
+        for item in snapshot["movies"]:
+            if not _SAFE_EXTENSION.fullmatch(item["extension"] or ""):
+                raise ValueError("Invalid selected movie extension")
+            ident = unique("movie", *keys["movie", provider_id, item["id"]][0])
+            for folder in item["folder_ids"]:
+                category = category_ids.get(("movie", folder))
+                if category:
+                    movies.append({"num": len(movies) + 1, "name": item["name"],
+                                   "stream_type": "movie", "stream_id": ident,
+                                   "category_id": category, "stream_icon": "",
+                                   "container_extension": item["extension"].lower(),
+                                   "_item_id": item["id"], "_provider": provider_id})
+        exported_series = set()
+        for item in snapshot["series"]:
+            for folder in item["folder_ids"]:
+                category = category_ids.get(("series", folder))
+                if category:
+                    exported_series.add(item["id"])
+                    ident = unique("series", *keys["series", provider_id, item["id"]][0], folder)
+                    series.append({"num": len(series) + 1, "name": item["name"],
+                                   "series_id": ident, "category_id": category,
+                                   "cover": "", "last_modified": "0", "_item_id": item["id"],
+                                   "_provider": provider_id})
+        for item in snapshot["episodes"]:
+            if item["series_id"] not in exported_series:
+                continue
+            if not _SAFE_EXTENSION.fullmatch(item["extension"] or ""):
+                raise ValueError("Invalid selected episode extension")
+            source, mapped = keys["series", provider_id, item["series_id"]]
+            key = ((*source, mapped.get(item["id"], item["id"])) if not mapped or item["id"] in mapped
+                   else (provider_id, item["series_id"], item["id"]))
+            episodes.append({"id": str(unique("episode", *key)), "episode_num": item["episode"],
+                             "season": item["season"], "title": item["name"],
+                             "container_extension": item["extension"].lower(),
+                             "info": {}, "_item_id": item["id"], "_series_id": item["series_id"],
+                             "_provider": provider_id})
     revisions = {}
     for episode in episodes:
-        revisions.setdefault(episode["_series_id"], []).append(
+        revisions.setdefault((episode["_provider"], episode["_series_id"]), []).append(
             (episode["id"], episode["season"], episode["episode_num"],
              episode["title"], episode["container_extension"]))
     for show in series:
         # Jellyfin's incremental sync compares this timestamp before fetching episodes.
         # The title is part of the revision so a display-name change is re-synced too.
-        content = json.dumps([show["name"], sorted(revisions.get(show["_item_id"], []))],
-                             ensure_ascii=True, separators=(",", ":")).encode("ascii")
+        content = json.dumps([show["name"], sorted(revisions.get(
+            (show["_provider"], show["_item_id"]), []))], ensure_ascii=True, separators=(",", ":")).encode("ascii")
         revision = int.from_bytes(hashlib.sha256(content).digest()[:8], "big")
         show["last_modified"] = str(revision % 4000000000 + 1)
     if len(movies) + len(series) + len(episodes) > MAX_ITEMS:
@@ -212,7 +243,7 @@ def _vod_snapshot(provider):
 def _series_info(show, episodes):
     groups = {}
     for episode in episodes:
-        if episode["_series_id"] == show["_item_id"]:
+        if (episode["_provider"], episode["_series_id"]) == (show["_provider"], show["_item_id"]):
             groups.setdefault(str(episode["season"]), []).append(_public_live(episode))
     seasons = [{"season_number": int(season), "name": f"Season {season}",
                 "episode_count": len(entries)} for season, entries in groups.items()]
@@ -238,7 +269,11 @@ def _live_url(stream, provider, proxy=False):
             {"channel": favorite["channel_id"], "profile": "jellyfin", "name": stream["name"]})
     ref = stream["_ref"]
     if ref.startswith("iptv:") and not proxy:
-        _, _, ident = ref.split(":", 2)
+        _, owner, ident = ref.split(":", 2)
+        if not provider or provider["id"] != owner:
+            provider = iptv.get_provider(owner)
+            if not provider:
+                raise ValueError("IPTV provider not found")
         return _media_url(provider, "live", ident, stream["_extension"])
     return "/stream?" + urllib.parse.urlencode({"ref": ref, "profile": "jellyfin",
                                                 "name": stream["name"]})
@@ -430,7 +465,9 @@ def handle(handler, parsed):
                 return True
             provider = _provider(settings)
             # A redirect would bypass the exit site configured for this provider.
-            proxy = settings.get("delivery") == "proxy" or bool(iptv_route.peer_of(provider["id"]))
+            def proxied(provider_id):
+                return settings.get("delivery") == "proxy" or bool(iptv_route.peer_of(provider_id))
+
             if kind == "live":
                 _, streams = _live_snapshot(provider)
                 stream = next((item for item in streams if item["stream_id"] == int(match[1])), None)
@@ -439,7 +476,7 @@ def handle(handler, parsed):
 
                     if source_policy.configured():
                         favorite = stream["_favorite"]
-                        if proxy:
+                        if proxied(provider["id"] if provider else ""):
                             live_sources.try_serve(
                                 handler, {"channel": [favorite["channel_id"]]}, "jellyfin",
                                 handler.client_address[0])
@@ -466,7 +503,9 @@ def handle(handler, parsed):
                                         handler, {"channel": [favorite["channel_id"]]},
                                         "jellyfin", handler.client_address[0])
                     else:
-                        _send_redirect(handler, _live_url(stream, provider, proxy))
+                        _, owner, _ = (stream["_ref"].split(":", 2) + ["", ""])[:3]
+                        _send_redirect(handler, _live_url(stream, provider, stream["_ref"].startswith("iptv:")
+                                                          and proxied(owner)))
                 else:
                     handler.send_text("Not found", 404)
             else:
@@ -476,17 +515,21 @@ def handle(handler, parsed):
                 item = next((item for item in items if str(item[field]) == match[1]), None)
                 if not item:
                     handler.send_text("Not found", 404)
-                elif proxy:
+                elif proxied(item["_provider"]):
                     if not _SAFE_EXTENSION.fullmatch(item["container_extension"] or ""):
                         raise ValueError("Invalid media extension")
                     from e2proxy import iptv_vod
 
-                    proxy_entry = iptv_vod._File(provider["id"], "movie" if kind == "movie"
+                    proxy_entry = iptv_vod._File(item["_provider"], "movie" if kind == "movie"
                                                  else "episode", "", item["_item_id"],
                                                  item["container_extension"].lower(), 0, 0)
                 else:
+                    owner = provider if item["_provider"] == provider["id"] else iptv.get_provider(
+                        item["_provider"])
+                    if not owner:
+                        raise ValueError("IPTV provider not found")
                     _send_redirect(handler, _media_url(
-                        provider, kind, item["_item_id"], item["container_extension"]))
+                        owner, kind, item["_item_id"], item["container_extension"]))
     except (ValueError, KeyError, iptv_route.RouteError) as error:
         log.warning("Xtream gateway request failed: %s", type(error).__name__)
         handler.send_text("Xtream selection or provider unavailable", 503)

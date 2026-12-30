@@ -79,6 +79,10 @@ def _db():
     db.execute("""CREATE TABLE IF NOT EXISTS display_names (
         provider TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT NOT NULL, name TEXT NOT NULL,
         PRIMARY KEY(provider,kind,item_id))""")
+    # Identity a moved title keeps for gateway clients: {provider, id, episodes: {new id: first id}}
+    db.execute("""CREATE TABLE IF NOT EXISTS gateway_ids (
+        provider TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT NOT NULL, origin TEXT NOT NULL,
+        PRIMARY KEY(provider,kind,item_id))""")
     db.execute("""CREATE TABLE IF NOT EXISTS vod_folders (
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS vod_memberships (
@@ -112,6 +116,39 @@ def _settings():
 
 def _providers():
     return {p["id"]: p for p in iptv.get_providers()}
+
+
+def gateway_origins():
+    """{(kind, provider, item id): first identity} of titles that were moved between providers."""
+    with closing(_db()) as db:
+        return {tuple(row[:3]): json.loads(row[3]) for row in db.execute(
+            "SELECT kind,provider,item_id,origin FROM gateway_ids")}
+
+
+def carry_origin(db, kind, source, target, episodes=None):
+    """Keep the exported identity when a selection moves; source/target are (provider, id).
+
+    ``episodes`` maps new to previous episode IDs of a series, None means they are unchanged.
+    Without a target (it was selected already) the previous identity is only dropped.
+    """
+    row = db.execute("SELECT origin FROM gateway_ids WHERE provider=? AND kind=? AND item_id=?",
+                     (source[0], kind, source[1])).fetchone()
+    db.execute("DELETE FROM gateway_ids WHERE provider=? AND kind=? AND item_id=?",
+               (source[0], kind, source[1]))
+    if not target:
+        return
+    origin = json.loads(row[0]) if row else {"provider": source[0], "id": source[1], "episodes": {}}
+    if episodes is not None:
+        first = origin["episodes"]
+        if first:
+            episodes = {new: first[old] for new, old in episodes.items() if old in first}
+        if not episodes or len(episodes) > 3000:  # keeps the synced record small
+            return
+        origin["episodes"] = ({} if not first and all(new == old for new, old in episodes.items())
+                              else episodes)
+    if (origin["provider"], origin["id"]) != tuple(target):
+        db.execute("INSERT OR REPLACE INTO gateway_ids VALUES (?,?,?,?)",
+                   (target[0], kind, target[1], _json_text(origin)))
 
 
 def get_vod_folders():
@@ -563,8 +600,9 @@ def select_movie(req):
             else:
                 db.execute("DELETE FROM movies WHERE provider=? AND item_id=?",
                            (provider_id, item_id))
-                db.execute("DELETE FROM display_names WHERE provider=? AND kind='movie' AND item_id=?",
-                           (provider_id, item_id))
+                for table in ("display_names", "gateway_ids"):
+                    db.execute(f"DELETE FROM {table} WHERE provider=? AND kind='movie' AND item_id=?",
+                               (provider_id, item_id))
                 db.execute("""DELETE FROM vod_memberships WHERE provider=? AND item_id=?
                               AND folder_id IN (SELECT id FROM vod_folders WHERE kind='movie')""",
                            (provider_id, item_id))
@@ -639,8 +677,9 @@ def select_series(req):
             with closing(_db()) as db, db:
                 db.execute("DELETE FROM series_rules WHERE provider=? AND series_id=?",
                            (provider_id, series_id))
-                db.execute("DELETE FROM display_names WHERE provider=? AND kind='series' AND item_id=?",
-                           (provider_id, series_id))
+                for table in ("display_names", "gateway_ids"):
+                    db.execute(f"DELETE FROM {table} WHERE provider=? AND kind='series' AND item_id=?",
+                               (provider_id, series_id))
                 db.execute("DELETE FROM episodes WHERE provider=? AND series_id=?",
                            (provider_id, series_id))
                 db.execute("""DELETE FROM vod_memberships WHERE provider=? AND item_id=?

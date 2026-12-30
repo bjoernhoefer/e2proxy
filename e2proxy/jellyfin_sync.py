@@ -3,7 +3,7 @@ and Jellyfin's "Refresh Guide" task when its live TV channel export changes.
 
 Settings live in DATA_DIR/jellyfin_sync.json (0600). The API key (sent as `Authorization: MediaBrowser Token=…`) is write-only: it is
 never returned to clients or logged. notify() is cheap and debounced; the worker compares
-a fingerprint of the gateway provider's VOD snapshot and only calls Jellyfin on a real
+a fingerprint of the gateway's public VOD export and only calls Jellyfin on a real
 change, so hourly refreshes without new episodes cost no Jellyfin sync.
 
 After a triggered sync completes, cleanup() removes what the plugin leaves behind:
@@ -298,8 +298,12 @@ def cleanup(settings):
     return len(stale) + len(folders) + len(loose)
 
 
-def sync_and_cleanup(settings, task_id, started):
-    """Wait for the triggered sync, then remove superseded duplicates in a few passes."""
+def sync_and_cleanup(settings, task_id, started, earlier=0):
+    """Wait for the triggered sync, then remove superseded duplicates in a few passes.
+
+    The plugin skips a folder that already exists, even when its streams changed. If the
+    cleanup removed something, one more sync recreates titles that are still selected.
+    """
     try:
         status = _wait_for_task(settings, task_id, started)
         if status != "Completed":
@@ -310,7 +314,16 @@ def sync_and_cleanup(settings, task_id, started):
             time.sleep(delay - waited)
             waited = delay
             removed += cleanup(settings)
-        _record(True, f"sync completed, {removed} old entries removed")
+            if removed and not earlier:
+                break
+        _record(True, f"sync completed, {earlier + removed} old entries removed")
+        if removed and not earlier:
+            started = time.time()
+            ok, message, task_id = _start(settings)
+            if ok:
+                sync_and_cleanup(settings, task_id, started, earlier=removed)
+            else:
+                _record(False, f"second sync {message}")
     except urllib.error.HTTPError as exc:
         _record(False, f"cleanup HTTP {exc.code}")
     except Exception as exc:  # background thread: report, never crash
@@ -336,12 +349,14 @@ def _record(ok, message):
 
 
 def _fingerprint():
-    from e2proxy import iptv_vod, xtream_config
+    from e2proxy import xtream_config, xtream_gateway
 
-    provider_id = xtream_config.get_settings().get("provider_id", "")
-    if not provider_id:
+    provider = xtream_gateway._provider(xtream_config.get_settings())
+    if not provider:
         return None
-    snapshot = iptv_vod.get_vod_snapshot(provider_id)
+    # Only what clients see: a title that merely moved to another provider needs no sync.
+    snapshot = [[xtream_gateway._public_live(item) for item in items]
+                for items in xtream_gateway._vod_snapshot(provider)]
     content = json.dumps(snapshot, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
     return hashlib.sha256(content.encode("ascii")).hexdigest()
 

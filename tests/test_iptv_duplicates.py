@@ -5,7 +5,8 @@ import subprocess
 
 import pytest
 
-from e2proxy import extensions, favorites, iptv_catalog, iptv_duplicates, iptv_vod, unified_channels
+from e2proxy import (extensions, favorites, iptv, iptv_adopt, iptv_catalog, iptv_duplicates, iptv_undo, iptv_vod,
+                     sync_domains, unified_channels, xtream_gateway)
 from test_iptv_access import call, catalogue, data, provider, store, vod  # noqa: F401
 
 SAT = "1:0:1:1:2:3:4:0:0:0:"
@@ -22,6 +23,7 @@ def vendors(data, monkeypatch):  # noqa: F811
     vod("INSERT INTO movies VALUES ('old','10','Der Film (2020)','mkv')")
     vod("INSERT INTO movies VALUES ('old','12','Weg','mkv')")
     vod("INSERT INTO vod_memberships VALUES ('movies','old','10')")
+    vod("INSERT INTO vod_memberships VALUES ('movies','old','12')")
     vod("INSERT INTO display_names VALUES ('old','movie','10','Mein Film')")
     vod("INSERT INTO series_rules VALUES ('old','20','Show','custom','[2]','[\"e1\",\"e9\"]')")
     vod("INSERT INTO vod_memberships VALUES ('series','old','20')")
@@ -102,7 +104,8 @@ def test_vod_moves_with_folder_title_and_episode_numbers(vendors):
     assert vod("SELECT provider,series_id,mode,seasons,episodes FROM series_rules") == [
         ("new", "80", "custom", "[2]", '["n11"]')]
     assert [row[0] for row in vod("SELECT episode_id FROM episodes ORDER BY 1")] == ["n11", "n21", "n22"]
-    assert set(vod("SELECT * FROM vod_memberships")) == {("movies", "new", "90"), ("series", "new", "80")}
+    assert set(vod("SELECT * FROM vod_memberships")) == {
+        ("movies", "new", "90"), ("movies", "old", "12"), ("series", "new", "80")}
 
 
 def test_unreachable_series_and_write_errors_lose_nothing(vendors, monkeypatch):
@@ -141,6 +144,164 @@ def test_hint_only_for_an_imported_unused_provider(vendors):
     assert hint("old") == []
 
 
+def exported(preferred="old"):
+    """What gateway clients see: (kind, name) -> stream id."""
+    _, movies, series, episodes = xtream_gateway._vod_snapshot({"id": preferred})
+    return {**{("movie", item["name"]): item["stream_id"] for item in movies},
+            **{("series", item["season"], item["episode_num"]): item["id"] for item in episodes}}, [
+                item["series_id"] for item in series]
+
+
+def move(*items, source="old", target="new", **options):
+    result, status = call("POST", "/api/iptv/duplicates/apply", {
+        "provider": target, "source": source, "items": chosen(*items), **options})
+    assert status == 200, result
+    return result
+
+
+def test_gateway_ids_survive_moves_and_the_way_back(vendors, monkeypatch):
+    """Jellyfin stores these IDs; without them every moved title fails until its next full sync."""
+    before, shows = exported()
+    move(("movies", "10", "90"), ("series", "20", "80"))
+    for preferred in ("old", "new"):  # the gateway setting still names the old provider
+        after, moved_shows = exported(preferred)
+        assert moved_shows == shows
+        assert {key: after[key] for key in before if key in after} == {
+            key: value for key, value in before.items() if key != ("series", 1, 9)}
+    # The other node gets the same identities through the synced selection.
+    selection = sync_domains.vod_export()
+    assert selection["movie/new/90"]["gateway"] == {"provider": "old", "id": "10", "episodes": {}}
+    vod("DELETE FROM gateway_ids")
+    assert exported()[0] != after
+    assert sync_domains.vod_apply(selection) == [] and exported()[0] == after
+    assert sync_domains.vod_export() == selection
+    # Moving back ends at the natural IDs again.
+    monkeypatch.setattr(iptv_vod, "_load_series", lambda source, ident: {"name": "Show", "episodes": [
+        {"id": ident, "name": "E", "season": s, "episode": e, "extension": "mkv"}
+        for ident, s, e in (("e1", 1, 1), ("e9", 1, 9), ("e21", 2, 1))]})
+    move(("movies", "90", "10"), ("series", "80", "20"), source="new", target="old")
+    again, _ = exported()
+    assert again["movie", "Mein Film"] == before["movie", "Mein Film"]
+    assert again["series", 2, 1] == before["series", 2, 1]
+    assert vod("SELECT item_id FROM gateway_ids WHERE kind='movie'") == []
+
+
+def test_gateway_ids_survive_a_renewal_takeover(vendors):
+    before = exported()
+    with iptv_vod._db() as db, db:
+        iptv_adopt._move_vod(db, "old", "new")
+    assert exported("new") == before
+
+
+def test_reselected_original_does_not_break_the_gateway(vendors):
+    move(("movies", "10", "90"))
+    vod("INSERT INTO movies VALUES ('old','10','Original','mkv')")
+    vod("INSERT INTO vod_memberships VALUES ('movies','old','10')")
+    movies = {key: value for key, value in exported()[0].items() if key[0] == "movie"}
+    assert len(movies) == len(set(movies.values())) == 3
+
+
+def test_gateway_survives_deletion_of_its_provider(vendors):
+    move(("movies", "10", "90"))
+    iptv._write([provider("new", username="n")])
+    assert xtream_gateway._provider({"provider_id": "old"})["id"] == "new"
+    assert ("movie", "Mein Film") in exported("new")[0]
+
+
+def test_invalid_synced_identity_is_refused(vendors):
+    key, value = next(item for item in sync_domains.vod_export().items() if item[0].startswith("movie/"))
+    for origin in ("x", {"provider": "old", "id": "../1", "episodes": {}}, {"provider": "old", "id": "1"}):
+        assert sync_domains.vod_apply({key: {**value, "gateway": origin}}) == [key]
+
+
+TABLES = ("movies", "series_rules", "episodes", "display_names", "vod_memberships", "gateway_ids")
+
+
+def state(folder):
+    return {table: sorted(vod(f"SELECT * FROM {table}")) for table in TABLES}, json.loads(
+        (folder / "favorites.json").read_text())
+
+
+def last_move():
+    return iptv_undo.last_api(extensions.Request("GET", "", {}, {}, "127.0.0.1", {}))["last"]
+
+
+def undo():
+    return call("POST", "/api/iptv/duplicates/undo", {"id": last_move()["id"]})
+
+
+@pytest.mark.parametrize("action", ["replace", "reserve", "add"])
+def test_undo_restores_the_exact_state_without_the_provider(vendors, monkeypatch, action):
+    favorites.save_favorites(favorites.load_favorites())
+    first = state(vendors)
+    move(("live", "2", "72"), live_action=action)
+    second = state(vendors)
+    move(("live", "1", "71"), ("movies", "10", "90"), ("movies", "12", "91"), ("series", "20", "80"),
+         live_action=action)
+
+    def expired(*_):
+        raise OSError("expired")
+    monkeypatch.setattr(iptv_vod, "_load_series", expired)
+    assert last_move()["moved"] == {"live": 1, "movies": 2, "series": 1}
+    result, status = undo()
+    assert status == 200 and result["restored"] == {"live": 1, "movies": 2, "series": 1}
+    assert result["skipped"] == [] and result["backup"] and state(vendors) == second
+    assert undo()[1] == 200 and state(vendors) == first
+    assert last_move() is None
+    assert call("POST", "/api/iptv/duplicates/undo", {"id": "x"})[1] == 409
+
+
+def test_undo_splits_merged_channels(vendors):
+    (vendors / "favorites.json").write_text(json.dumps([
+        {"ref": "iptv:old:1", "name": "News"}, {"ref": SAT, "name": "Sport"},
+        {"ref": "iptv:new:71", "name": "Other"}]))
+    favorites.save_favorites(favorites.load_favorites())
+    first = state(vendors)
+    move(("live", "1", "71"), live_action="replace")
+    assert len(favorites.load_favorites()) == 2
+    assert undo()[0]["restored"]["live"] == 2 and state(vendors) == first
+
+
+def test_undo_keeps_later_edits(vendors):
+    move(("live", "1", "71"), ("live", "2", "72"), ("movies", "10", "90"), ("movies", "12", "91"),
+         ("series", "20", "80"), live_action="add")
+    channels = favorites.load_favorites()
+    channels[0]["name"] = "Renamed"
+    channels[1]["sources"] = []
+    favorites.save_favorites(channels)
+    vod("UPDATE display_names SET name='Neuer Titel' WHERE item_id='90'")
+    vod("DELETE FROM movies WHERE item_id='91'")  # unselected on purpose
+    vod("UPDATE series_rules SET mode='all' WHERE series_id='80'")
+    result, _ = undo()
+    assert result["restored"] == {"live": 1, "movies": 1, "series": 0}
+    assert result["skipped"] == ["Sport", "Weg", "Show"]
+    channels = favorites.load_favorites()
+    assert channels[0]["name"] == "Renamed" and favorites.source_refs(channels[0]) == ["iptv:old:1"]
+    assert favorites.source_refs(channels[1]) == [SAT]
+    assert vod("SELECT provider,item_id FROM movies") == [("old", "10")]
+    assert vod("SELECT provider,item_id,name FROM display_names") == [("old", "10", "Neuer Titel")]
+    assert vod("SELECT provider,series_id FROM series_rules") == [("new", "80")]
+
+
+def test_failed_undo_changes_nothing_and_can_be_repeated(vendors, monkeypatch):
+    move(("live", "1", "71"), ("movies", "10", "90"))
+    before = state(vendors)
+    with monkeypatch.context() as patch:
+        patch.setattr(favorites, "save_favorites", lambda channels: False)
+        assert undo()[1] == 500
+    assert state(vendors) == before and undo()[1] == 200
+
+
+def test_damaged_undo_list_does_not_block_moves(vendors):
+    path = vendors / "iptv_undo.json"
+    path.write_text('[{"id": 1}]')
+    assert last_move() is None
+    move(("movies", "10", "90"))
+    assert last_move() and path.stat().st_mode & 0o777 == 0o600
+    iptv._write([provider("new", username="n")])
+    assert last_move() is None  # the old provider is gone
+
+
 STUB = """<script>
 localStorage.setItem('e2proxy-lang', 'en');
 window.posts = [];
@@ -156,16 +317,28 @@ window.fetch = async (url, options) => {
   const body = options && options.body ? JSON.parse(options.body) : null;
   if (body) window.posts.push([url, body]);
   let data = {ok:true, items:[], more:false};
-  if (url === '/api/iptv/providers') data = {providers:[base, entry('two', [row('base', 'active', '')])]};
+  if (url.startsWith('/api/iptv/catalog?')) {
+    const q = new URLSearchParams(url.split('?')[1]);
+    window.queries = [...(window.queries || []), q.get('kind') + ':' + q.get('q')];
+    if (q.get('q') === 'Film') data = {ok:true, more:false, items:[
+      {id:'8', name:'Film HD', category:''}, {id:'9', name:'<i>Film</i>', category:'Kino'}]};
+  }
+  else if (url === '/api/iptv/duplicates/undo') {
+    if (body) { window.undone = true; data = {ok:true, backup:'u.tar.gz',
+      restored:{live:1, movies:0, series:0}, skipped:['Film']}; }
+    else data = {ok:true, last: window.moved && !window.undone ? {id:'m1', time:1893456000, action:'reserve',
+      source:{name:'ONE'}, target:{name:'TWO'}, moved:{live:1, movies:1, series:0}} : null};
+  }
+  else if (url === '/api/iptv/providers') data = {providers:[base, entry('two', [row('base', 'active', '')])]};
   else if (url.startsWith('/api/iptv/duplicates/hint'))
     data = {ok:true, others:[{id:'one', name:'ONE', total:4, same:4}]};
   else if (url === '/api/iptv/duplicates') data = {ok:true, truncated:false, items:[
     {kind:'live', id:'1', name:'<b>News</b>', match:'name', count:1, candidates:[{id:'7', name:'News', category:'DE'}],
      preselect:'7', linked:[]},
-    {kind:'movies', id:'2', name:'Film', match:'similar', count:1, candidates:[{id:'8', name:'Film HD', category:''}],
+    {kind:'movies', id:'2', name:'DE - Film (2020)', match:'similar', count:1, candidates:[{id:'8', name:'Film HD', category:''}],
      preselect:''}]};
-  else if (url === '/api/iptv/duplicates/apply') data = {ok:true, backup:'b.tar.gz',
-    moved:{live:1, movies:1, series:0}, skipped_channels:[], series_failed:0, episodes_missing:0};
+  else if (url === '/api/iptv/duplicates/apply') { window.moved = true; data = {ok:true, backup:'b.tar.gz',
+    moved:{live:1, movies:1, series:0}, skipped_channels:[], series_failed:0, episodes_missing:0}; }
   else if (url.endsWith('/adopt/preview')) data = {ok:true, counts:{live:{total:2, same:1, renamed:1, missing:0},
     movies:zero, series:zero}, differences:[{kind:'live', id:'1', name:'A', state:'renamed', new_name:'B'}],
     catalog_missing:[], moves:{live:1, movies:0, series:0}, route_dropped:false, needs_confirmation:true};
@@ -205,11 +378,26 @@ const last = url => window.posts.filter(p => p[0] === url).slice(-1)[0][1];
   checks.push(dialog().textContent.includes('<b>News</b>'), !!Array.from(dialog().querySelectorAll('button'))
     .find(b => b.textContent === 'Apply 1 selected'));
   const film = dialog().querySelectorAll('.acc-match select')[1];
-  film.value = '8'; film.dispatchEvent(new Event('change'));
+  const line = dialog().querySelectorAll('.acc-match')[1];
+  await press(line, 'Search by hand');
+  checks.push(window.queries.filter(q => q !== 'live:').join() === 'movies:Film', line.textContent.includes('2 found, choose one:'));
+  const field = line.querySelector('input[type=search]');
+  field.value = 'nothing'; field.dispatchEvent(new Event('input'));
+  await new Promise(resolve => setTimeout(resolve, 400));
+  checks.push(line.textContent.includes('Nothing found in the catalogue'));
+  field.value = 'Film'; field.dispatchEvent(new Event('input'));
+  await new Promise(resolve => setTimeout(resolve, 400));
+  await press(line, '<i>Film</i> · Kino (9)');
+  checks.push(film.value === '9');
   await press(dialog(), 'Apply 2 selected'); await tick();
   const applied = last('/api/iptv/duplicates/apply');
-  checks.push(applied.items.map(i => i.kind + i.id + i.new_id).join() === 'live17,movies28',
+  checks.push(applied.items.map(i => i.kind + i.id + i.new_id).join() === 'live17,movies29',
     applied.live_action === 'reserve', dialog().textContent.includes('Moved: 1 stations, 1 films'));
+  checks.push(dialog().textContent.includes('ONE → TWO. 1 stations, 1 films'));
+  await press(dialog(), 'Undo'); await tick();
+  checks.push(last('/api/iptv/duplicates/undo').id === 'm1',
+    dialog().textContent.includes('Undone: 1 stations, 0 films') && dialog().textContent.includes('as they are: Film'),
+    !Array.from(dialog().querySelectorAll('.acc-row')).some(r => !r.hidden));
   await press(dialog(), 'Close');
   await press(document.querySelectorAll('#iptv-providers > details')[1], 'Keep separate');
   await loadIptv(); await tick();
@@ -234,4 +422,4 @@ def test_renewal_and_duplicate_dialogs_in_browser(monkeypatch, tmp_path):
          "--host-resolver-rules=MAP * ~NOTFOUND", f"--user-data-dir={tmp_path / 'chrome'}",
          "--virtual-time-budget=8000", "--dump-dom", page.as_uri()],
         capture_output=True, text=True, timeout=60)
-    assert f'data-ui-result="{",".join(["true"] * 17)}"' in result.stdout, result.stdout[-1500:]
+    assert f'data-ui-result="{",".join(["true"] * 25)}"' in result.stdout, str(__import__("re").findall(r"data-ui-(?:result|error)=.{0,300}", result.stdout)[:2])

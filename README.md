@@ -591,7 +591,19 @@ Movies and series move to the new provider, including folders and display names;
 season and episode number and stay unchanged if the new provider has none of the selected episodes. Channels
 get the new source first with the old one as reserve (default), are replaced, or keep their first source.
 Changing the first source can make Plex/Jellyfin list the channel anew. At most 1000 entries per run, with a
-backup before the change.
+backup before the change. The station option does not apply to movies and series; they always move. *New source
+already attached* means the channel already has the found station as one of its sources.
+
+**Search by hand** searches the new provider's catalogue and lists the results below the row; click one to choose it.
+
+**Undo (v11.1):** the dialog names the latest move and takes it back, one move at a time, for the last five. Undo is
+only offered on the node where the move was made and as long as both providers exist; nothing is loaded from the
+old provider, so it also works after its account has expired. Entries edited since the move stay as they are and
+are listed. A backup is written first. Moves made before v11.1 and *Renewal of the same vendor* are not
+covered; restore their automatic backup instead. The list is kept in `iptv_undo.json` (0600, not synchronized).
+
+Movies, series and episodes keep the IDs the Xtream gateway gave them before the move, so existing Jellyfin
+entries keep playing. Update all synchronizing nodes to v11.1 before the next move; older ones do not know these IDs.
 
 #### Channels and favorites
 
@@ -735,20 +747,22 @@ credentials and traffic between the player and provider; WireGuard does not
 protect that connection. Use an HTTPS provider URL where available.**
 
 1. In **IPTV → Providers & settings**, select an existing provider in the Xtream gateway
-   card. The account may also serve Stream, Record and other consumers; its
+   card. Its sources are preferred; selected titles and channels of the other configured providers are
+   exported too and use their own accounts (v11.1). If the chosen provider is deleted, the first remaining
+   one takes its place. The account may also serve Stream, Record and other consumers; its
    active server is used unless an optional alternative direct URL is set.
    Set gateway credentials,
    the advertised tuner limit; enable and save. The gateway password is stored
    salted and hashed. No separate admin token is required.
 2. Use the **Folders** of **IPTV → TV channels** for live TV: every folder
    whose Jellyfin selector is on becomes a category. Favorites with no usable
-   source from that account, and favorites not selected for a Favoriten folder
+   source, and favorites not selected for a Favoriten folder
    exporting *selected channels only*, are omitted.
-   In **IPTV**, select movies or series from the chosen account's imported
+   In **IPTV**, select movies or series from an imported
    catalogue and use **VOD folders** and **Assign folders** to organize them.
    Existing selected VOD is migrated to default folders; Plex's filesystem
-   layout is unchanged. Selections tied to another provider are not silently
-   reassigned because provider item IDs may differ.
+   layout is unchanged. Selections are never silently reassigned to
+   another provider because its item IDs may differ.
 3. Configure an Xtream-compatible Jellyfin client/plugin with the private
    e2proxy base address and the gateway credentials, select the desired
    categories, and enable its hourly sync and library scan or file monitoring.
@@ -788,6 +802,9 @@ protect that connection. Use an HTTPS provider URL where available.**
      episodes no longer exported in a series that still is (the plugin's own orphan
      cleanup refuses these when they exceed its 20 % safety threshold, which a small
      curated library hits quickly). Skipped entirely while the export is empty.
+
+   If something was removed, the task runs once more: the plugin skips a title whose outdated
+   folder still exists, so only this second run recreates it with current addresses.
 
    More than 20 folders or 200 episodes in one pass are treated as a fault and
    nothing is deleted. The result (e.g. "sync completed, 3 old entries removed") is
@@ -1198,6 +1215,7 @@ Static analysis has limits — it finds missing functions and broken syntax, not
 | `/api/iptv/providers/access` | POST/DELETE | Add/change or remove a dated access of a provider |
 | `/api/iptv/providers/adopt/preview`, `/api/iptv/providers/adopt` | POST | Compare with / take over an existing provider as renewal |
 | `/api/iptv/duplicates`, `/api/iptv/duplicates/apply` | POST | Find and move selected entries between providers |
+| `/api/iptv/duplicates/undo` | GET, POST | Latest move / take it back (`{"id": …}`) |
 | `/api/iptv/duplicates/hint?provider=…` | GET | Providers that may match a newly imported one |
 
 ### IPTV VOD for Plex

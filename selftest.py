@@ -1161,6 +1161,36 @@ def check_iptv_duplicates():
     assert rows["2"]["count"] == 2 and not rows["2"]["preselect"], rows["2"]
 
 
+def check_iptv_undo():
+    """A moved film keeps its gateway ID, and undo restores the previous selection."""
+    from contextlib import closing
+
+    from e2proxy import iptv, iptv_undo, iptv_vod, sync_domains, xtream_gateway
+
+    providers = [{"id": "old", "name": "Old"}, {"id": "new", "name": "New"}]
+
+    def gateway_id():
+        return [item["stream_id"] for item in xtream_gateway._vod_snapshot(providers[0])[1]]
+
+    with tempfile.TemporaryDirectory() as d, patch.object(iptv, "DATA_DIR", d), \
+         patch.object(iptv, "get_providers", return_value=providers):
+        with closing(iptv_vod._db()) as db, db:
+            sync_domains._store_vod(db, "movie", "old", "1", {"name": "Film", "extension": "mkv", "display": ""})
+            sync_domains._set_vod_folders(db, "movie", "old", "1", [])
+        before, first = sync_domains.vod_export(), gateway_id()
+        move = iptv_undo.capture(*providers, {"live": {}, "movies": {"1": "2"}, "series": {}})
+        with closing(iptv_vod._db()) as db, db:
+            iptv_vod.carry_origin(db, "movie", ("old", "1"), ("new", "2"))
+            db.execute("UPDATE movies SET provider='new',item_id='2'")
+            db.execute("UPDATE vod_memberships SET provider='new',item_id='2'")
+        assert first and gateway_id() == first, "moved film changed its gateway ID"
+        moved = {"live": 0, "movies": 1, "series": 0}
+        assert iptv_undo.record(move, "reserve", moved, "", []), "move not recorded"
+        with closing(iptv_vod._db()) as db, db:
+            assert iptv_undo._restore_vod(db, iptv_undo._load()[-1])[1] == []
+        assert sync_domains.vod_export() == before, "undo did not restore the selection"
+
+
 def check_central_catalog():
     """Catalogue queries between nodes need the token; a node without peers keeps its own."""
     from e2proxy import central_catalog, node
@@ -1202,7 +1232,7 @@ def run_checks():
               ("backup", check_backup), ("node", check_node),
               ("sync", check_sync), ("peer-relay", check_peer_relay),
               ("iptv-route", check_iptv_route),
-              ("iptv-accesses", check_iptv_accesses), ("iptv-duplicates", check_iptv_duplicates),
+              ("iptv-accesses", check_iptv_accesses), ("iptv-duplicates", check_iptv_duplicates), ("iptv-undo", check_iptv_undo),
               ("central-catalog", check_central_catalog)]
     failed = 0
     for name, fn in checks:
