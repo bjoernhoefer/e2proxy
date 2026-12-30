@@ -21,7 +21,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPException
 
-from e2proxy import extensions, iptv
+from e2proxy import central_catalog, extensions, iptv
 from e2proxy.logs import log
 
 # Total hard cap for the three staged JSON lists, independent of the provider setting.
@@ -103,7 +103,19 @@ def _db():
         PRIMARY KEY(provider, category_id, item_id))""")
     db.execute("""CREATE TABLE IF NOT EXISTS refresh_days (
         provider TEXT PRIMARY KEY, day TEXT NOT NULL)""")
+    # Lists that hold only the rows of selected entries (see central_catalog).
+    db.execute("""CREATE TABLE IF NOT EXISTS partial_catalogues (
+        provider TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(provider, kind))""")
+    db.execute("CREATE TABLE IF NOT EXISTS central_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     return db
+
+
+def imported_kinds(db, provider_id):
+    """Lists of one provider that were imported completely on this node."""
+    return [kind for kind in KINDS if db.execute(
+        "SELECT 1 FROM items WHERE provider=? AND kind=? LIMIT 1", (provider_id, kind)).fetchone()
+        and not db.execute("SELECT 1 FROM partial_catalogues WHERE provider=? AND kind=?",
+                           (provider_id, kind)).fetchone()]
 
 
 @extensions.route("GET", "/api/iptv/bouquets")
@@ -111,6 +123,9 @@ def live_bouquets(req):
     provider_id = req.arg("id")
     if not iptv.get_provider(provider_id):
         return {"ok": False, "error": "Provider not found"}, 404
+    remote = central_catalog.forward("bouquets", {"id": provider_id})
+    if remote is not None:
+        return remote
     with closing(_db()) as db:
         db.execute("""CREATE INDEX IF NOT EXISTS idx_live_bouquets
             ON items(provider, category, search, item_id) WHERE kind='live'""")
@@ -132,6 +147,9 @@ def refresh_live_bouquets(req):
     provider = iptv.get_provider(req.data.get("id"))
     if not provider:
         return {"ok": False, "error": "Provider not found"}, 404
+    remote = central_catalog.forward("refresh_bouquets", {"id": provider["id"]})
+    if remote is not None:
+        return remote
     query = urllib.parse.urlencode({"username": provider["username"],
                                     "password": provider["password"],
                                     "action": "get_live_categories"})
@@ -180,6 +198,10 @@ def live_bouquet_channels(req):
             raise ValueError
     except ValueError:
         return {"ok": False, "error": "Invalid offset"}, 400
+    remote = central_catalog.forward("bouquet", {
+        "id": provider_id, "offset": str(offset), "category": req.arg("category"), "q": req.arg("q")})
+    if remote is not None:
+        return remote
     category = req.arg("category")
     query = _normalize(req.arg("q").strip())
     query = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -196,6 +218,21 @@ def live_bouquet_channels(req):
     return {"ok": True, "items": [
         {"ref": f"iptv:{provider_id}:{item_id}", "name": name}
         for item_id, name, _ in rows[:50]], "more": len(rows) > 50}
+
+
+def search_live(provider_ids, query, limit, offset):
+    """[[provider, id, name, category], …] across several providers."""
+    remote = central_catalog.call("channels", {"providers": list(provider_ids), "q": query,
+                                               "limit": limit, "offset": offset})
+    if remote is not None:
+        return remote
+    search = _normalize(query).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    placeholders = ",".join("?" for _ in provider_ids)
+    with closing(_db()) as db:
+        return [list(row) for row in db.execute(f"""SELECT provider,item_id,name,category FROM items
+            WHERE kind='live' AND provider IN ({placeholders}) AND search LIKE ? ESCAPE '\\'
+            ORDER BY search,provider,item_id LIMIT ? OFFSET ?""",
+                                                (*provider_ids, "%" + search + "%", limit, offset))]
 
 
 def _normalize(value):
@@ -256,6 +293,123 @@ def get_live_item(provider_id, item_id):
             (provider_id, item_id)).fetchone()
     return ({"id": row[0], "name": row[1], "extension": row[2], "epg_id": row[3] or ""}
             if row else None)
+
+
+def _remote_rows(provider_id, wanted):
+    """Rows held by the catalogue node, or None when this node holds the catalogue."""
+    answer = central_catalog.call("items", {"wanted": {
+        provider_id: {kind: list(idents) for kind, idents in wanted.items()}}})
+    if answer is None:
+        return None
+    if provider_id not in answer:
+        raise central_catalog.CentralError("central_provider_missing", "",
+                                           "The catalogue node does not have this provider", 404)
+    return answer[provider_id]
+
+
+def lookup_items(provider_id, wanted):
+    """``({kind: {id: name}}, imported kinds)`` for ``wanted`` = {kind: [ids]}."""
+    remote = _remote_rows(provider_id, wanted)
+    if remote is not None:
+        return ({kind: {row[0]: row[1] for row in remote["items"].get(kind, [])} for kind in wanted},
+                remote["imported"])
+    with closing(_db()) as db:
+        imported = imported_kinds(db, provider_id)
+        names = {kind: {} for kind in wanted}
+        for kind, idents in wanted.items():
+            for ident in idents:
+                row = db.execute("SELECT name FROM items WHERE provider=? AND kind=? AND item_id=?",
+                                 (provider_id, kind, ident)).fetchone()
+                if row:
+                    names[kind][ident] = row[0]
+    return names, imported
+
+
+def item_extensions(provider_id, kind, idents):
+    remote = _remote_rows(provider_id, {kind: idents})
+    if remote is not None:
+        return {row[0]: row[4] for row in remote["items"].get(kind, [])}
+    with closing(_db()) as db:
+        rows = [db.execute("SELECT item_id,extension FROM items WHERE provider=? AND kind=? AND item_id=?",
+                           (provider_id, kind, ident)).fetchone() for ident in idents]
+    return {row[0]: row[1] for row in rows if row}
+
+
+# Decoration providers put around titles: country/quality tags, never the year.
+_TAGS = re.compile(r"\b(?:uhd|fhd|qhd|hd|sd|4k|8k|hevc|h\.?26[45]|raw|1080p?|720p?|2160p?|50fps|60fps)\b")
+_COUNTRY = re.compile(r"^\s*(?:[|\[(]\s*[A-Za-z0-9+ ]{2,8}\s*[|\])]|[A-Z]{2,5}\s*(?:[:|]|\s-\s))\s*")
+_YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
+
+
+def exact_name(value):
+    return " ".join(unicodedata.normalize("NFKC", str(value or "")).casefold().split())
+
+
+def loose_name(value):
+    """(comparable title without decoration, last year mentioned or '')"""
+    text = unicodedata.normalize("NFKC", str(value or ""))
+    for _ in range(3):
+        stripped = _COUNTRY.sub("", text)
+        if stripped == text or not stripped.strip():
+            break
+        text = stripped
+    text = _normalize(text)
+    years = _YEAR.findall(text)
+    plain = _YEAR.sub(" ", _TAGS.sub(" ", text))
+    plain = " ".join(re.sub(r"[^\w+]+", " ", plain).split())
+    # A title that only consists of tags or a year ("1917") is compared as it is.
+    return (plain, years[-1] if years else "") if plain else (" ".join(text.split()), "")
+
+
+MAX_CANDIDATES = 20
+
+
+def match_items(provider_id, wanted):
+    """Candidates in one provider catalogue for ``wanted`` = {kind: [[id, name], …]}.
+
+    Result per kind and id: {"match": "id"|"name"|"similar"|"", "candidates": […], "count": n};
+    only the best level is reported. One pass per kind, no per-entry name search.
+    """
+    remote = central_catalog.call("match", {"provider": provider_id, "wanted": {
+        kind: [[ident, name or ""] for ident, name in entries] for kind, entries in wanted.items()}})
+    if remote is not None:
+        return remote
+    result = {}
+    with closing(_db()) as db:
+        categories = dict(db.execute(
+            "SELECT category_id,name FROM live_categories WHERE provider=?", (provider_id,)))
+        for kind, entries in wanted.items():
+            exact, loose, found = {}, {}, {}
+            for ident, name in entries:
+                found[ident] = {"id": [], "name": [], "similar": []}
+                if name:
+                    exact.setdefault(exact_name(name), []).append(ident)
+                    title, year = loose_name(name)
+                    loose.setdefault(title, []).append((ident, year))
+            if not found:
+                result[kind] = {}
+                continue
+            for item_id, name, category in db.execute(
+                    "SELECT item_id,name,category FROM items WHERE provider=? AND kind=?",
+                    (provider_id, kind)):
+                same = exact.get(exact_name(name), ())
+                title, year = loose_name(name)
+                near = [ident for ident, wanted_year in loose.get(title, ())
+                        if not (year and wanted_year and year != wanted_year)]
+                if not same and not near:
+                    continue
+                item = {"id": item_id, "name": name,
+                        "category": categories.get(category, "") if kind == "live" else ""}
+                for ident in dict.fromkeys([*same, *near]):
+                    level = "similar" if ident not in same else "id" if ident == item_id else "name"
+                    found[ident][level].append(item)
+            result[kind] = {}
+            for ident, levels in found.items():
+                level = next((key for key in ("id", "name", "similar") if levels[key]), "")
+                items = levels[level] if level else []
+                result[kind][ident] = {"match": level, "candidates": items[:MAX_CANDIDATES],
+                                       "count": len(items)}
+    return result
 
 
 def _catalog_request(provider, kind):
@@ -549,6 +703,8 @@ def _import_catalogue_kind(provider, kind, path):
                     (provider["id"], kind)).fetchone():
                 raise CatalogueError("empty_catalog_preserved")
             db.execute("DELETE FROM items WHERE provider = ? AND kind = ?",
+                       (provider["id"], kind))
+            db.execute("DELETE FROM partial_catalogues WHERE provider=? AND kind=?",
                        (provider["id"], kind))
             if kind == "live":
                 db.execute("DELETE FROM live_extra_categories WHERE provider=?", (provider["id"],))
@@ -1002,6 +1158,9 @@ def inspect(req, *, pipeline=False):
     provider = iptv.get_provider(provider_id)
     if not provider:
         return {"ok": False, "error": "Provider not found"}, 404
+    remote = None if pipeline else central_catalog.forward("inspect", {"id": provider_id})
+    if remote is not None:
+        return remote
     with _job_lock:
         if (_exporting or any(job["running"] for job in _jobs.values())
                 or (_pipeline_provider is not None and not pipeline)):
@@ -1028,6 +1187,9 @@ def refresh(req, *, pipeline=False):
     provider = iptv.get_provider(provider_id)
     if not provider:
         return {"ok": False, "error": "Provider not found"}, 404
+    remote = None if pipeline else central_catalog.forward("refresh", {"id": provider_id})
+    if remote is not None:
+        return remote
     with _job_lock:
         _expire_staged_catalogues()
         if (_exporting or any(job["running"] for job in _jobs.values())
@@ -1071,6 +1233,9 @@ def status(req):
     provider = iptv.get_provider(provider_id)
     if not provider:
         return {"ok": False, "error": "Provider not found"}, 404
+    remote = central_catalog.forward("status", {"id": provider_id})
+    if remote is not None:
+        return remote
     with _job_lock:
         _expire_staged_catalogues()
         job = dict(_jobs.get(provider_id, {"running": False, "ok": None, "completed": []}))
@@ -1192,7 +1357,12 @@ def _start_combined_refresh(provider_id, day=None):
 
 @extensions.route("POST", "/api/iptv/catalog/update")
 def update_catalogue(req):
-    return _start_combined_refresh(req.data.get("id"))
+    provider_id = req.data.get("id")
+    if isinstance(provider_id, str) and iptv.get_provider(provider_id):
+        remote = central_catalog.forward("update", {"id": provider_id})
+        if remote is not None:
+            return remote
+    return _start_combined_refresh(provider_id)
 
 
 def _scheduled_refresh():
@@ -1203,8 +1373,15 @@ def _scheduled_refresh():
     now = datetime.now()
     if not 3 <= now.hour < 6:
         return
+    try:
+        if central_catalog.owner() is not None:
+            return
+    except central_catalog.CentralError:
+        return
+    own_id = node.settings()["id"]
     peers = node.check_peers()
-    if any(peer.get("status") != "ok" or peer.get("role") != "sat" for peer in peers):
+    if any(peer.get("status") != "ok" or
+           peer.get("role") != "sat" and peer.get("catalog_node") != own_id for peer in peers):
         log.warning("IPTV scheduled refresh deferred: IPTV peer or unavailable peer")
         return
     day = now.date().isoformat()
@@ -1252,6 +1429,10 @@ def search(req):
             raise ValueError
     except ValueError:
         return {"ok": False, "error": "Invalid offset"}, 400
+    remote = central_catalog.forward("search", {
+        "id": provider_id, "kind": kind, "offset": str(offset), "q": req.arg("q")})
+    if remote is not None:
+        return remote
     query = _normalize(req.arg("q").strip())
     query = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     with closing(_db()) as db:

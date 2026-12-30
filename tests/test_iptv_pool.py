@@ -187,3 +187,12 @@ def test_provider_connection_limit_validation(monkeypatch, tmp_path):
         assert isinstance(result, tuple) and result[1] == 400
     for value in ("", 0, None):
         assert save(id=saved["id"], max_connections=value)["provider"].get("max_connections") is None
+
+
+def test_stream_of_the_old_access_does_not_block_the_renewal():
+    old = iptv_pool.acquire({**LIMITED, "username": "old"}, "live:p1:1", "live", wait=0)
+    new = iptv_pool.acquire({**LIMITED, "username": "new"}, "live:p1:2", "live", wait=0)
+    with pytest.raises(iptv_pool.LimitReached):
+        iptv_pool.acquire({**LIMITED, "username": "new"}, "live:p1:3", "live", wait=0)
+    old.release()
+    new.release()

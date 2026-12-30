@@ -1119,6 +1119,67 @@ def check_usage():
     assert report["iptv"]["series"][0]["name"] == "Demo Show"
 
 
+def check_iptv_accesses():
+    """A renewal takes over on its date; the provider ID and older top-level fields stay."""
+    import datetime
+
+    from e2proxy import iptv_access
+
+    record = {"id": "selftest-renewal", "name": "Test", "url": "http://old.invalid", "username": "old",
+              "password": "old", "max_connections": 2,
+              "accesses": [{"id": "a" * 32, "from": "2030-02-01", "url": "http://new.invalid",
+                            "username": "new", "password": "new"}]}
+    with tempfile.TemporaryDirectory() as d, \
+         patch.object(iptv_access, "_path", return_value=os.path.join(d, "access.json")):
+        before = iptv_access.effective(record, datetime.date(2030, 1, 31))
+        after = iptv_access.effective(record, datetime.date(2030, 2, 1))
+    assert before["username"] == "old" and after["username"] == "new", "renewal date not honoured"
+    assert after["id"] == record["id"] and after["max_connections"] == 2, after
+    status, body = get("/api/iptv/providers")
+    assert status == 200, body[:200]
+    for provider in json.loads(body)["providers"]:
+        assert provider["accesses"] and not any("password" in a for a in provider["accesses"]), \
+            "access list incomplete or exposes a password"
+
+
+def check_iptv_duplicates():
+    """Only one exact title is preselected; ambiguous titles stay the user's choice."""
+    from contextlib import closing
+
+    from e2proxy import favorites, iptv, iptv_adopt, iptv_catalog, iptv_duplicates
+
+    with tempfile.TemporaryDirectory() as d, patch.object(iptv, "DATA_DIR", d), \
+         patch.object(favorites, "get_favorites", return_value=[]), \
+         patch.object(iptv_adopt, "_selected",
+                      return_value=[("movies", "1", "Einmal"), ("movies", "2", "Doppelt")]):
+        with closing(iptv_catalog._db()) as db, db:
+            db.executemany("INSERT INTO items VALUES (?,?,?,?,?,?,?,?)", [
+                ("new", "movies", ident, name, "", "", "mkv", iptv_catalog._normalize(name))
+                for ident, name in (("11", "Einmal"), ("12", "Doppelt"), ("13", "Doppelt"))])
+        rows = {row["id"]: row for row in iptv_duplicates.find("old", "new")["items"]}
+    assert rows["1"]["preselect"] == "11", rows["1"]
+    assert rows["2"]["count"] == 2 and not rows["2"]["preselect"], rows["2"]
+
+
+def check_central_catalog():
+    """Catalogue queries between nodes need the token; a node without peers keeps its own."""
+    from e2proxy import central_catalog, node
+
+    request = urllib.request.Request(BASE + central_catalog.PATH, data=b'{"op": "overview", "args": {}}',
+                                     method="POST", headers={"Authorization": "Bearer " + "x" * 40,
+                                                             "Content-Type": "application/json"})
+    try:
+        status = urllib.request.urlopen(request, timeout=5).status
+    except urllib.request.HTTPError as error:
+        status = error.code
+    assert status == 401, f"catalogue query without valid token answered {status}"
+    with tempfile.TemporaryDirectory() as d, patch.object(node, "DATA_DIR", d), \
+         patch.dict(os.environ, {"E2PROXY_NODE_TOKEN": ""}):
+        node._write(node.validate({"id": "selftest", "role": "both"}))
+        assert central_catalog.owner() is None, "standalone node looks for a central catalogue"
+    node._cache.update(mtime=None, data=None)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="e2proxy-selftest-") as data_dir, \
          patch.dict(os.environ, {"E2PROXY_DATA_DIR": data_dir}):
@@ -1140,7 +1201,9 @@ def run_checks():
               ("iptv-vod", check_iptv_vod), ("usage", check_usage), ("iptv-pool", check_iptv_pool),
               ("backup", check_backup), ("node", check_node),
               ("sync", check_sync), ("peer-relay", check_peer_relay),
-              ("iptv-route", check_iptv_route)]
+              ("iptv-route", check_iptv_route),
+              ("iptv-accesses", check_iptv_accesses), ("iptv-duplicates", check_iptv_duplicates),
+              ("central-catalog", check_central_catalog)]
     failed = 0
     for name, fn in checks:
         try:

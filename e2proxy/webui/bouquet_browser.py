@@ -8,7 +8,7 @@ async function loadBouquets(render, refreshNames=false) {
   const load = async (source) => {
     const response = await fetch('/api/channel-bouquets?source=' + source);
     const data = await response.json();
-    if (!response.ok || !data.ok) throw new Error(t('browse.groups_error'));
+    if (!response.ok || !data.ok) throw new Error(centralError(data) || t('browse.groups_error'));
     if (generation === bouquetGeneration) {
       bouquetSources[source] = data.bouquets;
       render([...bouquetSources.sat, ...bouquetSources.iptv]);
@@ -30,7 +30,7 @@ async function loadBouquets(render, refreshNames=false) {
           method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id})
         });
         const result = await response.json();
-        if (!response.ok || !result.ok) throw new Error(t('browse.names_error'));
+        if (!response.ok || !result.ok) throw new Error(centralError(result) || t('browse.names_error'));
         updated = true;
       } catch (e) { if (generation === bouquetGeneration) showToast(e.message, 'error'); }
     }
@@ -51,7 +51,7 @@ async function loadChannelPage(group, offset, query='') {
   }
   const response = await fetch(url + params);
   const data = await response.json();
-  if (!response.ok || !data.ok) throw new Error(t('browse.channels_error'));
+  if (!response.ok || !data.ok) throw new Error(centralError(data) || t('browse.channels_error'));
   return data;
 }
 """

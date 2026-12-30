@@ -45,7 +45,7 @@ _roles_lock = threading.Lock()
 
 
 def _peer_info(peer, secret):
-    """Cache role, exact-source and IPTV-exit support from one authenticated peer probe."""
+    """Cache role, exact-source, IPTV-exit and catalogue support from one authenticated peer probe."""
     key = (peer["id"], peer["url"])
     now = time.monotonic()
     with _roles_lock:
@@ -56,7 +56,7 @@ def _peer_info(peer, secret):
     role = result.get("role") if result.get("status") == "ok" else None
     capabilities = result.get("capabilities", []) if role else []
     info = (role, node.MEDIA_SOURCE_CAPABILITY in capabilities,
-            node.IPTV_EXIT_CAPABILITY in capabilities)
+            node.IPTV_EXIT_CAPABILITY in capabilities, node.CATALOG_CAPABILITY in capabilities)
     with _roles_lock:
         _roles[key] = (now + (ROLE_TTL if role else FAILED_ROLE_TTL),) + info
         if role:
@@ -71,8 +71,14 @@ def _peer_status(peer, secret):
 
 def exit_status(peer, secret):
     """Role (None when unreachable) and IPTV-exit support of a peer."""
-    role, _, can_exit = _peer_info(peer, secret)
+    role, _, can_exit, _ = _peer_info(peer, secret)
     return role, can_exit
+
+
+def catalog_status(peer, secret):
+    """Role (None when unreachable) and shared-catalogue support of a peer."""
+    role, _, _, can_serve = _peer_info(peer, secret)
+    return role, can_serve
 
 
 def _peer_role(peer, secret):

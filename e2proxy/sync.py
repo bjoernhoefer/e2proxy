@@ -62,6 +62,9 @@ class Domain:
     secret: bool = False
     local: Callable[[str], bool] | None = None
     blob: Callable[[str], bytes | None] | None = None
+    # Both nodes joined with differing data: (item, local, remote) → (merged, something lost) or
+    # None. Must be commutative, associative and idempotent so that all nodes converge.
+    join: Callable[[str, dict, dict], tuple | None] | None = None
 
     def is_local(self, item_id):
         return bool(self.local and self.local(item_id))
@@ -191,6 +194,8 @@ class Engine:
                     # A domain seen for the first time joins (existing cluster data wins),
                     # except on the very first enable in seed mode.
                     self._init_domain(domain, values, self.mode if first else "join")
+                    if not first:
+                        self.state["backup_done"] = False
                     changed = True
                     continue
                 items = self.state["items"][domain.name]
@@ -368,6 +373,22 @@ class Engine:
                 # Same history, different bytes: only a module's normalisation differs.
                 # Keep the local form; re-applying would loop.
                 continue
+            if relation == "equal" and domain.join and value is not None and item_id in values:
+                joined = domain.join(item_id, values[item_id], value)
+                if joined:
+                    merged, lossy = joined
+                    best = max(local, incoming, key=_rank)
+                    entry = {"v": list(best["v"]), "c": {}, "h": item_hash(merged)}
+                    if entry["h"] != local["h"]:
+                        if lossy:
+                            self._conflict(domain, item_id, loser=local, loser_value=values[item_id],
+                                           winner=incoming)
+                            stats["conflicts"] += 1
+                        changes[item_id], pending[item_id] = merged, entry
+                    elif entry != local:
+                        items[item_id] = entry
+                        dirty = True
+                    continue
             # concurrent edits (or two nodes that both joined with differing data)
             vector = _merge_vectors(local["c"], incoming["c"])
             if _rank(incoming) > _rank(local):

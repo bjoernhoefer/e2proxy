@@ -8,8 +8,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from http.client import HTTPException
 
-from e2proxy import extensions
+from e2proxy import extensions, iptv_access
 from e2proxy.logs import log
 from e2proxy.paths import DATA_DIR
 
@@ -71,12 +72,14 @@ def _public(data):
 
 
 def _public_provider(data):
+    accesses = iptv_access.public(data, _public)
+    active = next(access for access in accesses if access["state"] == "active")
     return {"id": data["id"], "name": data["name"],
             "stream": data.get("stream", False), "record": data.get("record", False),
             "catalog_limits_mb": catalog_limits_mb(data),
             "schema_notes": data.get("schema_notes", ""),
             "max_connections": data.get("max_connections"),
-            **_public(data)}
+            **_public(data), "warning": active["warning"], "accesses": accesses}
 
 
 def catalog_limit_mb(data):
@@ -99,15 +102,22 @@ MAX_ACCOUNT_CONNECTIONS = 100
 
 
 def get_provider(provider_id):
-    """Return a private snapshot for internal provider operations."""
+    """Return a private snapshot carrying the access valid now."""
+    record = get_record(provider_id)
+    return iptv_access.effective(record) if record else None
+
+
+def get_record(provider_id):
+    """Return the stored record with all accesses; use ``get_provider`` for operation."""
     with _lock:
         return next((dict(p) for p in _read() if p.get("id") == provider_id), None)
 
 
 def get_providers():
-    """Return private snapshots for internal provider operations."""
+    """Return private snapshots carrying the access valid now."""
     with _lock:
-        return [dict(p) for p in _read()]
+        providers = _read()
+    return [iptv_access.effective(p) for p in providers]
 
 
 def _validate_url(url):
@@ -271,35 +281,69 @@ def _connection_details(user):
     return details
 
 
+def _account_info(access):
+    """Fetch ``user_info`` of one access from its active server."""
+    query = urllib.parse.urlencode({"username": access["username"], "password": access["password"]})
+    request = urllib.request.Request(access["url"] + "/player_api.php?" + query,
+                                     headers={"User-Agent": "e2proxy"})
+    with urllib.request.build_opener(NoRedirect).open(request, timeout=8) as response:
+        raw = response.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        raise ValueError("Response too large")
+    payload = json.loads(raw)
+    user = payload.get("user_info", {}) if isinstance(payload, dict) else {}
+    if not isinstance(user, dict):
+        raise ValueError("Invalid user_info")
+    return user
+
+
+def probe_access(access):
+    """(clearly rejected, reason, usable); unreachable or unclear answers are neither."""
+    try:
+        user = _account_info(access)
+    except urllib.error.HTTPError as error:
+        error.close()
+        return error.code == 401, "credentials" if error.code == 401 else "", False
+    except (OSError, ValueError, UnicodeError, KeyError, HTTPException):
+        return False, "", False
+    if "auth" not in user:
+        return False, "", False
+    if str(user["auth"]) != "1":
+        return True, "credentials", False
+    status = _connection_details(user).get("status")
+    if status in ("expired", "banned", "disabled"):
+        return True, status, False
+    return False, "", True
+
+
 @extensions.route("POST", "/api/iptv/test")
 def test_connection(req):
     with _lock:
         providers = _read()
-        provider_id = req.data.get("id")
-        if provider_id is None:
-            data = providers[0] if providers else {}
-        else:
-            data = next((p for p in providers if p.get("id") == provider_id), {})
+    provider_id, access_id = req.data.get("id"), req.data.get("access")
+    if provider_id is None:
+        record = providers[0] if providers else {}
+    else:
+        record = next((p for p in providers if p.get("id") == provider_id), {})
+    data = record
+    if record:
+        data = (iptv_access.effective(record) if access_id is None
+                else iptv_access.find(record, access_id) or {})
     if not all(data.get(k) for k in ("url", "username", "password")):
         return {"ok": False, "error": "Save IPTV settings first"}, 400
-    query = urllib.parse.urlencode({"username": data["username"], "password": data["password"]})
-    request = urllib.request.Request(data["url"] + "/player_api.php?" + query,
-                                     headers={"User-Agent": "e2proxy"})
     try:
-        with urllib.request.build_opener(NoRedirect).open(request, timeout=8) as response:
-            raw = response.read(1024 * 1024 + 1)
-        if len(raw) > 1024 * 1024:
-            raise ValueError("Response too large")
-        payload = json.loads(raw)
-        user = payload.get("user_info", {}) if isinstance(payload, dict) else {}
-        if not isinstance(user, dict):
-            raise ValueError("Invalid user_info")
+        user = _account_info(data)
         if str(user.get("auth", "")) != "1":
             return {"ok": False, "error": "Provider rejected the credentials"}, 401
-        return {"ok": True, "details": _connection_details(user)}
-    except (OSError, ValueError, UnicodeError):
+        details = _connection_details(user)
+    except (OSError, ValueError, UnicodeError, HTTPException):
         log.warning("IPTV connection test failed")
         return {"ok": False, "error": "Provider unreachable or invalid response"}, 502
+    if access_id is not None and details.get("status", "active") == "active":
+        accesses = iptv_access.chain(record)
+        if accesses[iptv_access.position(record)[0]]["id"] == access_id:
+            iptv_access.clear_early(record.get("id", ""))  # the scheduled access works again
+    return {"ok": True, "details": details}
 
 
 @extensions.route("GET", "/api/iptv/providers")
@@ -340,19 +384,15 @@ def save_provider(req):
             if any(isinstance(v, bool) or not isinstance(v, int) or
                    not 1 <= v <= MAX_CATALOG_LIMIT_MB for v in limits.values()):
                 raise ValueError(f"Catalogue size limits must be between 1 and {MAX_CATALOG_LIMIT_MB} MiB")
-            max_connections = req.data.get("max_connections", old.get("max_connections"))
-            if max_connections in ("", 0):
-                max_connections = None
-            if max_connections is not None and (
-                    isinstance(max_connections, bool) or not isinstance(max_connections, int)
-                    or not 1 <= max_connections <= MAX_ACCOUNT_CONNECTIONS):
-                raise ValueError("Connection limit must be empty or between 1 and "
-                                 f"{MAX_ACCOUNT_CONNECTIONS}")
+            max_connections = _connection_limit(
+                req.data.get("max_connections", old.get("max_connections")))
             data = {**_validate(req.data, old), "id": provider_id or uuid.uuid4().hex,
                     "name": name.strip(), "catalog_limits_mb": limits,
                     "schema_notes": old.get("schema_notes", ""), **roles}
             if max_connections is not None:
                 data["max_connections"] = max_connections
+            if old.get("accesses"):
+                data["accesses"] = old["accesses"]
             updated = [p for p in providers if p.get("id") != provider_id]
             for other in updated:
                 for role, enabled in roles.items():
@@ -369,6 +409,73 @@ def save_provider(req):
         return {"ok": False, "error": str(exc)}, 400
     except OSError:
         log.error("IPTV provider settings could not be saved")
+        return {"ok": False, "error": "Could not save IPTV settings"}, 500
+
+
+def _connection_limit(value):
+    if value in (None, "", 0):
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_ACCOUNT_CONNECTIONS:
+        raise ValueError(f"Connection limit must be empty or between 1 and {MAX_ACCOUNT_CONNECTIONS}")
+    return value
+
+
+@extensions.route("POST", "/api/iptv/providers/access")
+def save_access(req):
+    """Add or edit one planned access of an existing provider."""
+    provider_id, access_id = req.data.get("provider"), req.data.get("id")
+    try:
+        with _lock:
+            providers = _read()
+            index = next((i for i, p in enumerate(providers) if p.get("id") == provider_id), None)
+            if index is None:
+                return {"ok": False, "error": "Provider not found"}, 404
+            record = providers[index]
+            old = {}
+            if access_id is not None:
+                old = iptv_access.find(record, access_id) if isinstance(access_id, str) else None
+                if not old or access_id == iptv_access.BASE_ID:
+                    return {"ok": False, "error": "Access not found"}, 404
+            start = req.data.get("from")
+            if start == "now":  # this node's date decides, not the browser's
+                start = datetime.date.today().isoformat()
+            if not iptv_access.is_date(start):
+                raise ValueError("Start must be a date in YYYY-MM-DD format")
+            access = {**_validate(req.data, old), "id": access_id or uuid.uuid4().hex, "from": start}
+            limit = _connection_limit(req.data.get("max_connections", old.get("max_connections")))
+            if limit is not None:
+                access["max_connections"] = limit
+            if old.get("was"):
+                access["was"] = old["was"]
+            if access["expires"] and access["expires"] < access["from"]:
+                raise ValueError("The access expires before it starts")
+            providers[index] = iptv_access.with_access(record, access)
+            _write(providers)
+            return {"ok": True, "id": access["id"], "provider": _public_provider(providers[index])}
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, 400
+    except OSError:
+        log.error("IPTV access could not be saved")
+        return {"ok": False, "error": "Could not save IPTV settings"}, 500
+
+
+@extensions.route("DELETE", "/api/iptv/providers/access")
+def delete_access(req):
+    """Remove one access; removing the oldest promotes the next one."""
+    provider_id, access_id = req.data.get("provider"), req.data.get("id")
+    try:
+        with _lock:
+            providers = _read()
+            index = next((i for i, p in enumerate(providers) if p.get("id") == provider_id), None)
+            if index is None:
+                return {"ok": False, "error": "Provider not found"}, 404
+            providers[index] = iptv_access.without(providers[index], access_id)
+            _write(providers)
+            return {"ok": True, "provider": _public_provider(providers[index])}
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, 400
+    except OSError:
+        log.error("IPTV access could not be removed")
         return {"ok": False, "error": "Could not save IPTV settings"}, 500
 
 
@@ -405,6 +512,7 @@ def delete_provider(req):
             if len(updated) == len(providers):
                 return {"ok": False, "error": "Provider not found"}, 404
             _write(updated)
+        iptv_access.clear_early(provider_id)
         return {"ok": True}
     except OSError:
         log.error("IPTV provider settings could not be deleted")

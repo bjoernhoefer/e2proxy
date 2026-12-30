@@ -257,6 +257,12 @@ def _notify_jellyfin():
     jellyfin_sync.notify()
 
 
+def _fetch_catalogue_rows():
+    from e2proxy import central_catalog  # lazy: it imports the catalogue, which imports us
+
+    central_catalog.schedule()
+
+
 def save_favorites(favs):
     try:
         directory = os.path.dirname(FAVORITES_FILE)
@@ -270,6 +276,7 @@ def save_favorites(favs):
             if os.path.exists(path):
                 os.unlink(path)
         _notify_jellyfin()
+        _fetch_catalogue_rows()
         return True
     except Exception as e:
         log.error(f"Favoriten speichern fehlgeschlagen: {e}")

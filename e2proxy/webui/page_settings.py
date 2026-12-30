@@ -10,7 +10,7 @@ from e2proxy.recordings import get_recordings_config
 from e2proxy.compression import get_compression_config
 from e2proxy.webui.base import html_page
 from e2proxy.recorder import ui as recorder_ui
-from e2proxy.webui import backup_ui, node_ui
+from e2proxy.webui import backup_ui, iptv_accesses_ui, node_ui
 from e2proxy.webui.iptv_nav import IPTV_CATALOG_STATUS_JS, IPTV_WORKSPACE_CSS, iptv_nav
 import e2proxy.xtream_config  # noqa: F401  register gateway settings routes
 
@@ -1529,7 +1529,7 @@ async function loadIptv() {{
         try {{
           const response = await fetch('/api/iptv/catalog/status?id=' + encodeURIComponent(p.id));
           const state = await response.json();
-          if (!response.ok || !state.ok) throw new Error();
+          if (!response.ok || !state.ok) throw Object.assign(new Error(), {{central:centralError(state)}});
           if (!card.isConnected || generation !== updateGeneration) return;
           update.disabled = state.running;
           updateStatus.textContent = iptvCatalogMessage(state);
@@ -1538,7 +1538,7 @@ async function loadIptv() {{
         }} catch (e) {{
           if (card.isConnected && generation === updateGeneration) {{
             update.disabled = false;
-            updateStatus.textContent = t('iptv.catalog_error');
+            updateStatus.textContent = e.central || t('iptv.catalog_error');
           }}
         }}
       }};
@@ -1549,12 +1549,12 @@ async function loadIptv() {{
         updateStatus.textContent = t('vod.catalog_refreshing');
         try {{
           const result = await apiPost('/api/iptv/catalog/update', {{id:p.id}});
-          if (!result.ok) throw new Error();
+          if (!result.ok) throw Object.assign(new Error(), {{central:centralError(result)}});
           await pollUpdate(generation);
         }} catch (e) {{
           if (card.isConnected && generation === updateGeneration) {{
             update.disabled = false;
-            updateStatus.textContent = t('vod.catalog_start_error');
+            updateStatus.textContent = e.central || t('vod.catalog_start_error');
           }}
         }}
       }});
@@ -1671,7 +1671,7 @@ async function loadIptv() {{
           editor.hidden = false;
         }}
       }});
-      card.append(title, details, roles, update, updateHint, updateStatus, panel);
+      card.append(title, details, roles, update, updateHint, updateStatus, panel, iptvAccessPanel(p));
       container.append(card);
       pollUpdate(updateGeneration);
     }});
@@ -3586,12 +3586,13 @@ function testRxAlerts() {{
             '<button class="theme-toggle" id="theme-toggle-btn" onclick="toggleTheme()">☀</button></div></div>'
             + iptv_nav("settings") + '<div class="settings-wrap media-workspace-content">'
             + iptv_panel.replace('class="tab-panel"', 'class="tab-panel active"', 1)
-            + "</div><script>" + IPTV_CATALOG_STATUS_JS + iptv_script + fmt_script + "loadIptv();</script>"
+            + "</div>" + iptv_accesses_ui.I18N_PATCH + "<script>" + iptv_accesses_ui.JS
+            + IPTV_CATALOG_STATUS_JS + iptv_script + fmt_script + "loadIptv();</script>"
         )
     else:
         body += script + recorder_ui.SETTINGS_JS + backup_ui.SETTINGS_JS + node_ui.SETTINGS_JS
     return html_page("Media Management" if iptv_mode else "Settings", body,
-                     css + IPTV_WORKSPACE_CSS if iptv_mode else css)
+                     css + IPTV_WORKSPACE_CSS + iptv_accesses_ui.CSS if iptv_mode else css)
 
 # ==============================================================================
 # END WEBUI

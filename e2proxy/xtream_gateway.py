@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from e2proxy import channel_media, epg, iptv, iptv_catalog, iptv_route, iptv_vod
 from e2proxy.config import get_config, get_proxy_host
 from e2proxy.favorites import exports_favorite, get_channel_folders, get_favorites, normalize_ref, source_refs
+from e2proxy.logs import log
 from e2proxy.playlist import ref_to_tvg_id
 
 MAX_ITEMS = 50000
@@ -68,6 +69,7 @@ def _live_snapshot(provider):
     favorites = get_favorites()
     categories, streams, seen, folder_ids = [], [], {}, {}
     provider_id = provider["id"] if provider else None
+    absent = 0
     sat_names, icons = channel_media.sat_channel_names(), {}
     for folder in folders:
         if folder.get("jellyfin") is False:
@@ -100,7 +102,10 @@ def _live_snapshot(provider):
                 _, _, item_id = ref.split(":", 2)
                 item = iptv_catalog.get_live_item(ref.split(":", 2)[1], item_id)
                 if not item:
-                    raise ValueError("Selected live stream is absent from the provider catalogue")
+                    absent += 1
+                    log.warning("Xtream gateway: %s is missing in the provider catalogue, skipped", ref,
+                                extra={"component": "iptv"})
+                    continue
                 extension = item.get("extension") or "ts"
                 if not _SAFE_EXTENSION.fullmatch(extension):
                     raise ValueError("Invalid selected live stream extension")
@@ -125,6 +130,9 @@ def _live_snapshot(provider):
                             "_favorite": favorite})
             if len(streams) > MAX_ITEMS:
                 raise ValueError("Too many selected live channels")
+    # Without any IPTV row the catalogue itself is gone: fail, so clients keep their list.
+    if absent and not any(stream["_ref"].startswith("iptv:") for stream in streams):
+        raise ValueError("No selected live stream is in the provider catalogue")
     return categories, streams
 
 
@@ -480,7 +488,6 @@ def handle(handler, parsed):
                     _send_redirect(handler, _media_url(
                         provider, kind, item["_item_id"], item["container_extension"]))
     except (ValueError, KeyError, iptv_route.RouteError) as error:
-        from e2proxy.logs import log
         log.warning("Xtream gateway request failed: %s", type(error).__name__)
         handler.send_text("Xtream selection or provider unavailable", 503)
     finally:

@@ -22,7 +22,7 @@ import uuid
 from contextlib import closing
 from email.utils import formatdate
 
-from e2proxy import extensions, iptv, iptv_catalog, jellyfin_sync
+from e2proxy import central_catalog, extensions, iptv, iptv_catalog, jellyfin_sync
 from e2proxy.logs import log
 
 MAX_SERIES_INFO = 4 * 1024 * 1024
@@ -302,6 +302,7 @@ def assign_folders(req):
 
 
 def _series_catalog_name(provider_id, series_id):
+    central_catalog.ensure(provider_id, "series", series_id)
     with closing(iptv_catalog._db()) as db:
         row = db.execute(
             "SELECT name FROM items WHERE provider=? AND kind='series' AND item_id=?",
@@ -511,8 +512,11 @@ def get_series(req):
             "SELECT 1 FROM series_rules WHERE provider=? AND series_id=?",
             (provider_id, series_id),
         ).fetchone()
-    if not selected and not _series_catalog_name(provider_id, series_id):
-        return {"ok": False, "error": "Series not found in imported catalogue"}, 404
+    try:
+        if not selected and not _series_catalog_name(provider_id, series_id):
+            return {"ok": False, "error": "Series not found in imported catalogue"}, 404
+    except central_catalog.CentralError as error:
+        return error.response()
     try:
         return _series_response(provider_id, series_id, _load_series(provider, series_id))
     except (OSError, ValueError, UnicodeError, sqlite3.Error) as error:
@@ -530,6 +534,8 @@ def select_movie(req):
     if selected and not iptv.get_provider(provider_id):
         return {"ok": False, "error": "Provider not found"}, 404
     try:
+        if selected:
+            central_catalog.ensure(provider_id, "movies", item_id)
         with closing(iptv_catalog._db()) as catalog:
             item = catalog.execute(
                 """SELECT name,extension FROM items
@@ -564,6 +570,8 @@ def select_movie(req):
                            (provider_id, item_id))
         _selection_changed()
         return {"ok": True}
+    except central_catalog.CentralError as error:
+        return error.response()
     except (OSError, sqlite3.Error):
         log.error("IPTV movie selection could not be saved")
         return {"ok": False, "error": "Could not save movie selection"}, 500
@@ -621,8 +629,11 @@ def select_series(req):
                 "SELECT 1 FROM series_rules WHERE provider=? AND series_id=?",
                 (provider_id, series_id),
             ).fetchone()
-        if not existing and not _series_catalog_name(provider_id, series_id):
-            return {"ok": False, "error": "Series not found in imported catalogue"}, 404
+        try:
+            if not existing and not _series_catalog_name(provider_id, series_id):
+                return {"ok": False, "error": "Series not found in imported catalogue"}, 404
+        except central_catalog.CentralError as error:
+            return error.response()
     try:
         if not selected:
             with closing(_db()) as db, db:
@@ -1090,6 +1101,10 @@ def serve_preview(handler, params):
         return
     if kind == "movie":
         try:
+            try:
+                central_catalog.ensure(provider_id, "movies", item_id)
+            except central_catalog.CentralError:
+                pass  # a selected movie is still known locally
             with closing(iptv_catalog._db()) as catalog:
                 row = catalog.execute(
                     "SELECT extension FROM items WHERE provider=? AND kind='movies' AND item_id=?",
@@ -1214,6 +1229,7 @@ def _selection_changed():
     threading.Thread(target=lambda: _notify_plex(_settings()), name="iptv-plex-notify",
                      daemon=True).start()
     jellyfin_sync.notify()
+    central_catalog.schedule()
 
 
 def _notify_plex(settings):
@@ -1268,6 +1284,44 @@ def _cleanup_legacy_export():
     return removed
 
 
+def _refresh_series(provider, series_id):
+    """Load a selected series again and add episodes its rule now covers."""
+    details = _load_series(provider, series_id)
+    with closing(_db()) as db:
+        rule = db.execute("""SELECT mode,seasons,episodes FROM series_rules
+                             WHERE provider=? AND series_id=?""",
+                          (provider["id"], series_id)).fetchone()
+        if not rule:
+            return
+        seasons, episode_ids = json.loads(rule[1]), json.loads(rule[2])
+        chosen = [item for item in details["episodes"]
+                  if rule[0] == "all" or item["season"] in seasons or item["id"] in episode_ids]
+        with db:
+            db.execute("UPDATE series_rules SET name=? WHERE provider=? AND series_id=?",
+                       (details["name"], provider["id"], series_id))
+            for item in chosen:
+                if item["extension"]:
+                    db.execute("INSERT OR REPLACE INTO episodes VALUES (?,?,?,?,?,?,?)",
+                               (provider["id"], series_id, item["id"], item["name"],
+                                item["season"], item["episode"], item["extension"]))
+
+
+def load_synced_series(pairs):
+    """Fetch the episodes of series selected on another node (background, one by one)."""
+    def run():
+        providers = _providers()
+        for provider_id, series_id in pairs:
+            try:
+                if provider_id in providers:
+                    _refresh_series(providers[provider_id], series_id)
+            except (OSError, ValueError, UnicodeError, sqlite3.Error) as error:
+                log.warning("Synced IPTV series not loaded yet provider=%s error=%s",
+                            provider_id, type(error).__name__, extra={"component": "iptv"})
+        _selection_changed()
+
+    threading.Thread(target=run, name="iptv-vod-sync", daemon=True).start()
+
+
 @extensions.route("POST", "/api/iptv/plex/refresh")
 def refresh_selected(req, provider_id=None):
     if not _refresh_lock.acquire(blocking=False):
@@ -1296,29 +1350,7 @@ def refresh_selected(req, provider_id=None):
                     provider = providers.get(provider_id)
                     if not provider:
                         raise ValueError("provider_missing")
-                    details = _load_series(provider, series_id)
-                    with closing(_db()) as db:
-                        rule = db.execute(
-                            """SELECT name,mode,seasons,episodes FROM series_rules
-                               WHERE provider=? AND series_id=?""",
-                            (provider_id, series_id),
-                        ).fetchone()
-                        if rule:
-                            seasons, episode_ids = json.loads(rule[2]), json.loads(rule[3])
-                            chosen = [item for item in details["episodes"]
-                                      if rule[1] == "all" or item["season"] in seasons
-                                      or item["id"] in episode_ids]
-                            with db:
-                                db.execute(
-                                    "UPDATE series_rules SET name=? WHERE provider=? AND series_id=?",
-                                    (details["name"], provider_id, series_id))
-                                for item in chosen:
-                                    if item["extension"]:
-                                        db.execute(
-                                            """INSERT OR REPLACE INTO episodes
-                                               VALUES (?,?,?,?,?,?,?)""",
-                                            (provider_id, series_id, item["id"], item["name"],
-                                             item["season"], item["episode"], item["extension"]))
+                    _refresh_series(provider, series_id)
                 except (OSError, ValueError, UnicodeError, sqlite3.Error) as error:
                     with _refresh_status_lock:
                         _refresh_status["errors"] += 1
@@ -1377,11 +1409,15 @@ def _refresh_xtream_series():
 def _hourly_refresh():
     while True:
         time.sleep(60 * 60)
-        try:
-            _refresh_xtream_series()
-        except Exception as error:
-            log.error("IPTV hourly Xtream refresh failed: %s", type(error).__name__,
-                      extra={"component": "iptv"})
+        from e2proxy import iptv_access, iptv_adopt
+
+        for step in (iptv_adopt.reconcile, iptv_access.check_planned, central_catalog.schedule,
+                     _refresh_xtream_series):
+            try:
+                step()
+            except Exception as error:
+                log.error("IPTV hourly %s failed: %s", step.__name__, type(error).__name__,
+                          extra={"component": "iptv"})
 
 
 def _startup():

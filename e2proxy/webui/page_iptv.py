@@ -85,7 +85,7 @@ let renaming = false;
 async function request(url, options) {
   const response = await fetch(url, options);
   const data = await response.json();
-  if (!response.ok || data.ok === false) throw new Error(data.error || 'Request failed');
+  if (!response.ok || data.ok === false) throw new Error(centralError(data) || data.error || 'Request failed');
   return data;
 }
 function post(url, data) {
