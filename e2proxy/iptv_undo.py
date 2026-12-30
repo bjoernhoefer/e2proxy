@@ -12,7 +12,7 @@ import time
 import uuid
 from contextlib import closing
 
-from e2proxy import extensions, favorites, iptv, iptv_adopt, sync_domains
+from e2proxy import extensions, favorites, iptv, iptv_adopt, iptv_backup, sync_domains
 from e2proxy.logs import log
 
 MAX_MOVES = 5
@@ -107,9 +107,19 @@ def _restore_vod(db, move):
     now, before, after = sync_domains.vod_export(), move["before"], move["after"]
     counts, skipped, kept, finished = {"movies": 0, "series": 0}, [], set(), set()
     for old, new in move["pairs"]:
-        if old not in before or old in after:
-            continue  # was not moved
+        if old not in before:
+            continue
         kind, provider, ident = old.split("/", 2)
+        if old in after:  # was not moved, but may have got a backup connection
+            link = before[old].get("backup")
+            if after[old].get("backup") == link:
+                continue
+            if old not in now or now[old].get("backup") != after[old].get("backup"):
+                skipped.append(before[old]["display"] or before[old]["name"])
+                continue
+            iptv_backup.put(db, kind, provider, ident, link)
+            counts["movies" if kind == "movie" else "series"] += 1
+            continue
         current, moved = now.get(new), after.get(new, {})
         if old in now or current is None or any(
                 current.get(key) != moved.get(key) for key in ("mode", "seasons", "episodes")):

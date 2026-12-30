@@ -406,6 +406,31 @@ def test_xtream_never_redirects_a_routed_provider(server, gateway, monkeypatch):
     assert opened == [("movie", "42")] and iptv_pool.streams() == []
 
 
+def test_xtream_keeps_titles_with_a_backup_on_this_node(server, gateway, monkeypatch):
+    """After a redirect nobody could change to the backup; other titles stay direct."""
+    from e2proxy import iptv_backup, iptv_vod
+
+    monkeypatch.setattr(iptv_vod, "get_vod_snapshot", lambda provider_id: {
+        "folders": [{"id": "movies", "kind": "movie", "name": "Movies"}],
+        "movies": [{"id": ident, "name": name, "extension": "mp4", "folder_ids": ["movies"]}
+                   for ident, name in (("42", "Demo"), ("43", "Other"))],
+        "series": [], "episodes": []})
+    monkeypatch.setattr(iptv_backup, "resolve", lambda entry: (
+        iptv_vod._File("spare", "movie", "", "7", "mkv", 0, 0) if entry.item_id == "42" else None, 0))
+    opened = []
+
+    def proxy(handler, entry, *args, **kwargs):
+        opened.append(entry.item_id)
+        handler.send_text("movie")
+
+    monkeypatch.setattr(iptv_vod, "_proxy_file", proxy)
+    _, movies = _api(server, "get_vod_streams")
+    answers = {movie["name"]: _response(server + f"/movie/gateway/gateway-pass/{movie['stream_id']}.mp4")
+               for movie in movies}
+    assert answers["Demo"][0] == 200 and opened == ["42"]
+    assert answers["Other"][0] == 302 and answers["Other"][1]["Location"].endswith("/43.mp4")
+
+
 def test_xtream_uses_real_provider_scoped_vod_selections(server, gateway, monkeypatch, tmp_path):
     from e2proxy import iptv, iptv_vod
     from e2proxy.extensions import Request

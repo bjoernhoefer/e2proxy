@@ -1191,6 +1191,31 @@ def check_iptv_undo():
         assert sync_domains.vod_export() == before, "undo did not restore the selection"
 
 
+def check_iptv_backup():
+    """A title finds its backup file, episodes by number; removing the link ends it."""
+    from contextlib import closing
+
+    from e2proxy import iptv, iptv_backup, iptv_vod
+
+    with tempfile.TemporaryDirectory() as d, patch.object(iptv, "DATA_DIR", d), \
+         patch.object(iptv, "get_provider", side_effect=lambda pid: {"id": pid}):
+        with closing(iptv_vod._db()) as db, db:
+            db.execute("INSERT INTO episodes (provider,series_id,episode_id,season,episode,name,extension) "
+                       "VALUES ('main','5','51',1,2,'','mkv')")
+            iptv_backup.put(db, "movie", "main", "1", {"provider": "spare", "id": "9", "extension": "mp4"})
+            iptv_backup.put(db, "series", "main", "5", {"provider": "spare", "id": "8"})
+            iptv_backup.put_episodes(db, "spare", "8", [
+                {"season": 1, "episode": 1, "id": "81", "extension": "mkv"},
+                {"season": 1, "episode": 2, "id": "82", "extension": "mkv"}])
+        film = iptv_backup.resolve(iptv_vod._File("main", "movie", "", "1", "mkv", 0, 0))[0]
+        episode = iptv_backup.resolve(iptv_vod._File("main", "episode", "5", "51", "mkv", 0, 0))[0]
+        assert (film.provider, film.item_id, film.extension) == ("spare", "9", "mp4"), film
+        assert (episode.provider, episode.item_id) == ("spare", "82"), episode
+        with closing(iptv_vod._db()) as db, db:
+            iptv_backup.put(db, "movie", "main", "1", None)
+        assert iptv_backup.resolve(iptv_vod._File("main", "movie", "", "1", "mkv", 0, 0))[0] is None
+
+
 def check_central_catalog():
     """Catalogue queries between nodes need the token; a node without peers keeps its own."""
     from e2proxy import central_catalog, node
@@ -1233,6 +1258,7 @@ def run_checks():
               ("sync", check_sync), ("peer-relay", check_peer_relay),
               ("iptv-route", check_iptv_route),
               ("iptv-accesses", check_iptv_accesses), ("iptv-duplicates", check_iptv_duplicates), ("iptv-undo", check_iptv_undo),
+              ("iptv-backup", check_iptv_backup),
               ("central-catalog", check_central_catalog)]
     failed = 0
     for name, fn in checks:

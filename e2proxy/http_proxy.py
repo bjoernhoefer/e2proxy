@@ -2096,9 +2096,11 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             from e2proxy import live_sources
             if path == "/stream/source":
                 params["media_source"] = ["1"]
-            if live_sources.try_serve(self, params,
-                                      params.get("profile", [get_default_profile()])[0],
-                                      client_ip):
+            # WebUI comparison: exactly this provider's channel, no alternatives.
+            only = (path == "/stream" and params.get("exact") == ["1"]
+                    and params.get("ref", [""])[0].startswith("iptv:"))
+            if not only and live_sources.try_serve(
+                    self, params, params.get("profile", [get_default_profile()])[0], client_ip):
                 return
             if path == "/stream/source":
                 self.send_text("Invalid exact-source request", 400)
@@ -2125,7 +2127,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                  if service_ref in source_refs(favorite)), [service_ref])
             sat_fallback = None
             self.iptv_failure_status = None
-            if self.headers.get(peer_relay.RELAY_HEADER) and service_ref.startswith("iptv:"):
+            if only or (self.headers.get(peer_relay.RELAY_HEADER)
+                        and service_ref.startswith("iptv:")):
                 source_options = [service_ref]  # the relaying node walks the alternatives
             node_sat, node_iptv = node.has_sat(), iptv_available(self)
             for source_ref in source_options:

@@ -100,6 +100,11 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v11.2</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-30</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Umziehen und Reserve-Verbindung getrennt.</b> Am Provider gibt es jetzt „Zu einem neuen Provider umziehen“ und „Reserve-Verbindung einrichten“, beides für Sender, Filme und Serien. Die Reserve springt ein, wenn beim Hauptprovider alle Verbindungen belegt sind oder er ablehnt; der nächste Start versucht wieder den Hauptprovider. Mitten im Film wechselt e2proxy nur bei gleich großer Datei. Filme und Serien mit Reserve laufen immer über diesen Knoten. Das Verbindungslimit gilt je Provider. <b>Vergleichen:</b> spielt beide Treffer nebeneinander ab, bevor sie übernommen werden. Alle verbundenen Knoten sollten v11.2 haben, bevor Reserven eingerichtet werden. Grund: „Alten als Reserve behalten“ galt nur für Sender; Filme und Serien zogen immer ganz um, und ein falscher Treffer war vorher nicht zu erkennen.</div>
+        </div>
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v11.1</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-30</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>„Duplikate suchen“ rückgängig machen.</b> Der Dialog nennt die letzte Übertragung und macht sie auf Knopfdruck rückgängig (bis zu fünf, eine nach der anderen); seither geänderte Einträge bleiben, wie sie sind, und werden genannt. Übertragungen vor v11.1 und „Verlängerung desselben Anbieters“ sind nicht enthalten, dort hilft die automatische Sicherung. <b>Jellyfin:</b> Übertragene Filme und Serien behalten ihre Adresse; das Xtream-Gateway gibt jetzt die Auswahl aller Provider aus, der eingestellte ist nur noch der bevorzugte. <b>Suche von Hand:</b> Treffer erscheinen als sichtbare Liste. Grund: Nach einer Übertragung fand Jellyfin keinen Film und keine Serie mehr, die Suche von Hand zeigte ihre Treffer nicht, und ein Zurück fehlte.</div>

@@ -14,7 +14,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
-from e2proxy import channel_media, epg, iptv, iptv_catalog, iptv_route, iptv_vod
+from e2proxy import channel_media, epg, iptv, iptv_backup, iptv_catalog, iptv_route, iptv_vod
 from e2proxy.config import get_config, get_proxy_host
 from e2proxy.favorites import exports_favorite, get_channel_folders, get_favorites, normalize_ref, source_refs
 from e2proxy.logs import log
@@ -515,14 +515,11 @@ def handle(handler, parsed):
                 item = next((item for item in items if str(item[field]) == match[1]), None)
                 if not item:
                     handler.send_text("Not found", 404)
+                elif _SAFE_EXTENSION.fullmatch(item["container_extension"] or "") and (
+                        proxied(item["_provider"]) or iptv_backup.resolve(_vod_entry(kind, item))[0]):
+                    proxy_entry = _vod_entry(kind, item)  # a redirect could not change to the backup
                 elif proxied(item["_provider"]):
-                    if not _SAFE_EXTENSION.fullmatch(item["container_extension"] or ""):
-                        raise ValueError("Invalid media extension")
-                    from e2proxy import iptv_vod
-
-                    proxy_entry = iptv_vod._File(item["_provider"], "movie" if kind == "movie"
-                                                 else "episode", "", item["_item_id"],
-                                                 item["container_extension"].lower(), 0, 0)
+                    raise ValueError("Invalid media extension")
                 else:
                     owner = provider if item["_provider"] == provider["id"] else iptv.get_provider(
                         item["_provider"])
@@ -539,6 +536,12 @@ def handle(handler, parsed):
     if proxy_entry is not None:
         _proxy_vod(handler, proxy_entry)
     return True
+
+
+def _vod_entry(kind, item):
+    return iptv_vod._File(item["_provider"], "movie" if kind == "movie" else "episode",
+                          item.get("_series_id", ""), item["_item_id"],
+                          item["container_extension"].lower(), 0, 0)
 
 
 def _proxy_vod(handler, entry):

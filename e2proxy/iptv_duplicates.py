@@ -1,4 +1,4 @@
-"""Find selected entries again in another provider and move or extend them.
+"""Find selected entries again in another provider, then move them or link a backup.
 
 Only what is already selected (favorites, movies, series) is compared, never the
 complete catalogues. Nothing is matched automatically: the page preselects unique
@@ -11,7 +11,9 @@ import threading
 import time
 from contextlib import closing
 
-from e2proxy import extensions, favorites, iptv, iptv_adopt, iptv_catalog, source_policy
+from e2proxy import (
+    extensions, favorites, iptv, iptv_adopt, iptv_backup, iptv_catalog, iptv_undo, source_policy,
+)
 from e2proxy.central_catalog import CentralError
 from e2proxy.iptv_adopt import AdoptError
 from e2proxy.logs import log
@@ -20,16 +22,21 @@ MAX_ENTRIES = 5000
 MAX_ITEMS = 1000
 SERIES_SECONDS = 90
 KINDS = ("live", "movies", "series")
+# replace: move, reserve: move and keep the old one as backup, add: only link the new one as backup
 ACTIONS = ("replace", "reserve", "add")
 
 
 def find(source_id, target_id):
     """Rows for every selected entry of ``source_id`` with its candidates in ``target_id``."""
+    from e2proxy import iptv_vod
+
     selected = iptv_adopt._selected(source_id)
     names = {}
     for favorite in favorites.get_favorites():
         for ref in favorites.source_refs(favorite):
             names.setdefault(ref, favorite)
+    with closing(iptv_vod._db()) as db:
+        backups = iptv_backup.all_links(db)
     rows = []
     for kind, ident, name in selected[:MAX_ENTRIES]:
         favorite = names.get(f"iptv:{source_id}:{ident}") if kind == "live" else None
@@ -39,6 +46,9 @@ def find(source_id, target_id):
             prefix = f"iptv:{target_id}:"
             row["linked"] = [ref[len(prefix):] for ref in favorites.source_refs(favorite)
                              if ref.startswith(prefix)]
+        if kind != "live":
+            link = backups.get((iptv_undo._VOD[kind], source_id, ident))
+            row["linked"] = [link["id"]] if link and link["provider"] == target_id else []
         rows.append(row)
     found = iptv_catalog.match_items(target_id, {
         kind: [[row["id"], row["name"]] for row in rows if row["kind"] == kind] for kind in KINDS})
@@ -136,14 +146,41 @@ def _move_memberships(db, kind, source_id, old, target_id, new):
                (source_id, kind, old))
 
 
-def _move_movies(db, source_id, target_id, chosen, catalogue):
+def _link_backups(db, source_id, target_id, chosen, catalogue, details):
+    """The titles stay where they are; the new provider becomes their backup connection."""
+    movies, series, lost, kept = 0, 0, 0, 0
+    for old, new in chosen["movies"].items():
+        if db.execute("SELECT 1 FROM movies WHERE provider=? AND item_id=?", (source_id, old)).fetchone():
+            movies += iptv_backup.put(db, "movie", source_id, old, {
+                "provider": target_id, "id": new, "extension": catalogue[new][1]})
+    for old, new in chosen["series"].items():
+        numbers = db.execute("SELECT season,episode FROM episodes WHERE provider=? AND series_id=?",
+                             (source_id, old)).fetchall()
+        if new not in details or not numbers:
+            continue
+        available = {(e["season"], e["episode"]) for e in details[new]["episodes"] if e["extension"]}
+        missing = sum(number not in available for number in numbers)
+        if missing == len(numbers):
+            kept += 1
+            continue
+        lost += missing
+        iptv_backup.put_episodes(db, target_id, new, details[new]["episodes"])
+        series += iptv_backup.put(db, "series", source_id, old, {"provider": target_id, "id": new})
+    return movies, series, lost, kept
+
+
+def _move_movies(db, source_id, target_id, chosen, catalogue, reserve=False):
     from e2proxy import iptv_vod
 
     moved = 0
     for old, new in chosen.items():
-        if not db.execute("DELETE FROM movies WHERE provider=? AND item_id=?",
-                          (source_id, old)).rowcount:
+        row = db.execute("SELECT extension FROM movies WHERE provider=? AND item_id=?",
+                         (source_id, old)).fetchone()
+        if not row:
             continue
+        db.execute("DELETE FROM movies WHERE provider=? AND item_id=?", (source_id, old))
+        iptv_backup.move(db, "movie", (source_id, old), (target_id, new), {
+            "provider": source_id, "id": old, "extension": row[0]} if reserve else None)
         name, extension = catalogue[new]
         added = db.execute("INSERT OR IGNORE INTO movies VALUES (?,?,?,?)",
                            (target_id, new, name, extension)).rowcount
@@ -157,7 +194,7 @@ def _move_movies(db, source_id, target_id, chosen, catalogue):
     return moved
 
 
-def _move_series(db, source_id, target_id, chosen, details):
+def _move_series(db, source_id, target_id, chosen, details, reserve=False):
     """Rules and single episodes follow by season and episode number."""
     from e2proxy import iptv_vod
 
@@ -197,6 +234,13 @@ def _move_series(db, source_id, target_id, chosen, details):
             if number in by_number:
                 same.setdefault(by_number[number], ident)
         iptv_vod.carry_origin(db, "series", (source_id, old), None if exists else (target_id, new), same)
+        if reserve:
+            iptv_backup.put_episodes(db, source_id, old, [
+                dict(zip(("id", "season", "episode", "extension"), row)) for row in db.execute(
+                    "SELECT episode_id,season,episode,extension FROM episodes WHERE provider=? AND series_id=?",
+                    (source_id, old)).fetchall()])
+        iptv_backup.move(db, "series", (source_id, old), (target_id, new),
+                         {"provider": source_id, "id": old} if reserve else None)
         db.execute("DELETE FROM series_rules WHERE provider=? AND series_id=?", (source_id, old))
         db.execute("DELETE FROM episodes WHERE provider=? AND series_id=?", (source_id, old))
         _move_memberships(db, "series", source_id, old, target_id, new)
@@ -260,11 +304,11 @@ def hint_api(req):
 
 @extensions.route("POST", "/api/iptv/duplicates/apply")
 def apply_api(req):
-    from e2proxy import backup, iptv_undo, iptv_vod, unified_channels
+    from e2proxy import backup, iptv_vod, unified_channels
 
     action = req.data.get("live_action", "reserve")
     if action not in ACTIONS:
-        return {"ok": False, "error": "Invalid action for channels"}, 400
+        return {"ok": False, "error": "Invalid action"}, 400
     if not iptv_adopt._adopt_lock.acquire(blocking=False):
         return {"ok": False, "error": "Another move is running"}, 409
     try:
@@ -283,8 +327,14 @@ def apply_api(req):
         try:
             with closing(iptv_vod._db()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
-                movies = _move_movies(db, source["id"], target["id"], chosen["movies"], catalogue)
-                series, lost, kept = _move_series(db, source["id"], target["id"], chosen["series"], details)
+                if action == "add":
+                    movies, series, lost, kept = _link_backups(
+                        db, source["id"], target["id"], chosen, catalogue, details)
+                else:
+                    reserve = action == "reserve"
+                    movies = _move_movies(db, source["id"], target["id"], chosen["movies"], catalogue, reserve)
+                    series, lost, kept = _move_series(
+                        db, source["id"], target["id"], chosen["series"], details, reserve)
                 if chosen["live"]:
                     with favorites.favorites_lock:
                         channels, live, skipped = move_channels(
@@ -302,7 +352,7 @@ def apply_api(req):
             iptv_vod._selection_changed()
         if live:
             unified_channels.schedule_epg_refresh()
-        log.info("IPTV duplicates moved from %s to %s: live=%d movies=%d series=%d", source["id"],
+        log.info("IPTV duplicates %s from %s to %s: live=%d movies=%d series=%d", action, source["id"],
                  target["id"], live, movies, series, extra={"component": "iptv"})
         moved = {"live": live, "movies": movies, "series": series}
         if any(moved.values()):

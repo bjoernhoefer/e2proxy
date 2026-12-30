@@ -148,7 +148,8 @@ def test_hourly_refresh_waits_before_first_run_and_survives_errors(monkeypatch, 
 
 @pytest.fixture
 def iptv_store(monkeypatch, tmp_path):
-    from e2proxy import iptv, iptv_vod
+    from e2proxy import iptv, iptv_backup, iptv_vod
+    iptv_backup._viewers.clear()
     monkeypatch.setattr(iptv, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(iptv, "SETTINGS_FILE", str(tmp_path / "iptv.json"))
     monkeypatch.setattr(iptv_vod, "_max_streams", None)
@@ -182,7 +183,7 @@ def head(url):
 @pytest.fixture
 def provider(server, iptv_store):
     """Synthetic Xtream provider; slow=True streams forever in small chunks."""
-    state = {"requests": [], "slow": set(), "full": False, "failure": None, "series": {
+    state = {"requests": [], "slow": set(), "full": False, "failure": None, "refuse": {}, "media": {}, "series": {
         "info": {"name": "Demo Show"},
         "episodes": {
             "1": [{"id": 101, "season": 1, "episode_num": 1,
@@ -215,6 +216,13 @@ def provider(server, iptv_store):
                 if failure == "zero":
                     self.wfile.write(b"x")
                 return
+            account = parsed.path.split("/")[2]
+            media = state["media"].get(account, MEDIA)
+            if account in state["refuse"]:
+                self.send_response(state["refuse"][account])
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if state["full"]:  # Xtream answers 400 while the account's connections are in use
                 self.send_response(400)
                 self.send_header("Content-Length", "0")
@@ -234,12 +242,12 @@ def provider(server, iptv_store):
             if range_header:
                 match = re.fullmatch(r"bytes=(\d+)-(\d*)", range_header)
                 start = int(match.group(1))
-                end = int(match.group(2)) if match.group(2) else len(MEDIA) - 1
-                body = MEDIA[start:end + 1]
+                end = int(match.group(2)) if match.group(2) else len(media) - 1
+                body = media[start:end + 1]
                 self.send_response(206)
-                self.send_header("Content-Range", f"bytes {start}-{end}/{len(MEDIA)}")
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(media)}")
             else:
-                body = MEDIA
+                body = media
                 self.send_response(200)
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Type", "video/mp4")

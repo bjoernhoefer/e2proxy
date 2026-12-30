@@ -1569,6 +1569,19 @@ def test_refused_iptv_source_falls_back_to_next_provider(server, refusing_provid
     assert http(url) == (200, "stream from second")
 
 
+def test_comparison_plays_exactly_the_named_source(server, refusing_providers, monkeypatch):
+    from e2proxy import http_proxy
+
+    statuses, refs = refusing_providers
+    monkeypatch.setattr(http_proxy, "get_favorites", lambda: [
+        {"ref": refs["first"], "sources": [refs["second"]]}])
+    url = server + "/stream?exact=1&ref="
+    # Without ``exact`` a channel always starts with its preferred source.
+    assert http(url + urllib.parse.quote(refs["second"])) == (200, "stream from second")
+    statuses["first"] = 403
+    assert http(url + urllib.parse.quote(refs["first"]))[0] == 403
+
+
 @pytest.mark.parametrize("status", [403, 429, 503])
 def test_refused_iptv_source_falls_back_to_sat(server, refusing_providers, monkeypatch, status):
     from e2proxy import http_proxy

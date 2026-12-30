@@ -18,7 +18,7 @@ _I18N = {
         "acc.now_confirm": "Use this access from today on?",
         "acc.remove_confirm": "Remove this access? Films, series and stations stay.",
         "acc.add": "+ Add renewal", "acc.adopt": "Use an existing provider as renewal …",
-        "acc.dup": "Find duplicates …",
+        "acc.dup_move": "Move to a new provider …", "acc.dup_backup": "Set up a backup connection …",
         "acc.add_title": "Renewal for {0}", "acc.edit_title": "Edit access",
         "acc.user": "Username", "acc.password": "Password", "acc.keep": "Leave empty to keep the password.",
         "acc.from": "Takes over from", "acc.expires": "Expires (optional)",
@@ -41,32 +41,45 @@ _I18N = {
         "acc.adopt_do": "Use as renewal", "acc.adopted": "Done. Backup: {0}",
         "acc.failed": "Failed",
         "dup.title": "Find duplicates",
-        "dup.hint": "Searches the selected stations, films and series of the old provider in the imported catalogue of the new one. Only unique, identical titles are preselected.",
-        "dup.from": "Old provider", "dup.to": "New provider", "dup.search": "Search",
-        "dup.none": "No selected entries at the old provider.",
+        "dup.hint": "Searches the selected stations, films and series of the current provider in the imported catalogue of the other one. Only unique, identical titles are preselected.",
+        "dup.from": "Current provider", "dup.to": "New or backup provider", "dup.search": "Search",
+        "dup.none": "No selected entries at the current provider.",
         "dup.id": "same ID", "dup.name": "same title", "dup.similar": "similar title", "dup.no": "not found",
-        "dup.linked": "new source already attached", "dup.leave": "– leave as it is –", "dup.manual": "Search by hand",
-        "dup.live_action": "Stations", "dup.reserve": "New source first, old one stays as reserve",
-        "dup.replace": "Replace the old source", "dup.add": "Old source first, new one as reserve",
-        "dup.scope": "Applies to stations only. Films and series have one source and always move to the new provider.",
+        "dup.linked": "already attached", "dup.leave": "– leave as it is –", "dup.manual": "Search by hand",
+        "dup.live_action": "What should happen",
+        "dup.replace": "Move to the new provider", "dup.reserve": "Move to the new provider, keep the old one as backup",
+        "dup.add": "Stay with the current provider, add the other one as backup",
+        "dup.replace_info": "The selected entries use only the new provider from now on.",
+        "dup.reserve_info": "The new provider becomes the main one. The current provider steps in when the new one refuses or its connection limit is reached.",
+        "dup.add_info": "Nothing moves. The other provider steps in when the current one refuses or its connection limit is reached.",
+        "dup.scope": "Applies to stations, films and series.",
         "dup.found": "{0} found, choose one:", "dup.found_more": "More than {0} found, refine the search:",
-        "dup.no_result": "Nothing found in the catalogue of the new provider.",
-        "dup.last": "Last move ({0}): {1} → {2}. {3} stations, {4} films, {5} series.",
-        "dup.undo": "Undo", "dup.undo_confirm": "Undo this move? Entries you changed since then stay as they are.",
+        "dup.no_result": "Nothing found in the catalogue of the other provider.",
+        "dup.last": "Last change ({0}): {1} → {2}. {3} stations, {4} films, {5} series.",
+        "dup.undo": "Undo", "dup.undo_confirm": "Undo this change? Entries you changed since then stay as they are.",
         "dup.undone": "Undone: {0} stations, {1} films, {2} series.",
-        "dup.undo_skipped": "Changed since the move and left as they are: {0}",
+        "dup.undo_skipped": "Changed since then and left as they are: {0}",
         "dup.identity": "With a new first source, Plex and Jellyfin may list the station again.",
         "dup.all": "Select all unique", "dup.nothing": "Select none", "dup.more": "Show more",
         "dup.apply": "Apply {0} selected",
         "dup.done": "Moved: {0} stations, {1} films, {2} series.",
-        "dup.series_failed": "{0} series could not be moved.",
-        "dup.episodes_missing": "{0} previously selected episodes do not exist at the new provider.",
+        "dup.done_add": "Backup connection added: {0} stations, {1} films, {2} series.",
+        "dup.series_failed": "{0} series could not be matched and stay as they are.",
+        "dup.episodes_missing": "{0} previously selected episodes do not exist at the other provider.",
         "dup.skipped": "Source already belongs to another station: {0}",
         "dup.truncated": "Only the first 5000 entries are shown.", "dup.max": "At most 1000 entries at once.",
         "hint.title": "How does “{0}” relate to “{1}”?",
         "hint.same": "{0} of {1} selected entries have the same ID and title here.",
         "hint.renewal": "Renewal of the same vendor", "hint.change": "Other vendor, find duplicates",
         "hint.keep": "Keep separate",
+        "cmp.open": "Compare", "cmp.title": "Same content?",
+        "cmp.hint": "Both players start muted. Each one uses a connection of its provider while it plays; close the comparison when you are done.",
+        "cmp.start": "Connecting …", "cmp.ok": "Playing", "cmp.position": "Position in both players",
+        "cmp.busy": "The connection of this provider is in use or it refuses right now. Try again later. ({0})",
+        "cmp.format": "The provider delivers data, but this browser cannot play the format.",
+        "cmp.down": "Not reachable ({0})", "cmp.no_episode": "Both providers have no episode in common.",
+        "cmp.episode": "Season {0}, episode {1}",
+        "cmp.yes": "Correct match", "cmp.no": "Wrong match",
     },
     "de": {
         "iptv.gap": "Zwischen zwei Zugängen bleiben Tage ohne Zugang",
@@ -80,7 +93,7 @@ _I18N = {
         "acc.now_confirm": "Diesen Zugang ab heute verwenden?",
         "acc.remove_confirm": "Diesen Zugang entfernen? Filme, Serien und Sender bleiben erhalten.",
         "acc.add": "+ Verlängerung hinzufügen", "acc.adopt": "Vorhandenen Provider als Verlängerung übernehmen …",
-        "acc.dup": "Duplikate suchen …",
+        "acc.dup_move": "Zu neuem Provider umziehen …", "acc.dup_backup": "Reserve-Verbindung einrichten …",
         "acc.add_title": "Verlängerung für {0}", "acc.edit_title": "Zugang bearbeiten",
         "acc.user": "Benutzername", "acc.password": "Passwort", "acc.keep": "Leer lassen, um das Passwort zu behalten.",
         "acc.from": "Übernimmt ab", "acc.expires": "Läuft ab (optional)",
@@ -103,16 +116,20 @@ _I18N = {
         "acc.adopt_do": "Als Verlängerung übernehmen", "acc.adopted": "Erledigt. Sicherung: {0}",
         "acc.failed": "Fehlgeschlagen",
         "dup.title": "Duplikate suchen",
-        "dup.hint": "Sucht die ausgewählten Sender, Filme und Serien des alten Providers im importierten Katalog des neuen. Vorausgewählt werden nur eindeutige, identische Titel.",
-        "dup.from": "Alter Provider", "dup.to": "Neuer Provider", "dup.search": "Suchen",
-        "dup.none": "Beim alten Provider ist nichts ausgewählt.",
+        "dup.hint": "Sucht die ausgewählten Sender, Filme und Serien des bisherigen Providers im importierten Katalog des anderen. Vorausgewählt werden nur eindeutige, identische Titel.",
+        "dup.from": "Bisheriger Provider", "dup.to": "Neuer oder Reserve-Provider", "dup.search": "Suchen",
+        "dup.none": "Beim bisherigen Provider ist nichts ausgewählt.",
         "dup.id": "gleiche ID", "dup.name": "gleicher Titel", "dup.similar": "ähnlicher Titel", "dup.no": "nicht gefunden",
-        "dup.linked": "neue Quelle bereits hinterlegt", "dup.leave": "– unverändert lassen –", "dup.manual": "Von Hand suchen",
-        "dup.live_action": "Sender", "dup.reserve": "Neue Quelle zuerst, alte bleibt als Reserve",
-        "dup.replace": "Alte Quelle ersetzen", "dup.add": "Alte Quelle zuerst, neue als Reserve",
-        "dup.scope": "Gilt nur für Sender. Filme und Serien haben eine einzige Quelle und ziehen immer zum neuen Provider um.",
+        "dup.linked": "bereits hinterlegt", "dup.leave": "– unverändert lassen –", "dup.manual": "Von Hand suchen",
+        "dup.live_action": "Was soll passieren",
+        "dup.replace": "Zum neuen Provider umziehen", "dup.reserve": "Zum neuen Provider umziehen, alten als Reserve behalten",
+        "dup.add": "Beim bisherigen Provider bleiben, anderen als Reserve hinterlegen",
+        "dup.replace_info": "Die gewählten Einträge nutzen ab jetzt nur noch den neuen Provider.",
+        "dup.reserve_info": "Der neue Provider wird der Hauptprovider. Der bisherige springt ein, wenn der neue ablehnt oder sein Verbindungslimit erreicht ist.",
+        "dup.add_info": "Es zieht nichts um. Der andere Provider springt ein, wenn der bisherige ablehnt oder sein Verbindungslimit erreicht ist.",
+        "dup.scope": "Gilt für Sender, Filme und Serien.",
         "dup.found": "{0} gefunden, bitte wählen:", "dup.found_more": "Mehr als {0} gefunden, Suche verfeinern:",
-        "dup.no_result": "Im Katalog des neuen Providers nichts gefunden.",
+        "dup.no_result": "Im Katalog des anderen Providers nichts gefunden.",
         "dup.last": "Letzte Übernahme ({0}): {1} → {2}. {3} Sender, {4} Filme, {5} Serien.",
         "dup.undo": "Rückgängig machen", "dup.undo_confirm": "Diese Übernahme rückgängig machen? Seitdem geänderte Einträge bleiben, wie sie sind.",
         "dup.undone": "Rückgängig gemacht: {0} Sender, {1} Filme, {2} Serien.",
@@ -120,15 +137,24 @@ _I18N = {
         "dup.identity": "Mit einer neuen ersten Quelle führen Plex und Jellyfin den Sender eventuell neu auf.",
         "dup.all": "Alle eindeutigen wählen", "dup.nothing": "Keine wählen", "dup.more": "Mehr anzeigen",
         "dup.apply": "{0} ausgewählte übernehmen",
-        "dup.done": "Übernommen: {0} Sender, {1} Filme, {2} Serien.",
-        "dup.series_failed": "{0} Serien konnten nicht übernommen werden.",
-        "dup.episodes_missing": "{0} bisher ausgewählte Folgen gibt es beim neuen Provider nicht.",
+        "dup.done": "Umgezogen: {0} Sender, {1} Filme, {2} Serien.",
+        "dup.done_add": "Reserve-Verbindung hinterlegt: {0} Sender, {1} Filme, {2} Serien.",
+        "dup.series_failed": "{0} Serien ließen sich nicht zuordnen und bleiben unverändert.",
+        "dup.episodes_missing": "{0} bisher ausgewählte Folgen gibt es beim anderen Provider nicht.",
         "dup.skipped": "Quelle gehört bereits zu einem anderen Sender: {0}",
         "dup.truncated": "Es werden nur die ersten 5000 Einträge gezeigt.", "dup.max": "Höchstens 1000 Einträge auf einmal.",
         "hint.title": "In welchem Verhältnis steht „{0}“ zu „{1}“?",
         "hint.same": "{0} von {1} ausgewählten Einträgen haben hier dieselbe ID und denselben Titel.",
         "hint.renewal": "Verlängerung beim selben Anbieter", "hint.change": "Anderer Anbieter, Duplikate suchen",
         "hint.keep": "Getrennt lassen",
+        "cmp.open": "Vergleichen", "cmp.title": "Derselbe Inhalt?",
+        "cmp.hint": "Beide Player starten stumm. Jeder belegt beim Abspielen eine Verbindung seines Providers; schließe den Vergleich, wenn du fertig bist.",
+        "cmp.start": "Verbinde …", "cmp.ok": "Läuft", "cmp.position": "Position in beiden Playern",
+        "cmp.busy": "Die Verbindung dieses Providers ist belegt oder er lehnt gerade ab. Versuche es später erneut. ({0})",
+        "cmp.format": "Der Provider liefert Daten, aber dieser Browser kann das Format nicht abspielen.",
+        "cmp.down": "Nicht erreichbar ({0})", "cmp.no_episode": "Beide Provider haben keine gemeinsame Folge.",
+        "cmp.episode": "Staffel {0}, Folge {1}",
+        "cmp.yes": "Passt", "cmp.no": "Passt nicht",
     },
 }
 
@@ -157,6 +183,8 @@ CSS = """
 .acc-match{display:grid;grid-template-columns:1fr 1fr auto;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--border)}
 .acc-match>*{min-width:0;overflow-wrap:anywhere}.acc-match small{color:var(--muted)}
 .acc-match .acc-manual{grid-column:1/-1}
+.acc-compare video{display:block;width:100%;aspect-ratio:16/9;background:#000;border-radius:6px;margin:8px 0}
+.acc-compare .acc-two>div{min-width:0;overflow-wrap:anywhere;margin-bottom:12px}.acc-compare input[type=range]{width:100%}
 .acc-results{max-height:240px;overflow:auto;margin-top:6px}
 .acc-result{display:block;width:100%;text-align:left;font:inherit;font-size:13px;color:var(--text);background:none;border:0;border-bottom:1px solid var(--border);padding:8px;cursor:pointer}
 .acc-result:hover,.acc-result:focus-visible{background:var(--surface2)}.acc-result[aria-pressed=true]{color:var(--green)}
@@ -237,7 +265,8 @@ function iptvAccessPanel(p) {
   const actions = accEl('div', 'flex');
   actions.append(accButton(t('acc.add'), () => accEdit(p, null)));
   if (others.length) actions.append(accButton(t('acc.adopt'), () => accAdopt(p, '')),
-                                    accButton(t('acc.dup'), () => accDuplicates(p.id, '')));
+                                    accButton(t('acc.dup_move'), () => accDuplicates(p.id, '', 'replace')),
+                                    accButton(t('acc.dup_backup'), () => accDuplicates(p.id, '', 'add')));
   panel.append(actions);
   if (others.length && accesses.length < 2) accHint(p, panel);
   return panel;
@@ -397,13 +426,103 @@ function dupQuery(name) {
   return short || name;
 }
 
-function accDuplicates(sourceId, targetId) {
+async function accComparePair(row, sides) {
+  if (row.kind !== 'series') return sides.map(side => row.kind === 'live'
+    ? '/stream?' + new URLSearchParams({ref:'iptv:' + side.provider + ':' + side.id, profile:'web-direct',
+      web_player:'1', exact:'1'})
+    : '/iptv/preview?' + new URLSearchParams({provider:side.provider, kind:'movie', id:side.id}));
+  const lists = await Promise.all(sides.map(async side => {
+    const d = await (await fetch('/api/iptv/plex/series?' +
+      new URLSearchParams({provider:side.provider, id:side.id}))).json();
+    if (!d.ok) throw new Error(centralError(d) || d.error);
+    return d.seasons.flatMap(s => s.episodes);
+  }));
+  for (const left of lists[0]) {
+    const right = lists[1].find(e => e.season === left.season && e.episode === left.episode);
+    if (right) return Object.assign([left, right].map((e, i) => '/iptv/preview?' + new URLSearchParams(
+      {provider:sides[i].provider, kind:'episode', id:e.id, ext:e.extension || '', series:sides[i].id})),
+    {note:accText('cmp.episode', left.season, left.episode)});
+  }
+  throw new Error(t('cmp.no_episode'));
+}
+async function accFailure(url) {
+  // A live answer never ends: read only the status, then hang up.
+  const control = new AbortController();
+  try {
+    const r = await fetch(url, {headers:{Range:'bytes=0-0'}, cache:'no-store', signal:control.signal});
+    return r.ok ? t('cmp.format') : accText(r.status === 404 ? 'cmp.down' : 'cmp.busy', 'HTTP ' + r.status);
+  } catch (e) { return accText('cmp.down', t('toast.error')); }
+  finally { control.abort(); }
+}
+async function accCompare(row, sides, decide) {
+  const dialog = accDialog(t('cmp.title'));
+  dialog.classList.add('acc-compare');
+  const note = accEl('p', 'card-desc', t('cmp.start'));
+  note.setAttribute('role', 'status');
+  const grid = accEl('div', 'acc-two');
+  const videos = [];
+  dialog.addEventListener('close', () => videos.forEach(video => {
+    video.pause(); video.removeAttribute('src'); video.load();
+  }));
+  const position = accEl('input');
+  position.type = 'range'; position.min = 0; position.max = 1000; position.value = 0;
+  position.setAttribute('aria-label', t('cmp.position'));
+  position.addEventListener('change', () => {
+    const length = Math.min(...videos.map(v => v.duration).filter(isFinite));
+    if (isFinite(length)) videos.forEach(v => { if (isFinite(v.duration)) v.currentTime = length * position.value / 1000; });
+  });
+  const seek = accEl('label', 'card-desc', t('cmp.position'));
+  seek.append(position);
+  seek.hidden = true;
+  const actions = accEl('div', 'flex');
+  const close = value => async () => { dialog.close(); decide(value); };
+  actions.append(accButton(t('cmp.yes'), close(true), 'btn-primary'), accButton(t('cmp.no'), close(false)),
+    accButton(t('acc.close'), async () => dialog.close()));
+  dialog.append(accEl('p', 'card-desc', t('cmp.hint')), note, grid, seek, actions);
+  let urls;
+  try { urls = await accComparePair(row, sides); }
+  catch (e) { note.textContent = e.message || t('acc.failed'); return; }
+  if (!dialog.open) return;
+  note.textContent = urls.note || '';
+  sides.forEach((side, i) => {
+    const box = accEl('div');
+    const video = accEl('video'), status = accEl('small', '', t('cmp.start'));
+    video.controls = video.muted = video.playsInline = true;
+    video.setAttribute('aria-label', side.owner);
+    status.setAttribute('role', 'status');
+    video.addEventListener('loadedmetadata', () => {
+      const length = isFinite(video.duration) ? Math.round(video.duration) : 0;
+      status.textContent = [t('cmp.ok'), video.videoWidth ? video.videoWidth + '×' + video.videoHeight : '',
+        length ? Math.floor(length / 60) + ':' + String(length % 60).padStart(2, '0') + ' min' : '']
+        .filter(Boolean).join(' · ');
+      if (length) seek.hidden = false;
+    });
+    video.addEventListener('error', async () => {
+      if (!video.getAttribute('src')) return;
+      video.removeAttribute('src');
+      video.load();
+      status.textContent = await accFailure(urls[i]);
+    });
+    video.src = urls[i];
+    box.append(accEl('b', '', side.owner), accEl('br'), accEl('span', '', side.name), video, status);
+    grid.append(box);
+    videos.push(video);
+    video.play().catch(() => {});
+  });
+}
+
+function accDuplicates(sourceId, targetId, preset) {
   const dialog = accDialog(t('dup.title'));
   const names = iptvProviders.map(o => [o.id, o.name]);
   const source = accSelect(t('dup.from'), names, sourceId);
   const target = accSelect(t('dup.to'), names, targetId || iptvProviders.find(o => o.id !== sourceId).id);
-  const action = accSelect(t('dup.live_action'), ['reserve', 'replace', 'add'].map(k => [k, t('dup.' + k)]), 'reserve');
-  action.wrap.append(accEl('span', 'card-desc', t('dup.scope') + ' ' + t('dup.identity')));
+  const action = accSelect(t('dup.live_action'), ['replace', 'reserve', 'add'].map(k => [k, t('dup.' + k)]), preset || 'reserve');
+  const effect = accEl('span', 'card-desc');
+  const explain = () => { effect.textContent = [t('dup.' + action.input.value + '_info'), t('dup.scope'),
+    action.input.value === 'add' ? '' : t('dup.identity')].filter(Boolean).join(' '); };
+  action.input.addEventListener('change', explain);
+  action.wrap.append(effect);
+  explain();
   const status = accEl('p', 'card-desc');
   status.setAttribute('role', 'status');
   const list = accEl('div');
@@ -440,8 +559,17 @@ function accDuplicates(sourceId, targetId) {
     select.append(none);
     fill(row.candidates);
     select.value = choice.get(row) || '';
+    const label = list => list.options[list.selectedIndex].textContent;
+    const compare = accButton(t('cmp.open'), () => accCompare(row, [
+      {provider:source.input.value, id:row.id, name:row.name, owner:label(source.input)},
+      {provider:target.input.value, id:select.value, name:label(select), owner:label(target.input)}], correct => {
+      select.value = correct ? select.value : '';
+      select.dispatchEvent(new Event('change'));
+    }));
+    compare.hidden = !select.value;
     select.addEventListener('change', () => {
       if (select.value) choice.set(row, select.value); else choice.delete(row);
+      compare.hidden = !select.value;
       count();
     });
     const right = accEl('div', 'flex');
@@ -494,7 +622,7 @@ function accDuplicates(sourceId, targetId) {
       el.append(box);
       search.focus();
       return lookup();
-    }));
+    }), compare);
     el.append(left, select, right);
     return el;
   };
@@ -528,7 +656,7 @@ function accDuplicates(sourceId, targetId) {
     if (!d.ok) { status.textContent = centralError(d) || d.error || t('acc.failed'); return; }
     await search();
     await loadUndo();
-    status.textContent = [accText('dup.done', d.moved.live, d.moved.movies, d.moved.series),
+    status.textContent = [accText(action.input.value === 'add' ? 'dup.done_add' : 'dup.done', d.moved.live, d.moved.movies, d.moved.series),
       d.series_failed ? accText('dup.series_failed', d.series_failed) : '',
       d.episodes_missing ? accText('dup.episodes_missing', d.episodes_missing) : '',
       d.skipped_channels.length ? accText('dup.skipped', d.skipped_channels.join(', ')) : '',
