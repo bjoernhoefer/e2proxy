@@ -394,7 +394,7 @@ def test_first_vod_join_merges_and_converges_in_any_order():
             ("folder/series", default, custom, {**custom, "position": 0}),
             ("series/p1/20", plain, edited, {**edited, "seasons": [1, 2]}),
             ("series/p1/20", {**plain, "mode": "all", "seasons": []}, edited,
-             {**edited, "mode": "all", "seasons": [], "episodes": []})):
+             {**edited, "mode": "all", "seasons": [], "episodes": ["e9"]})):
         assert sync_domains.vod_join(item, left, right) == sync_domains.vod_join(item, right, left) \
             == (wanted, False)
         assert sync_domains.vod_join(item, wanted, right)[0] == wanted

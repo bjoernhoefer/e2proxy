@@ -194,6 +194,30 @@ def test_gateway_ids_survive_a_renewal_takeover(vendors):
     assert exported("new") == before
 
 
+def test_series_exclusions_refuse_unsafe_moves_and_takeover(vendors):
+    before = exported()
+    with iptv_vod._db() as db, db:
+        iptv_vod.store_series_exclusions(db, "old", "20", set(), {"e9"})
+    result, status = call("POST", "/api/iptv/duplicates/apply", {
+        **PAIR, "items": chosen(("movies", "10", "90"), ("series", "20", "80"))})
+    assert status == 400 and "partial-removal exclusions" in result["error"]
+    assert vod("SELECT item_id FROM movies WHERE provider='old' ORDER BY item_id") == [("10",), ("12",)]
+    with iptv_vod._db() as db, db, pytest.raises(iptv_adopt.AdoptError, match="partial-removal"):
+        iptv_adopt._move_vod(db, "old", "new")
+    assert exported()[1] == before[1]
+    assert vod("SELECT episodes FROM series_exclusions") == [('["e9"]',)]
+
+
+def test_undo_keeps_series_given_exclusions_after_the_move(vendors):
+    move(("series", "20", "80"))
+    with iptv_vod._db() as db, db:
+        iptv_vod.store_series_exclusions(db, "new", "80", set(), {"n11"})
+    result, status = undo()
+    assert status == 200 and result["restored"]["series"] == 0 and result["skipped"] == ["Show"]
+    assert vod("SELECT provider,series_id FROM series_rules") == [("new", "80")]
+    assert vod("SELECT episodes FROM series_exclusions") == [('["n11"]',)]
+
+
 def test_reselected_original_does_not_break_the_gateway(vendors):
     move(("movies", "10", "90"))
     vod("INSERT INTO movies VALUES ('old','10','Original','mkv')")

@@ -122,6 +122,40 @@ def test_new_domain_with_join_hook_merges_after_a_backup(tmp_path):
     assert b.data == {"x": [3]}
 
 
+def test_series_exclusions_survive_mixed_version_sync_and_engine_rollback(tmp_path):
+    a, b = Mem({"p/7": {"seasons": [2], "episodes": ["101"]}}), Mem()
+    left = make(tmp_path, "a", mode="seed", vod=Mem({"series/p/7": "legacy rule"}))
+    right = make(tmp_path, "b", vod=Mem())
+    domain = Domain("vod_exclusions", a.export, a.apply, roles=sync.IPTV_ROLES,
+                    join=sync_domains.vod_exclusions_join)
+    left.domains.append(domain)
+    pull(right, left)  # 11.3/11.4 ignore the unknown domain.
+    pull(left, right)  # Its absence cannot become a deletion.
+    assert a.data == {"p/7": {"seasons": [2], "episodes": ["101"]}}
+    # An old process saves the same state file without understanding exclusions.
+    old = make(tmp_path, "a", vod=Mem({"series/p/7": "changed on old build"}))
+    old.scan()
+    restored = make(tmp_path, "a", vod=old.domains[0])
+    restored.domains.append(domain)
+    restored.scan()
+    assert "p/7" in restored.state["items"]["vod_exclusions"]
+    right.domains.append(Domain("vod_exclusions", b.export, b.apply, roles=sync.IPTV_ROLES,
+                                join=sync_domains.vod_exclusions_join))
+    pull(right, restored)
+    assert b.data == a.data
+    assert right.backups  # The new domain joins only after the existing backup hook.
+    a.data["p/7"] = {"seasons": [2], "episodes": []}  # Explicitly add one episode back.
+    pull(right, restored)
+    assert b.data["p/7"] == {"seasons": [2], "episodes": []}
+
+
+def test_vod_join_keeps_explicit_episode_override_of_an_excluded_season():
+    base = {"name": "Show", "display": "", "folders": ["series"],
+            "mode": "all", "seasons": [], "episodes": []}
+    merged, _conflict = sync_domains.vod_join("series/p/7", base, {**base, "episodes": ["101"]})
+    assert merged["episodes"] == ["101"] and merged["mode"] == "all"
+
+
 def test_edits_and_deletes_propagate_and_tombstones_expire(tmp_path):
     clock = Clock()
     sa, sb = Mem({"x": 1}), Mem()

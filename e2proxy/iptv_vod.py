@@ -64,6 +64,10 @@ def _db():
         provider TEXT NOT NULL, series_id TEXT NOT NULL, name TEXT NOT NULL,
         mode TEXT NOT NULL, seasons TEXT NOT NULL, episodes TEXT NOT NULL,
         PRIMARY KEY(provider,series_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS series_exclusions (
+        provider TEXT NOT NULL, series_id TEXT NOT NULL,
+        seasons TEXT NOT NULL, episodes TEXT NOT NULL,
+        PRIMARY KEY(provider,series_id))""")
     db.execute("""CREATE TABLE IF NOT EXISTS episodes (
         provider TEXT NOT NULL, series_id TEXT NOT NULL, episode_id TEXT NOT NULL,
         name TEXT NOT NULL, season INTEGER NOT NULL, episode INTEGER NOT NULL,
@@ -417,30 +421,147 @@ def _load_series(provider, series_id):
     return {"name": name.strip()[:500], "episodes": episodes}
 
 
-def _series_response(provider_id, series_id, details):
+def series_exclusions(db, provider_id, series_id):
+    """Durable negative rules, separate from legacy selections for rollback preservation."""
+    row = db.execute("SELECT seasons,episodes FROM series_exclusions WHERE provider=? AND series_id=?",
+                     (provider_id, series_id)).fetchone()
+    return (set(json.loads(row[0])), set(json.loads(row[1]))) if row else (set(), set())
+
+
+def store_series_exclusions(db, provider_id, series_id, seasons, episodes):
+    db.execute("INSERT OR REPLACE INTO series_exclusions VALUES (?,?,?,?)",
+               (provider_id, series_id, _json_text(sorted(seasons)), _json_text(sorted(episodes))))
+    prune_series_exclusions(db, provider_id, series_id)
+
+
+def prune_series_exclusions(db, provider_id, series_id):
+    seasons, episodes = series_exclusions(db, provider_id, series_id)
+    rule = db.execute("SELECT episodes FROM series_rules WHERE provider=? AND series_id=?",
+                      (provider_id, series_id)).fetchone()
+    explicit = set(json.loads(rule[0])) if rule else set()
+    stale = [(provider_id, series_id, ident) for ident, season in db.execute(
+        "SELECT episode_id,season FROM episodes WHERE provider=? AND series_id=?",
+        (provider_id, series_id)) if ident in episodes or season in seasons and ident not in explicit]
+    db.executemany("DELETE FROM episodes WHERE provider=? AND series_id=? AND episode_id=?", stale)
+
+
+def _episode_selected(item, mode, seasons, episodes, excluded_seasons, excluded_episodes):
+    return (item["id"] not in excluded_episodes and
+            (item["id"] in episodes or
+             item["season"] not in excluded_seasons and (mode == "all" or item["season"] in seasons)))
+
+
+def _series_revision(db, provider_id, series_id):
+    rule = db.execute("SELECT mode,seasons,episodes FROM series_rules WHERE provider=? AND series_id=?",
+                      (provider_id, series_id)).fetchone()
+    exclusions = [sorted(values) for values in series_exclusions(db, provider_id, series_id)]
+    return hashlib.sha256(_json_text([rule, exclusions]).encode()).hexdigest()
+
+
+def managed_series(provider_id, series_id):
+    """Management never needs the provider: use the last saved selected episode rows."""
     with closing(_db()) as db:
-        rule = db.execute(
-            "SELECT mode,seasons,episodes FROM series_rules WHERE provider=? AND series_id=?",
-            (provider_id, series_id),
-        ).fetchone()
-    seasons = sorted({item["season"] for item in details["episodes"]})
+        db.execute("BEGIN")
+        row = db.execute("SELECT name FROM series_rules WHERE provider=? AND series_id=?",
+                         (provider_id, series_id)).fetchone()
+        if not row:
+            return {"ok": False, "error": "Selection changed; reload the shared selection"}, 409
+        details = {"name": row[0], "episodes": [
+            {"id": ident, "name": name, "season": season, "episode": episode, "extension": extension}
+            for ident, name, season, episode, extension in db.execute(
+                """SELECT episode_id,name,season,episode,extension FROM episodes
+                   WHERE provider=? AND series_id=? ORDER BY season,episode,episode_id""",
+                (provider_id, series_id))]}
+        return _series_response(provider_id, series_id, details, db)
+
+
+def _series_response(provider_id, series_id, details, db=None):
+    if db is None:
+        with closing(_db()) as connection:
+            connection.execute("BEGIN")
+            return _series_response(provider_id, series_id, details, connection)
+    rule = db.execute(
+        "SELECT mode,seasons,episodes FROM series_rules WHERE provider=? AND series_id=?",
+        (provider_id, series_id),
+    ).fetchone()
+    excluded_seasons, excluded_episodes = series_exclusions(db, provider_id, series_id)
     groups = []
     selected_seasons = set(json.loads(rule[1])) if rule else set()
     selected_episodes = set(json.loads(rule[2])) if rule else set()
+    seasons = sorted({item["season"] for item in details["episodes"]} | selected_seasons)
     for season in seasons:
         groups.append({
             "number": season,
             "episodes": [
-                {**item, "selected": bool(rule and (
-                    rule[0] == "all" or season in selected_seasons or
-                    item["id"] in selected_episodes) and item["extension"]),
+                {**item, "selected": bool(rule and item["extension"] and _episode_selected(
+                    item, rule[0], selected_seasons, selected_episodes, excluded_seasons, excluded_episodes)),
                  "selected_by_season": season in selected_seasons,
                  "selected_by_episode": item["id"] in selected_episodes}
                 for item in details["episodes"] if item["season"] == season
             ],
         })
     return {"ok": True, "name": details["name"], "seasons": groups,
-            "mode": rule[0] if rule else "none", "selected_seasons": sorted(selected_seasons)}
+            "mode": rule[0] if rule else "none", "selected_seasons": sorted(selected_seasons),
+            "excluded_seasons": sorted(excluded_seasons), "excluded_episodes": sorted(excluded_episodes),
+            "revision": _series_revision(db, provider_id, series_id)}
+
+
+def remove_series_items(req):
+    """Apply a confirmed narrow removal to the latest rule, rejecting stale UI snapshots."""
+    data = req.data
+    provider, ident = data.get("provider_id"), data.get("id")
+    scope, target, revision = data.get("scope"), data.get("target"), data.get("revision")
+    if (not _id(provider) or not _id(ident) or scope not in ("episode", "season", "series") or
+            not isinstance(revision, str) or
+            scope == "episode" and not _id(target) or
+            scope == "season" and (type(target) is not int or not 0 <= target <= 999)):
+        return {"ok": False, "error": "Invalid removal"}, 400
+    try:
+        with closing(_db()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            rule = db.execute("SELECT mode,seasons,episodes FROM series_rules WHERE provider=? AND series_id=?",
+                              (provider, ident)).fetchone()
+            if not rule or revision != _series_revision(db, provider, ident):
+                return {"ok": False, "error": "Selection changed; collapse and expand the series to reload"}, 409
+            seasons, episodes = set(json.loads(rule[1])), set(json.loads(rule[2]))
+            excluded_seasons, excluded_episodes = series_exclusions(db, provider, ident)
+            if scope == "series":
+                db.execute("DELETE FROM series_rules WHERE provider=? AND series_id=?", (provider, ident))
+                db.execute("DELETE FROM episodes WHERE provider=? AND series_id=?", (provider, ident))
+                for table in ("display_names", "gateway_ids", "backups"):
+                    db.execute(f"DELETE FROM {table} WHERE provider=? AND kind='series' AND item_id=?",
+                               (provider, ident))
+                db.execute("""DELETE FROM vod_memberships WHERE provider=? AND item_id=?
+                              AND folder_id IN (SELECT id FROM vod_folders WHERE kind='series')""",
+                           (provider, ident))
+            else:
+                if scope == "episode":
+                    if not db.execute("""SELECT 1 FROM episodes WHERE provider=? AND series_id=?
+                                         AND episode_id=?""", (provider, ident, target)).fetchone():
+                        return {"ok": False, "error": "Episode changed; reload the series"}, 409
+                    episodes.discard(target)
+                    excluded_episodes.add(target)
+                else:
+                    members = {row[0] for row in db.execute(
+                        "SELECT episode_id FROM episodes WHERE provider=? AND series_id=? AND season=?",
+                        (provider, ident, target))}
+                    if target not in seasons and not members:
+                        return {"ok": False, "error": "Season changed; reload the series"}, 409
+                    seasons.discard(target)
+                    episodes -= members
+                    excluded_seasons.add(target)
+                if (len(excluded_episodes) > MAX_EPISODES or len(excluded_seasons) > 1000 or
+                        len(_json_text({"seasons": sorted(excluded_seasons),
+                                        "episodes": sorted(excluded_episodes)}).encode()) > 256 * 1024):
+                    return {"ok": False, "error": "Too many exclusions"}, 400
+                db.execute("UPDATE series_rules SET seasons=?,episodes=? WHERE provider=? AND series_id=?",
+                           (_json_text(sorted(seasons)), _json_text(sorted(episodes)), provider, ident))
+                store_series_exclusions(db, provider, ident, excluded_seasons, excluded_episodes)
+        _selection_changed()
+        return {"ok": True}
+    except (OSError, ValueError, sqlite3.Error) as error:
+        log.error("Series removal failed: %s", type(error).__name__)
+        return {"ok": False, "error": "Could not save series removal"}, 500
 
 
 @extensions.route("GET", "/api/iptv/plex")
@@ -738,6 +859,9 @@ def select_series(req):
             return {"ok": False, "error": "Invalid season or episode selection"}, 400
         with closing(_db()) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            excluded_seasons, excluded_episodes = series_exclusions(db, provider_id, series_id)
+            requested_seasons, requested_episodes = set(seasons), set(episode_ids)
+            requested_all = mode == "all"
             if additive:
                 rule = db.execute(
                     "SELECT mode,seasons,episodes FROM series_rules WHERE provider=? AND series_id=?",
@@ -745,19 +869,29 @@ def select_series(req):
                 ).fetchone()
                 if rule and rule[0] == "all":
                     mode = "all"
-                elif rule and mode != "all":
+                if rule and not requested_all:
                     seasons = sorted(set(seasons) | set(json.loads(rule[1])))
                     episode_ids = sorted(set(episode_ids) | set(json.loads(rule[2])))
-            if mode == "all":
+            if mode == "all" and not additive:
                 seasons, episode_ids = [], []
+            if additive:
+                if requested_all:
+                    excluded_seasons, excluded_episodes = set(), set()
+                    seasons, episode_ids = [], []
+                else:
+                    excluded_seasons -= requested_seasons
+                    excluded_episodes -= requested_episodes | {
+                        item["id"] for item in details["episodes"] if item["season"] in requested_seasons}
             chosen = [episode for episode in details["episodes"]
-                      if mode == "all" or episode["season"] in seasons or episode["id"] in episode_ids]
+                      if _episode_selected(episode, mode, seasons, episode_ids,
+                                           excluded_seasons, excluded_episodes)]
             previous = {row[0] for row in db.execute(
                 "SELECT episode_id FROM episodes WHERE provider=? AND series_id=?",
                 (provider_id, series_id))}
             db.execute("INSERT OR REPLACE INTO series_rules VALUES (?,?,?,?,?,?)",
                        (provider_id, series_id, details["name"], mode,
                         _json_text(seasons), _json_text(episode_ids)))
+            store_series_exclusions(db, provider_id, series_id, excluded_seasons, excluded_episodes)
             db.execute("""INSERT INTO vod_memberships
                 SELECT 'series',?,? WHERE NOT EXISTS (
                   SELECT 1 FROM vod_memberships a JOIN vod_folders f ON f.id=a.folder_id
@@ -1454,23 +1588,25 @@ def _refresh_series(provider, series_id):
     """Load a selected series again and add episodes its rule now covers."""
     iptv_backup.refresh(provider["id"], series_id)
     details = _load_series(provider, series_id)
-    with closing(_db()) as db:
+    with closing(_db()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
         rule = db.execute("""SELECT mode,seasons,episodes FROM series_rules
                              WHERE provider=? AND series_id=?""",
                           (provider["id"], series_id)).fetchone()
         if not rule:
             return
+        prune_series_exclusions(db, provider["id"], series_id)
         seasons, episode_ids = json.loads(rule[1]), json.loads(rule[2])
+        excluded_seasons, excluded_episodes = series_exclusions(db, provider["id"], series_id)
         chosen = [item for item in details["episodes"]
-                  if rule[0] == "all" or item["season"] in seasons or item["id"] in episode_ids]
-        with db:
-            db.execute("UPDATE series_rules SET name=? WHERE provider=? AND series_id=?",
-                       (details["name"], provider["id"], series_id))
-            for item in chosen:
-                if item["extension"]:
-                    db.execute("INSERT OR REPLACE INTO episodes VALUES (?,?,?,?,?,?,?)",
-                               (provider["id"], series_id, item["id"], item["name"],
-                                item["season"], item["episode"], item["extension"]))
+                  if _episode_selected(item, rule[0], seasons, episode_ids, excluded_seasons, excluded_episodes)]
+        db.execute("UPDATE series_rules SET name=? WHERE provider=? AND series_id=?",
+                   (details["name"], provider["id"], series_id))
+        for item in chosen:
+            if item["extension"]:
+                db.execute("INSERT OR REPLACE INTO episodes VALUES (?,?,?,?,?,?,?)",
+                           (provider["id"], series_id, item["id"], item["name"],
+                            item["season"], item["episode"], item["extension"]))
 
 
 def load_synced_series(pairs):

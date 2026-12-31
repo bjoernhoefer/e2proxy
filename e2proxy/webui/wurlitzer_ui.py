@@ -9,6 +9,10 @@ PAGE = r"""<!doctype html>
 main{max-width:760px;margin:auto;padding:12vh 20px 60px}h1{text-align:center;font-size:clamp(36px,8vw,60px);margin:0 0 28px;color:var(--accent)}
 form{display:flex;gap:8px}input[type=search]{flex:1;min-width:0}input,button,select{font:inherit;color:inherit;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:12px}
 button,select{cursor:pointer}button:hover{border-color:var(--accent)}button:disabled{opacity:.5;cursor:default}
+button,summary,select{min-height:44px}button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+summary{cursor:pointer;padding:12px 0}.disclosure{font-weight:600;min-width:44px}.season{border-top:1px solid var(--border);margin-top:12px}
+.episodes{list-style:none;padding:0;margin:0}.episode{padding:12px 0;border-top:1px solid var(--border)}.episode p{overflow-wrap:anywhere;margin:0 0 8px}
+.details input[type=checkbox]{width:24px;height:24px;vertical-align:middle}.details label{min-height:44px;padding:8px 0}
 .result{border:1px solid var(--border);background:var(--surface);border-radius:12px;padding:16px;margin:12px 0}
 .result h2{font-size:17px;margin:0 0 12px;overflow-wrap:anywhere}.actions{display:flex;gap:8px;flex-wrap:wrap}
 .details{margin-top:12px}.details label{display:block;margin:10px 0}.details select{width:100%}
@@ -30,10 +34,13 @@ dialog::backdrop{background:#000b}dialog h2{font-size:18px;overflow-wrap:anywher
   const de = (navigator.language || '').toLowerCase().startsWith('de');
   document.documentElement.lang = de ? 'de' : 'en';
   const tr = (a,b) => de ? a : b;
+  const compatibility=tr(
+    'Ausschlüsse benötigen auf allen Knoten Version 11.5 oder neuer. Ältere Versionen und Rollbacks wenden sie nicht an.',
+    'Exclusions require version 11.5 or newer on every node. Older versions and rollbacks do not enforce them.');
   const $ = id => document.getElementById(id);
   const form=$('search'), input=$('query'), status=$('status'), results=$('results'), more=$('more');
   const dialog=$('player'), video=$('video'), videoStatus=$('video-status');
-  const seen=new Set(); let query='', offset=0, generation=0, playing=null, syncGeneration=0, showingSelected=false;
+  const seen=new Set(); let query='', offset=0, generation=0, playing=null, syncGeneration=0, showingSelected=false, disclosureId=0;
   input.placeholder=tr('Filme und Serien suchen','Search movies and series');
   input.setAttribute('aria-label',input.placeholder);
   $('submit').textContent=tr('Suchen','Search');
@@ -41,6 +48,43 @@ dialog::backdrop{background:#000b}dialog h2{font-size:18px;overflow-wrap:anywher
   $('selected').textContent=tr('Gemeinsame Auswahl verwalten','Manage shared selection');
   $('close').textContent=tr('Schließen','Close');
   function button(text, fn) { const b=document.createElement('button'); b.type='button'; b.textContent=text; b.addEventListener('click',fn); return b; }
+  function disclosure(root, load) {
+    const details=document.createElement('div');details.className='details';details.hidden=true;
+    details.id='series-details-'+(++disclosureId);
+    const label=tr('Seriendetails','Series details');
+    const toggle=button('▶ '+label,async()=>{
+      const opening=details.hidden;
+      details.hidden=!opening;toggle.textContent=(opening?'▼ ':'▶ ')+label;
+      toggle.setAttribute('aria-expanded',String(opening));
+      details.replaceChildren();
+      if(!opening)return;
+      toggle.disabled=true;
+      try {await load(details);}
+      catch(error){status.textContent=error.message;}
+      finally{toggle.disabled=false;}
+    });
+    toggle.className='disclosure';toggle.setAttribute('aria-expanded','false');
+    toggle.setAttribute('aria-controls',details.id);root.append(toggle,details);
+  }
+  function episodeList(root, episodes, actions) {
+    const list=document.createElement('ul');list.className='episodes';
+    list.setAttribute('aria-label',tr('Folgen','Episodes'));
+    let offset=0;
+    const more=button(tr('Weitere Folgen','More episodes'),append);
+    function append(){
+      for(const ep of episodes.slice(offset,offset+50)){
+        const row=document.createElement('li');row.className='episode';
+        const title=document.createElement('p');title.textContent='S'+ep.season+' E'+ep.episode+' · '+ep.name;
+        const controls=document.createElement('div');controls.className='actions';
+        controls.append(...actions(ep));row.append(title,controls);list.append(row);
+      }
+      offset+=50;more.hidden=offset>=episodes.length;
+    }
+    root.append(list,more);append();
+  }
+  function watchedEpisode(item, episodes) {
+    return episodes.find(ep=>seen.has(item.provider_id+':'+item.kind+':'+item.id+':'+ep.id));
+  }
   async function request(url, options) {
     const response=await fetch(url,options), data=await response.json();
     if (!response.ok || !data.ok) throw new Error(data.error || tr('Anfrage fehlgeschlagen','Request failed'));
@@ -70,6 +114,7 @@ dialog::backdrop{background:#000b}dialog h2{font-size:18px;overflow-wrap:anywher
       if(run!==syncGeneration)return;
       try {
         const data=await request('/api/sync?'+new URLSearchParams({since:String(since)}));
+        if(run!==syncGeneration)return;
         if(data.sync!=='pending') {
           status.textContent=tr('Gespeichert. Jellyfin-Abgleich ist nicht verfügbar.',
                                 'Saved. Jellyfin sync is unavailable.');
@@ -84,6 +129,7 @@ dialog::backdrop{background:#000b}dialog h2{font-size:18px;overflow-wrap:anywher
           return;
         }
       } catch(error) {
+        if(run!==syncGeneration)return;
         status.textContent=tr('Gespeichert. Status des Jellyfin-Abgleichs nicht abrufbar.',
                               'Saved. Jellyfin sync status is unavailable.');
         return;
@@ -98,6 +144,7 @@ dialog::backdrop{background:#000b}dialog h2{font-size:18px;overflow-wrap:anywher
       'You have not watched the preview. Add anyway?'))) return;
     const payload={provider_id:item.provider_id,id:item.id,kind:item.kind};
     if(item.kind==='series'){payload.mode=mode;payload.seasons=seasons;payload.episodes=episodeIds||[];}
+    syncGeneration++;status.textContent=tr('Wird gespeichert …','Saving …');
     try {
       const data=await request('/api/add',{method:'POST',headers:{'Content-Type':'application/json','X-Wurlitzer':'1'},body:JSON.stringify(payload)});
       syncFeedback(data);
@@ -115,13 +162,16 @@ dialog::backdrop{background:#000b}dialog h2{font-size:18px;overflow-wrap:anywher
            'Saved. Jellyfin sync is not configured or unavailable.');
       if(data.sync==='pending')watchSync(data.since,run);
   }
-  async function remove(item) {
+  async function remove(item, scope, target, revision, label) {
     if(!window.confirm(item.name+' ('+item.provider_name+')\n\n'+
+      (label ? label+'\n\n' : '')+
+      (item.kind==='series' && scope!=='series' ? compatibility+'\n\n' : '')+
       tr('Aus der gemeinsamen Auswahl entfernen? Das betrifft alle Benutzer sowie Jellyfin und Plex.',
       'Remove from the shared selection? This affects all users, Jellyfin and Plex.')))return;
+    syncGeneration++;status.textContent=tr('Wird gespeichert …','Saving …');
     try {
       const data=await request('/api/remove',{method:'POST',headers:{'Content-Type':'application/json','X-Wurlitzer':'1'},
-        body:JSON.stringify({provider_id:item.provider_id,id:item.id,kind:item.kind})});
+        body:JSON.stringify({provider_id:item.provider_id,id:item.id,kind:item.kind,scope,target,revision})});
       generation++;offset=0;await selected(false);syncFeedback(data);
     } catch(error) { status.textContent=error.message; }
   }
@@ -134,7 +184,34 @@ dialog::backdrop{background:#000b}dialog h2{font-size:18px;overflow-wrap:anywher
       tr('Ausgewählte Staffeln/Folgen','Selected seasons/episodes')+
         (item.seasons.length ? ': '+item.seasons.join(', ') : '');
     detail.textContent+=' · '+item.provider_name;
-    root.append(title,detail,button(tr('Entfernen','Remove'),()=>remove(item)));
+    root.append(title,detail);
+    if(item.kind==='movies')root.append(button(tr('Entfernen','Remove'),()=>remove(item)));
+    else disclosure(root,async details=>{
+      const d=await request('/api/series?'+new URLSearchParams({provider:item.provider_id,id:item.id,managed:'1'}));
+      const hint=document.createElement('p');hint.className='message';
+      hint.textContent=tr(
+        'Eine entfernte Folge bleibt ausgeschlossen; andere Auswahlen und Abonnements bleiben erhalten. Eine entfernte Staffel enthält auch künftig keine neuen Folgen. Erneutes Hinzufügen hebt die entsprechende Ausnahme auf. ',
+        'A removed episode stays excluded; other selections and subscriptions are kept. A removed season also excludes its future episodes. Adding again clears the corresponding exclusion. ')+compatibility;
+      details.append(hint,button(tr('Ganze Serie entfernen','Remove whole series'),()=>remove(
+        item,'series',null,d.revision,tr('Ganze Serie und alle zukünftigen Folgen.','Whole series and all future episodes.'))));
+      for(const season of d.seasons){
+        const selected=season.episodes.filter(ep=>ep.selected);
+        if(!selected.length && !d.selected_seasons.includes(season.number))continue;
+        const section=document.createElement('details');section.className='season';
+        const summary=document.createElement('summary');summary.textContent=tr('Staffel','Season')+' '+season.number;
+        section.append(summary,button(tr('Staffel entfernen','Remove season'),()=>remove(
+          item,'season',season.number,d.revision,
+          tr('Staffel','Season')+' '+season.number+tr(' inklusive zukünftiger Folgen.',' including future episodes.'))));
+        if(selected.length){
+          episodeList(section,selected,ep=>[button(tr('Folge entfernen','Remove episode'),()=>{
+            remove(item,'episode',ep.id,d.revision,'S'+ep.season+' E'+ep.episode+' · '+ep.name+
+              tr('\nAndere Auswahlen und Abonnements bleiben erhalten.',
+                 '\nOther selections and future-episode subscriptions are kept.'));
+          })]);
+        }
+        details.append(section);
+      }
+    });
     results.append(root);
   }
   async function selected(append) {
@@ -161,42 +238,34 @@ dialog::backdrop{background:#000b}dialog h2{font-size:18px;overflow-wrap:anywher
       actions.append(button(tr('Vorschau','Preview'),()=>play(item,null)),
         button(tr('Hinzufügen','Add'),()=>add(item)));
     } else {
-      const details=document.createElement('div');details.className='details';root.append(details);
-      actions.append(button(tr('Auswählen','Choose'),async()=>{
-        if(details.childElementCount){details.replaceChildren();return;}
-        try {
+      disclosure(root,async details=>{
           const d=await request('/api/series?'+new URLSearchParams({provider:item.provider_id,id:item.id}));
-          const label=document.createElement('label');label.textContent=tr('Folge für Vorschau oder Auswahl','Episode to preview or select');
-          const episodes=document.createElement('select'), options=[];
-          for(const season of d.seasons) for(const ep of season.episodes) if(ep.extension){
-            const option=document.createElement('option');option.value=String(options.length);
-            option.textContent='S'+ep.season+' E'+ep.episode+' · '+ep.name;episodes.append(option);options.push(ep);
-          }
-          label.append(episodes);details.append(label);
-          const preview=button(tr('Vorschau','Preview'),()=>{if(options.length)play(item,options[Number(episodes.value)]);});
-          preview.disabled=!options.length;details.append(preview);
-          const addEpisode=button(tr('Gewählte Folge hinzufügen','Add selected episode'),()=>{
-            const episode=options[Number(episodes.value)];
-            if(episode)add(item,'custom',[],episode,[episode.id]);
-          });
-          addEpisode.disabled=!options.length;details.append(addEpisode);
+          const options=d.seasons.flatMap(season=>season.episodes.filter(ep=>ep.extension));
           const hint=document.createElement('p');hint.className='message';
-          hint.textContent=tr('Ganze Serien und gewählte Staffeln enthalten auch zukünftige Folgen. Bereits ausgewählte Titel bleiben erhalten.',
-            'Whole series and selected seasons include future episodes. Existing selections are kept.');
+          hint.textContent=tr(
+            'Ganze Serien und gewählte Staffeln enthalten auch zukünftige Folgen. Erneutes Hinzufügen hebt die Ausnahmen dieser Folge, Staffel bzw. ganzen Serie auf; andere Auswahlen bleiben erhalten.',
+            'Whole series and selected seasons include future episodes. Adding again clears exceptions for that episode, season or whole series; other selections are kept.');
           details.append(hint);
           const seasonBoxes=[];
           for(const season of d.seasons){
+            const section=document.createElement('details');section.className='season';
+            const summary=document.createElement('summary');summary.textContent=tr('Staffel','Season')+' '+season.number;
+            section.append(summary);
             const l=document.createElement('label'), check=document.createElement('input');check.type='checkbox';
             l.append(check,document.createTextNode(' '+tr('Staffel','Season')+' '+season.number));
-            details.append(l);seasonBoxes.push([check,season.number]);
+            section.append(l);seasonBoxes.push([check,season.number]);
+            episodeList(section,season.episodes.filter(ep=>ep.extension),ep=>[
+              button(tr('Vorschau','Preview'),()=>play(item,ep)),
+              button(tr('Folge hinzufügen','Add episode'),()=>add(item,'custom',[],ep,[ep.id]))
+            ]);
+            details.append(section);
           }
           details.append(button(tr('Gewählte Staffeln hinzufügen','Add selected seasons'),()=>{
             const selected=seasonBoxes.filter(([check])=>check.checked).map(([,number])=>number);
             if(!selected.length){status.textContent=tr('Bitte mindestens eine Staffel auswählen.','Select at least one season.');return;}
-            add(item,'custom',selected,options[Number(episodes.value)]);
-          }),button(tr('Ganze Serie hinzufügen','Add whole series'),()=>add(item,'all',[],options[Number(episodes.value)])));
-        } catch(error){status.textContent=error.message;}
-      }));
+            add(item,'custom',selected,watchedEpisode(item,options.filter(ep=>selected.includes(ep.season))));
+          }),button(tr('Ganze Serie hinzufügen','Add whole series'),()=>add(item,'all',[],watchedEpisode(item,options))));
+      });
     }
     results.append(root);
   }

@@ -110,6 +110,14 @@ def _restore_vod(db, move):
         if old not in before:
             continue
         kind, provider, ident = old.split("/", 2)
+        if kind == "series":
+            from e2proxy import iptv_vod
+            _, new_provider, new_ident = new.split("/", 2)
+            if (any(iptv_vod.series_exclusions(db, provider, ident)) or
+                    any(iptv_vod.series_exclusions(db, new_provider, new_ident))):
+                skipped.append(before[old]["display"] or before[old]["name"])
+                kept.add(new)
+                continue
         if old in after:  # was not moved, but may have got a backup connection
             link = before[old].get("backup")
             if after[old].get("backup") == link:

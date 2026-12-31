@@ -791,12 +791,46 @@ after at least one second of playback the current preview counts as viewed
 for this browser session. Adding without it asks for confirmation. A preview
 of one episode does not verify every episode.
 
-**Manage shared selection** lists selected movies and series from the providers
-enabled for Wurlitzer. Removing a title requires confirmation and removes the
-shared selection for all users, including its Plex and Jellyfin exports; it is
-not a per-user removal. Individual season and episode selections can still be
-edited in the IPTV management page. The Wurlitzer list is paginated and shows
-the first 10,020 titles; use IPTV management for additional titles.
+Series results and **Manage shared selection** have an arrow disclosure with
+44-pixel minimum touch targets, keyboard access and expanded-state announcements.
+Episodes appear as lists inside expandable seasons, not dropdowns: each search
+episode has **Preview** and **Add episode**, each managed episode has **Remove
+episode**. Long seasons reveal 50 more episodes per click.
+Management lists selected movies and series from the enabled providers. Expand
+a series and then a season to remove one episode, that season, or the whole
+series. Each confirmation names the scope and warns that the change affects
+**all users, Plex and Jellyfin**, not just the current browser.
+
+An episode removal is a durable exception: the series/season subscription and
+its other future episodes remain. Removing a season excludes that season's
+future episodes too, without cancelling other seasons or future seasons of a
+whole-series subscription. Removing the last current episode does not cancel
+the subscription. Adding an episode back restores only that episode; adding
+a season back restores that season; adding the whole series clears all its
+exceptions. A whole-series removal cancels the subscription and all its exports.
+Management uses saved episode rows, so removal works without contacting a
+failing provider. A stale management view is rejected rather than overwriting
+another change; collapse and expand the series to reload it. The list is
+paginated and shows the first 10,020 titles.
+
+**Upgrade/rollback:** partial removals require **11.5 or newer on every node**.
+Exceptions live in an additional table in `iptv_plex.sqlite3` (covered by existing
+manual/pre-rollout SQLite backups) and an independent `vod_exclusions` sync
+domain. Missing fields/documents from 11.3/11.4 cannot erase them; old code
+leaves the table intact. However, **older nodes and rollback versions cannot
+enforce exceptions** and may re-export removed episodes. Keep VOD delivery and
+sync stopped on old nodes until all nodes are upgraded. Before rollback, stop
+VOD delivery/sync, retain a current backup (including the database and sync
+state), and do not restore an older backup over it expecting new exceptions to
+survive. After re-upgrade refresh selected series before resuming delivery:
+this prunes episode rows that old code may have restored. Exceptions remain
+dormant after whole-series deletion; an explicit whole-series add clears them.
+Cross-node concurrent edits retain the existing newer-wins/conflict-log policy;
+there is no atomic two-node transaction.
+Moving a series with active exceptions to another provider (including renewal
+takeover) is explicitly refused rather than guessing excluded episode identities;
+keep that series on its provider or deliberately re-add the whole series first.
+Undo also reports and skips a series given exceptions after its move.
 
 The selection is stored even if Jellyfin is unavailable. Actual import requires
 an enabled Xtream gateway, the relevant VOD category selected in the Jellyfin

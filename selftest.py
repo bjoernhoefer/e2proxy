@@ -1281,6 +1281,18 @@ def check_wurlitzer():
             with closing(iptv_vod._db()) as db:
                 rule = db.execute("SELECT mode,seasons,episodes FROM series_rules").fetchone()
                 assert rule and rule[0] == "custom" and json.loads(rule[2]) == ["10"], rule
+            with urllib.request.urlopen(url + "/api/series?provider=test&id=7&managed=1", timeout=5) as response:
+                managed = json.load(response)
+            body = json.dumps({"provider_id": "test", "id": "7", "kind": "series",
+                               "scope": "episode", "target": "10", "revision": managed["revision"]}).encode()
+            removal = urllib.request.Request(url + "/api/remove", data=body, headers={
+                "Content-Type": "application/json", "X-Wurlitzer": "1", "Origin": url})
+            with urllib.request.urlopen(removal, timeout=5) as response:
+                assert json.load(response)["ok"]
+            with closing(iptv_vod._db()) as db:
+                assert db.execute("SELECT COUNT(*) FROM series_rules").fetchone()[0] == 1
+                assert db.execute("SELECT COUNT(*) FROM episodes").fetchone()[0] == 0
+                assert db.execute("SELECT episodes FROM series_exclusions").fetchone()[0] == '["10"]'
             try:
                 urllib.request.urlopen(url + "/api/config", timeout=5)
                 raise AssertionError("administration route exposed")

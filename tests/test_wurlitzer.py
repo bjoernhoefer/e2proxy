@@ -170,12 +170,14 @@ def test_series_choices_and_compact_settings_in_browser(listener, series_catalog
             page.goto(f"http://127.0.0.1:{listener.server_port}/")
             page.locator("#query").fill("example show")
             page.locator("#submit").click()
-            page.get_by_role("button", name="Choose").click()
-            page.get_by_label("Episode to preview or select").select_option(label="S1 E1 · First")
+            page.get_by_role("button", name="▶ Series details").click()
+            page.locator("details.season").first.locator("summary").click()
+            episode = page.get_by_role("listitem").filter(has_text="S1 E1 · First")
             page.on("dialog", lambda dialog: dialog.accept())
-            page.get_by_role("button", name="Add selected episode").click()
+            episode.get_by_role("button", name="Add episode").click()
             page.get_by_text("Saved. Jellyfin sync is not configured or unavailable.").wait_for()
             assert {ep["id"] for ep in wurlitzer.iptv_vod.get_vod_snapshot("p1")["episodes"]} == {"101"}
+            page.locator("details.season").nth(1).locator("summary").click()
             page.get_by_label("Season 2", exact=True).check()
             page.get_by_role("button", name="Add selected seasons").click()
             page.wait_for_function("document.querySelector('#status').textContent.startsWith('Saved')")
@@ -221,7 +223,9 @@ def test_shared_selection_and_removal_are_filtered_and_guarded(listener, monkeyp
     payload = json.dumps({"provider_id": "p1", "id": "1", "kind": "movies"})
     assert request(listener, "POST", "/api/remove", payload)[0] == 403
     assert request(listener, "POST", "/api/remove", payload, headers)[0] == 200
-    payload = json.dumps({"provider_id": "p1", "id": "7", "kind": "series"})
+    managed = json.loads(request(listener, "GET", "/api/series?provider=p1&id=7&managed=1")[2])
+    payload = json.dumps({"provider_id": "p1", "id": "7", "kind": "series",
+                          "scope": "series", "revision": managed["revision"]})
     assert request(listener, "POST", "/api/remove", payload, headers)[0] == 200
     assert len(changed) == 2
     with closing(vod._db()) as db:
@@ -242,6 +246,289 @@ def test_shared_selection_is_paginated(listener):
     assert len(second["items"]) == 1 and not second["more"]
     assert first["items"][-1]["id"] != second["items"][0]["id"]
     assert request(listener, "GET", "/api/selected?offset=10001")[0] == 400
+
+
+def series_request(server, path, **data):
+    headers = {"Content-Type": "application/json", "X-Wurlitzer": "1",
+               "Origin": f"http://127.0.0.1:{server.server_port}"}
+    payload = {"provider_id": "p1", "id": "7", "kind": "series", **data}
+    if path == "/api/remove" and "revision" not in payload:
+        managed = json.loads(request(server, "GET", "/api/series?provider=p1&id=7&managed=1")[2])
+        payload["revision"] = managed["revision"]
+    return request(server, "POST", path, json.dumps(payload), headers)
+
+
+def test_scoped_removal_preserves_subscriptions_and_explicit_readdition(listener, series_catalog):
+    provider, episodes = series_catalog
+    vod = wurlitzer.iptv_vod
+    def selected():
+        return {ep["id"] for ep in vod.get_vod_snapshot("p1")["episodes"]}
+    assert series_request(listener, "/api/add", mode="all")[0] == 200
+    assert series_request(listener, "/api/remove", scope="episode", target="101")[0] == 200
+    assert selected() == {"102", "201"}
+    episodes.append({"id": "103", "name": "Future", "season": 1, "episode": 3, "extension": "mp4"})
+    vod._refresh_series(provider, "7")
+    assert selected() == {"102", "103", "201"}
+    assert series_request(listener, "/api/remove", scope="season", target=1)[0] == 200
+    episodes.append({"id": "104", "name": "Later", "season": 1, "episode": 4, "extension": "mp4"})
+    episodes.append({"id": "301", "name": "Next", "season": 3, "episode": 1, "extension": "mp4"})
+    vod._refresh_series(provider, "7")
+    assert selected() == {"201", "301"}
+    assert series_request(listener, "/api/add", mode="custom", episodes=["101"])[0] == 200
+    vod._refresh_series(provider, "7")
+    assert selected() == {"101", "201", "301"}
+    assert series_request(listener, "/api/add", mode="custom", seasons=[1])[0] == 200
+    assert selected() == {ep["id"] for ep in episodes}
+    assert series_request(listener, "/api/remove", scope="episode", target="201")[0] == 200
+    assert series_request(listener, "/api/add", mode="custom", seasons=[1])[0] == 200
+    assert "201" not in selected()
+    assert series_request(listener, "/api/remove", scope="episode", target="102")[0] == 200
+    assert series_request(listener, "/api/add", mode="custom", episodes=["201"])[0] == 200
+    assert "201" in selected() and "102" not in selected()
+    assert series_request(listener, "/api/add", mode="all")[0] == 200
+    assert selected() == {ep["id"] for ep in episodes}
+
+
+def test_custom_season_and_last_episode_removal_keep_future_rules(listener, series_catalog):
+    provider, episodes = series_catalog
+    vod = wurlitzer.iptv_vod
+    assert series_request(listener, "/api/add", mode="custom", seasons=[2], episodes=["101"])[0] == 200
+    assert series_request(listener, "/api/remove", scope="episode", target="201")[0] == 200
+    episodes.append({"id": "202", "name": "Future", "season": 2, "episode": 2, "extension": "mp4"})
+    vod._refresh_series(provider, "7")
+    assert {ep["id"] for ep in vod.get_vod_snapshot("p1")["episodes"]} == {"101", "202"}
+    assert series_request(listener, "/api/remove", scope="season", target=2)[0] == 200
+    assert {ep["id"] for ep in vod.get_vod_snapshot("p1")["episodes"]} == {"101"}
+    assert series_request(listener, "/api/remove", scope="episode", target="101")[0] == 200
+    state = vod.managed_series("p1", "7")
+    assert state["mode"] == "custom" and state["selected_seasons"] == []
+    assert vod.get_vod_snapshot("p1")["episodes"] == []
+    assert series_request(listener, "/api/remove", scope="series")[0] == 200
+    assert vod.managed_series("p1", "7")[1] == 409
+    vod._refresh_series(provider, "7")
+    assert vod.get_vod_snapshot("p1")["episodes"] == []
+
+
+def test_removal_offline_stale_revision_and_failed_add_are_safe(listener, series_catalog, monkeypatch):
+    vod = wurlitzer.iptv_vod
+    assert series_request(listener, "/api/add", mode="custom", episodes=["101"])[0] == 200
+    revision = vod.managed_series("p1", "7")["revision"]
+    assert series_request(listener, "/api/add", mode="custom", seasons=[2])[0] == 200
+    assert series_request(listener, "/api/remove", scope="series", revision=revision)[0] == 409
+    def unavailable(*_args):
+        raise OSError("provider unavailable")
+    monkeypatch.setattr(vod, "_load_series", unavailable)
+    assert series_request(listener, "/api/add", mode="all")[0] == 502
+    assert series_request(listener, "/api/remove", scope="episode", target="missing")[0] == 409
+    assert series_request(listener, "/api/remove", scope="season", target=True)[0] == 400
+    assert {ep["id"] for ep in vod.get_vod_snapshot("p1")["episodes"]} == {"101", "201"}
+    assert series_request(listener, "/api/remove", scope="episode", target="101")[0] == 200
+    assert {ep["id"] for ep in vod.get_vod_snapshot("p1")["episodes"]} == {"201"}
+    with closing(vod._db()) as db, db:
+        db.execute("""CREATE TRIGGER refuse_exclusions BEFORE INSERT ON series_exclusions
+                      BEGIN SELECT RAISE(ABORT, 'synthetic disk error'); END""")
+    assert series_request(listener, "/api/remove", scope="episode", target="201")[0] == 500
+    assert {ep["id"] for ep in vod.get_vod_snapshot("p1")["episodes"]} == {"201"}
+
+
+def test_removal_updates_gateway_identity_and_jellyfin_fingerprint(listener, series_catalog, monkeypatch):
+    from e2proxy import jellyfin_sync, xtream_config, xtream_gateway
+    vod = wurlitzer.iptv_vod
+    provider = series_catalog[0]
+    monkeypatch.setattr(xtream_gateway, "_provider", lambda _settings: provider)
+    monkeypatch.setattr(xtream_config, "get_settings", lambda: {"provider_id": "p1"})
+    assert series_request(listener, "/api/add", mode="all")[0] == 200
+    before = {ep["_item_id"]: ep["id"] for ep in xtream_gateway._vod_snapshot(provider)[3]}
+    fingerprint = jellyfin_sync._fingerprint()
+    notified = []
+    monkeypatch.setattr(vod, "_selection_changed", lambda: notified.append(jellyfin_sync._fingerprint()))
+    assert series_request(listener, "/api/remove", scope="episode", target="101")[0] == 200
+    after = {ep["_item_id"]: ep["id"] for ep in xtream_gateway._vod_snapshot(provider)[3]}
+    assert after == {ident: value for ident, value in before.items() if ident != "101"}
+    assert notified[-1] != fingerprint
+    assert series_request(listener, "/api/add", mode="custom", episodes=["101"])[0] == 200
+    assert {ep["_item_id"]: ep["id"] for ep in xtream_gateway._vod_snapshot(provider)[3]} == before
+    assert notified[-1] == fingerprint
+
+
+def test_refresh_cannot_resurrect_concurrent_removal(listener, series_catalog, monkeypatch):
+    provider, episodes = series_catalog
+    vod = wurlitzer.iptv_vod
+    assert series_request(listener, "/api/add", mode="all")[0] == 200
+    entered, resume = threading.Event(), threading.Event()
+    def load(*_args):
+        entered.set()
+        assert resume.wait(5)
+        return {"name": "Example Show", "episodes": episodes}
+    monkeypatch.setattr(vod, "_load_series", load)
+    worker = threading.Thread(target=vod._refresh_series, args=(provider, "7"))
+    worker.start()
+    try:
+        assert entered.wait(5)
+        assert series_request(listener, "/api/remove", scope="episode", target="101")[0] == 200
+    finally:
+        resume.set()
+        worker.join(5)
+    assert not worker.is_alive()
+    assert {ep["id"] for ep in vod.get_vod_snapshot("p1")["episodes"]} == {"102", "201"}
+
+
+def test_exclusions_survive_legacy_sync_and_sqlite_backup(listener, series_catalog, monkeypatch, tmp_path):
+    import sqlite3
+    from e2proxy import backup, sync_domains
+    vod = wurlitzer.iptv_vod
+    monkeypatch.setattr(vod, "load_synced_series", lambda _pairs: None)
+    assert series_request(listener, "/api/add", mode="all")[0] == 200
+    assert series_request(listener, "/api/remove", scope="episode", target="101")[0] == 200
+    exclusions = sync_domains.vod_exclusions_export()
+    legacy = sync_domains.vod_export()
+    assert sync_domains.vod_apply(legacy) == []
+    assert sync_domains.vod_exclusions_export() == exclusions
+    assert sync_domains.vod_exclusions_apply({"p1/7": None}) == ["p1/7"]
+    assert sync_domains.vod_exclusions_export() == exclusions
+    copy = tmp_path / "snapshot.sqlite3"
+    backup._sqlite_snapshot(str(tmp_path / "iptv_plex.sqlite3"), str(copy))
+    with closing(sqlite3.connect(copy)) as db:
+        assert db.execute("SELECT episodes FROM series_exclusions").fetchone() == ('["101"]',)
+    with closing(vod._db()) as db, db:
+        db.execute("DELETE FROM series_exclusions")
+    assert sync_domains.vod_exclusions_apply(exclusions) == []
+    assert {ep["id"] for ep in vod.get_vod_snapshot("p1")["episodes"]} == {"102", "201"}
+    assert sync_domains.vod_exclusions_export() == exclusions
+
+
+@pytest.mark.parametrize("mobile", [False, True])
+def test_series_disclosure_and_scoped_removal_in_browser(listener, series_catalog, tmp_path, mobile):
+    playwright = pytest.importorskip("playwright.sync_api")
+    chrome = (shutil.which("google-chrome") or shutil.which("chromium") or
+              "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    if not Path(chrome).is_file():
+        pytest.skip("Chrome/Chromium is not available")
+    vod = wurlitzer.iptv_vod
+    assert series_request(listener, "/api/add", mode="all")[0] == 200
+    with playwright.sync_playwright() as runtime:
+        browser = runtime.chromium.launch(executable_path=chrome, headless=True, args=["--no-sandbox"])
+        try:
+            page = browser.new_page(viewport={"width": 390 if mobile else 1280, "height": 844},
+                                    locale="en", has_touch=mobile, is_mobile=mobile)
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(f"http://127.0.0.1:{listener.server_port}/")
+            page.locator("#query").fill("example show")
+            page.locator("#submit").click()
+            toggle = page.get_by_role("button", name="▶ Series details")
+            toggle.wait_for()
+            assert toggle.bounding_box()["height"] >= 44
+            if mobile:
+                toggle.tap()
+            else:
+                toggle.focus()
+                page.keyboard.press("Enter")
+            page.locator("details.season").first.locator("summary").wait_for()
+            assert page.locator("#results select").count() == 0
+            page.locator("details.season").first.locator("summary").click()
+            first = page.get_by_role("listitem").filter(has_text="S1 E1 · First")
+            assert first.get_by_role("button", name="Preview").bounding_box()["height"] >= 44
+            assert first.get_by_role("button", name="Add episode").bounding_box()["height"] >= 44
+            page.screenshot(path=str(tmp_path / ("search-phone.png" if mobile else "search-desktop.png")),
+                            full_page=True)
+            page.route("**/preview?*", lambda route: route.fulfill(status=404, body="synthetic preview"))
+            if mobile:
+                first.get_by_role("button", name="Preview").tap()
+            else:
+                first.get_by_role("button", name="Preview").click()
+            page.locator("#player[open]").wait_for()
+            assert "kind=episode" in page.locator("#video").get_attribute("src")
+            assert "id=101" in page.locator("#video").get_attribute("src")
+            page.get_by_role("button", name="Close", exact=True).click()
+            assert page.get_by_role("button", name="▼ Series details").get_attribute("aria-expanded") == "true"
+            page.get_by_role("button", name="▼ Series details").click()
+            assert page.locator(".episodes").count() == 0
+            page.get_by_role("button", name="Manage shared selection").click()
+            page.get_by_role("button", name="▶ Series details").click()
+            season = page.locator("details.season").filter(has=page.locator("summary", has_text="Season 1"))
+            summary = season.locator("summary")
+            summary.wait_for()
+            assert summary.bounding_box()["height"] >= 44
+            if mobile:
+                summary.tap()
+            else:
+                summary.click()
+            episode = season.get_by_role("listitem").filter(has_text="S1 E1 · First")
+            page.screenshot(path=str(tmp_path / ("manage-phone.png" if mobile else "manage-desktop.png")),
+                            full_page=True)
+            confirmations = []
+            def decline(dialog):
+                confirmations.append(dialog.message)
+                dialog.dismiss()
+            page.on("dialog", decline)
+            if mobile:
+                episode.get_by_role("button", name="Remove episode").tap()
+            else:
+                episode.get_by_role("button", name="Remove episode").click()
+            assert "all users" in confirmations[-1] and "S1 E1" in confirmations[-1]
+            assert "11.5" in confirmations[-1] and "rollbacks do not enforce" in confirmations[-1]
+            assert len(vod.get_vod_snapshot("p1")["episodes"]) == 3
+            page.remove_listener("dialog", decline)
+            page.on("dialog", lambda dialog: dialog.accept())
+            episode.get_by_role("button", name="Remove episode").click()
+            page.get_by_text("Saved. Jellyfin sync is not configured or unavailable.").wait_for()
+            assert {ep["id"] for ep in vod.get_vod_snapshot("p1")["episodes"]} == {"102", "201"}
+            page.get_by_role("button", name="▶ Series details").click()
+            page.locator("details.season").first.locator("summary").click()
+            page.locator("details.season").first.get_by_role("button", name="Remove season", exact=True).click()
+            page.get_by_text("Saved. Jellyfin sync is not configured or unavailable.").wait_for()
+            assert {ep["id"] for ep in vod.get_vod_snapshot("p1")["episodes"]} == {"201"}
+            page.get_by_role("button", name="▶ Series details").click()
+            page.get_by_role("button", name="Remove whole series").wait_for()
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            page.screenshot(path=str(tmp_path / ("series-phone.png" if mobile else "series-desktop.png")),
+                            full_page=True)
+            page.get_by_role("button", name="Remove whole series").click()
+            page.get_by_text("Saved. Jellyfin sync is not configured or unavailable.").wait_for()
+            assert page.locator(".result").count() == 0
+            assert not errors
+        finally:
+            browser.close()
+
+
+def test_phone_episode_lists_can_add_and_remove_beyond_first_page(listener, series_catalog):
+    playwright = pytest.importorskip("playwright.sync_api")
+    chrome = (shutil.which("google-chrome") or shutil.which("chromium") or
+              "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    if not Path(chrome).is_file():
+        pytest.skip("Chrome/Chromium is not available")
+    series_catalog[1].extend(
+        {"id": f"x{number}", "name": f"Episode {number}", "season": 1, "episode": number, "extension": "mp4"}
+        for number in range(3, 55))
+    with playwright.sync_playwright() as runtime:
+        browser = runtime.chromium.launch(executable_path=chrome, headless=True, args=["--no-sandbox"])
+        try:
+            page = browser.new_page(viewport={"width": 390, "height": 844}, locale="en",
+                                    has_touch=True, is_mobile=True)
+            page.on("dialog", lambda dialog: dialog.accept())
+            page.goto(f"http://127.0.0.1:{listener.server_port}/")
+            page.locator("#query").fill("example show")
+            page.locator("#submit").click()
+            page.get_by_role("button", name="▶ Series details").tap()
+            season = page.locator("details.season").first
+            season.locator("summary").tap()
+            assert season.get_by_role("listitem").count() == 50
+            season.get_by_role("button", name="More episodes").tap()
+            assert season.get_by_role("listitem").count() == 54
+            episode = season.get_by_role("listitem").filter(has_text="S1 E54 · Episode 54")
+            episode.get_by_role("button", name="Add episode").tap()
+            page.get_by_text("Saved. Jellyfin sync is not configured or unavailable.").wait_for()
+            assert [ep["id"] for ep in wurlitzer.iptv_vod.get_vod_snapshot("p1")["episodes"]] == ["x54"]
+            page.get_by_role("button", name="Manage shared selection").tap()
+            page.get_by_role("button", name="▶ Series details").tap()
+            page.locator("details.season").first.locator("summary").tap()
+            page.get_by_role("listitem").filter(has_text="S1 E54 · Episode 54").get_by_role(
+                "button", name="Remove episode").tap()
+            page.get_by_text("Saved. Jellyfin sync is not configured or unavailable.").wait_for()
+            assert wurlitzer.iptv_vod.get_vod_snapshot("p1")["episodes"] == []
+        finally:
+            browser.close()
 
 
 def test_shared_selection_confirmation_in_browser(listener, monkeypatch, tmp_path):
