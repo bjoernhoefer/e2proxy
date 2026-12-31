@@ -100,6 +100,11 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v11.5</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-31</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Wurlitzer-Serienverwaltung.</b> Touch-freundliche Pfeile klappen Serien und Staffeln auf; Folgen erscheinen als Liste mit Vorschau/Hinzufügen bzw. Entfernen statt als Dropdown. Folgen, Staffeln und ganze Serien lassen sich mit ausdrücklicher Bestätigung für alle Benutzer entfernen; einzelne Ausnahmen erhalten andere und zukünftige Auswahlen. Veraltete Ansichten werden abgewiesen, Entfernen benötigt keinen Anbieterzugriff. Ausschlüsse bleiben in SQLite-Backups und einer eigenen Sync-Domäne erhalten. Anbieterwechsel mit aktiven Ausnahmen werden abgewiesen, Undo bewahrt nachträgliche Ausnahmen. Wichtig: Alle ausliefernden Knoten benötigen 11.5 oder neuer; ältere Versionen und Rollbacks wenden Ausschlüsse nicht an. Grund: Teilentfernung darf keine unbeteiligten Abonnements verlieren oder entfernte Folgen beim Refresh zurückholen.</div>
+        </div>
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v11.4</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-31</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Wurlitzer-Serienauswahl.</b> Ganze Serien, Staffeln und einzelne Folgen lassen sich ergänzend auswählen; Serien und Staffeln enthalten auch zukünftige Folgen. Die Felder für Präfixe und Ausschlüsse sind kompakter. Grund: Die gewünschte Auswahl soll direkt auf der Suchseite möglich und die Einstellung übersichtlicher sein.</div>

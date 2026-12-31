@@ -200,6 +200,8 @@ def _move_series(db, source_id, target_id, chosen, details, reserve=False):
 
     moved, lost, kept = 0, 0, 0
     for old, new in chosen.items():
+        iptv_adopt.check_series_exclusions(db, source_id, old)
+        iptv_adopt.check_series_exclusions(db, target_id, new)
         rule = db.execute("SELECT mode,seasons,episodes FROM series_rules WHERE provider=? AND series_id=?",
                           (source_id, old)).fetchone()
         if new not in details or not rule:

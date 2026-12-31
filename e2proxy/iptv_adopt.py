@@ -197,8 +197,19 @@ def move_favorites(channels, move):
     return sorted(result, key=lambda fav: position[fav["ref"]]), moved
 
 
+def check_series_exclusions(db, provider_id, series_id):
+    """Episode IDs cannot be moved safely once excluded episode rows have been removed."""
+    from e2proxy import iptv_vod
+    if any(iptv_vod.series_exclusions(db, provider_id, series_id)):
+        raise AdoptError("Series has partial-removal exclusions; moving it is not supported. "
+                         "Keep it on this provider or explicitly re-add the whole series first.")
+
+
 def _move_vod(db, source_id, target_id):
     """Inside the caller's transaction; an existing target selection wins."""
+    for provider_id in (source_id, target_id):
+        for (series_id,) in db.execute("SELECT series_id FROM series_rules WHERE provider=?", (provider_id,)):
+            check_series_exclusions(db, provider_id, series_id)
     moved = 0
     # A series that both entries had selected keeps the target's rule and episodes only.
     db.execute("""DELETE FROM episodes WHERE provider=? AND series_id IN

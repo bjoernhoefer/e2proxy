@@ -224,7 +224,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return
                 request = extensions.Request("GET", "", {"provider": provider, "id": item_id}, {},
                                              self.client_address[0], self.headers)
-                result, status = _result(iptv_vod.get_series(request))
+                result, status = _result(
+                    iptv_vod.managed_series(provider, item_id) if query.get("managed") == ["1"]
+                    else iptv_vod.get_series(request))
                 self._json(result, status)
                 return
             if parsed.path == "/preview":
@@ -270,7 +272,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not 0 < length <= 16384:
                 raise ValueError("Invalid request length")
             data = json.loads(self.rfile.read(length))
-            if not isinstance(data, dict) or set(data) - {"provider_id", "id", "kind", "mode", "seasons", "episodes"}:
+            if not isinstance(data, dict) or set(data) - {
+                    "provider_id", "id", "kind", "mode", "seasons", "episodes", "scope", "target", "revision"}:
                 raise ValueError("Invalid request")
             if not _allowed_provider(data.get("provider_id"), settings()):
                 self._json({"ok": False, "error": "Provider unavailable"}, 404)
@@ -285,7 +288,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if adding:
                     payload.update(mode=data.get("mode"), seasons=data.get("seasons", []),
                                    episodes=data.get("episodes", []), additive=True)
-                function = iptv_vod.select_series
+                    function = iptv_vod.select_series
+                else:
+                    payload.update(scope=data.get("scope"), target=data.get("target"),
+                                   revision=data.get("revision"))
+                    function = iptv_vod.remove_series_items
             else:
                 raise ValueError("Invalid kind")
             request = extensions.Request("POST", "", {}, payload, self.client_address[0], self.headers)

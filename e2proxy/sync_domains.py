@@ -609,7 +609,8 @@ def vod_join(item_id, local, remote):
     if kind == "movie":
         merged["extension"] = max(local["extension"], remote["extension"])
     elif "all" in (local["mode"], remote["mode"]):
-        merged.update(mode="all", seasons=[], episodes=[])
+        merged.update(mode="all", seasons=[],
+                      episodes=sorted({*local["episodes"], *remote["episodes"]}))
     else:
         merged.update(mode="custom", seasons=sorted({*local["seasons"], *remote["seasons"]}),
                       episodes=sorted({*local["episodes"], *remote["episodes"]}))
@@ -663,6 +664,9 @@ def _store_vod(db, kind, provider, ident, value):
                    (provider, kind, ident, json.dumps(value["gateway"], separators=(",", ":"))))
     if iptv_backup.put(db, kind, provider, ident, value.get("backup")) and value.get("backup"):
         load = load or kind == "series"
+    if kind == "series":
+        from e2proxy import iptv_vod
+        iptv_vod.prune_series_exclusions(db, provider, ident)
     return load
 
 
@@ -734,6 +738,54 @@ def vod_apply(changes, _fetch=None):
     return failed
 
 
+def vod_exclusions_export():
+    from e2proxy import iptv_vod
+    with closing(iptv_vod._db()) as db:
+        return {f"{provider}/{ident}": {"seasons": json.loads(seasons), "episodes": json.loads(episodes)}
+                for provider, ident, seasons, episodes in db.execute(
+                    "SELECT provider,series_id,seasons,episodes FROM series_exclusions")}
+
+
+def _valid_exclusions(value):
+    return (isinstance(value, dict) and set(value) == {"seasons", "episodes"} and
+            isinstance(value["seasons"], list) and len(value["seasons"]) <= 1000 and
+            all(type(season) is int and 0 <= season <= 999 for season in value["seasons"]) and
+            isinstance(value["episodes"], list) and len(value["episodes"]) <= 5000 and
+            all(isinstance(ident, str) and _PROVIDER_ID.fullmatch(ident) for ident in value["episodes"]) and
+            len(json.dumps(value, separators=(",", ":")).encode()) <= 256 * 1024)
+
+
+def vod_exclusions_apply(changes, _fetch=None):
+    from e2proxy import iptv_vod
+    failed, reload = [], []
+    try:
+        with closing(iptv_vod._db()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            for key, value in changes.items():
+                provider, _, ident = key.partition("/")
+                # Deletions/missing legacy fields cannot erase durable negative rules.
+                if (not _PROVIDER_ID.fullmatch(provider) or not _PROVIDER_ID.fullmatch(ident) or
+                        not _valid_exclusions(value)):
+                    failed.append(key)
+                    continue
+                iptv_vod.store_series_exclusions(db, provider, ident, set(value["seasons"]), set(value["episodes"]))
+                reload.append((provider, ident))
+    except (OSError, sqlite3.Error) as error:
+        log.error("Synced series exclusions could not be saved: %s", type(error).__name__)
+        return list(changes)
+    if reload:
+        iptv_vod._selection_changed()
+        iptv_vod.load_synced_series(reload)
+    return failed
+
+
+def vod_exclusions_join(_key, local, remote):
+    if not _valid_exclusions(local) or not _valid_exclusions(remote):
+        return None
+    merged = {key: sorted(set(local[key]) | set(remote[key])) for key in ("seasons", "episodes")}
+    return (merged, local != remote) if _valid_exclusions(merged) else None
+
+
 def default_domains():
     """Domains in apply order (bouquets before favorites: memberships need the bouquets)."""
     return [
@@ -744,5 +796,7 @@ def default_domains():
         Domain("logos", logos_export, logos_apply, blob=logos_blob),
         Domain("iptv", providers_export, providers_apply, roles=IPTV_ROLES, secret=True),
         Domain("vod", vod_export, vod_apply, roles=IPTV_ROLES, join=vod_join),
+        Domain("vod_exclusions", vod_exclusions_export, vod_exclusions_apply,
+               roles=IPTV_ROLES, join=vod_exclusions_join),
         Domain("xtream", xtream_export, xtream_apply, roles=IPTV_ROLES, secret=True),
     ]
