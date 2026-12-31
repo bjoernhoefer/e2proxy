@@ -46,9 +46,9 @@ PANEL = ("<script>(function(){if(typeof I18N==='undefined')return;var p="
     <div id="wz-providers"></div>
     <p class="card-desc" data-i18n="wz.order">Prefixes are ranked in the listed order. Exclusions ignore case.</p>
     <div class="field"><label class="label" for="wz-prefixes" data-i18n="wz.prefixes">Preferred prefixes, one per line</label>
-      <textarea class="input" id="wz-prefixes" rows="3"></textarea></div>
+      <textarea class="input" id="wz-prefixes" rows="3" style="min-height:0;height:120px"></textarea></div>
     <div class="field"><label class="label" for="wz-excluded" data-i18n="wz.excluded">Excluded text, one per line</label>
-      <textarea class="input" id="wz-excluded" rows="3"></textarea></div>
+      <textarea class="input" id="wz-excluded" rows="3" style="min-height:0;height:120px"></textarea></div>
     <button class="btn btn-primary" type="button" onclick="wzSave()" data-i18n="wz.save">Save</button>
     <p class="card-desc" id="wz-result" role="status"></p>
   </div>

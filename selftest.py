@@ -1243,11 +1243,16 @@ def check_wurlitzer():
 
     with tempfile.TemporaryDirectory() as d, patch.object(iptv, "DATA_DIR", d), \
          patch.object(iptv, "get_providers", return_value=[{"id": "test", "name": "Test"}]), \
+         patch.object(iptv, "get_provider", return_value={"id": "test", "name": "Test"}), \
+         patch.object(iptv_vod, "_load_series", return_value={"name": "Show", "episodes": [
+             {"id": "10", "name": "Pilot", "season": 1, "episode": 1, "extension": "mp4"}]}), \
          patch.object(central_catalog, "owner", return_value=None), \
          patch.object(iptv_vod, "_selection_changed"):
         with closing(iptv_catalog._db()) as db, db:
             db.execute("INSERT INTO items VALUES (?,?,?,?,?,?,?,?)",
                        ("test", "movies", "1", "DE - Example", "", "", "mp4", "de - example"))
+            db.execute("INSERT INTO items VALUES (?,?,?,?,?,?,?,?)",
+                       ("test", "series", "7", "Show", "", "", "", "show"))
         with closing(iptv_vod._db()) as db, db:
             db.execute("INSERT INTO movies VALUES (?,?,?,?)", ("test", "1", "Example", "mp4"))
         server = wurlitzer.Server(("127.0.0.1", 0))
@@ -1267,6 +1272,15 @@ def check_wurlitzer():
                 assert json.load(response)["ok"]
             with urllib.request.urlopen(url + "/api/selected", timeout=5) as response:
                 assert not json.load(response)["items"]
+            body = json.dumps({"provider_id": "test", "id": "7", "kind": "series",
+                               "mode": "custom", "episodes": ["10"]}).encode()
+            addition = urllib.request.Request(url + "/api/add", data=body, headers={
+                "Content-Type": "application/json", "X-Wurlitzer": "1", "Origin": url})
+            with urllib.request.urlopen(addition, timeout=5) as response:
+                assert json.load(response)["ok"]
+            with closing(iptv_vod._db()) as db:
+                rule = db.execute("SELECT mode,seasons,episodes FROM series_rules").fetchone()
+                assert rule and rule[0] == "custom" and json.loads(rule[2]) == ["10"], rule
             try:
                 urllib.request.urlopen(url + "/api/config", timeout=5)
                 raise AssertionError("administration route exposed")

@@ -270,7 +270,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not 0 < length <= 16384:
                 raise ValueError("Invalid request length")
             data = json.loads(self.rfile.read(length))
-            if not isinstance(data, dict) or set(data) - {"provider_id", "id", "kind", "mode", "seasons"}:
+            if not isinstance(data, dict) or set(data) - {"provider_id", "id", "kind", "mode", "seasons", "episodes"}:
                 raise ValueError("Invalid request")
             if not _allowed_provider(data.get("provider_id"), settings()):
                 self._json({"ok": False, "error": "Provider unavailable"}, 404)
@@ -283,7 +283,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif kind == "series":
                 payload = {"provider_id": data["provider_id"], "id": data.get("id"), "selected": adding}
                 if adding:
-                    payload.update(mode=data.get("mode"), seasons=data.get("seasons", []), additive=True)
+                    payload.update(mode=data.get("mode"), seasons=data.get("seasons", []),
+                                   episodes=data.get("episodes", []), additive=True)
                 function = iptv_vod.select_series
             else:
                 raise ValueError("Invalid kind")

@@ -783,7 +783,9 @@ implemented.
 Search starts only when a query is submitted. Results combine movies and
 series from the imported catalogues; the default preferred prefixes are
 `4K-DE -` then `DE -`. Exclusions match text case-insensitively. A series can
-be added in full or by season without removing existing selections. Preview
+be added in full, by season or by individual episode without removing existing
+selections. Whole-series and season selections also include future episodes;
+an individual episode selection does not. Preview
 uses the existing provider connection limit and browser-supported formats;
 after at least one second of playback the current preview counts as viewed
 for this browser session. Adding without it asks for confirmation. A preview

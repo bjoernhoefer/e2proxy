@@ -108,6 +108,100 @@ def test_add_requires_same_origin_and_allowed_provider(listener, monkeypatch):
     assert request(listener, "POST", "/api/add", payload, headers)[0] == 404
 
 
+@pytest.fixture
+def series_catalog(listener, monkeypatch):
+    vod = wurlitzer.iptv_vod
+    provider = {"id": "p1", "name": "Example"}
+    episodes = [
+        {"id": "101", "name": "First", "season": 1, "episode": 1, "extension": "mp4"},
+        {"id": "102", "name": "Second", "season": 1, "episode": 2, "extension": "mp4"},
+        {"id": "201", "name": "Third", "season": 2, "episode": 1, "extension": "mp4"},
+    ]
+    with closing(iptv_catalog._db()) as db, db:
+        db.execute("INSERT INTO items VALUES (?,?,?,?,?,?,?,?)",
+                   ("p1", "series", "7", "Example Show", "", "", "", "example show"))
+    monkeypatch.setattr(iptv, "get_provider", lambda ident: provider if ident == "p1" else None)
+    monkeypatch.setattr(vod, "_load_series", lambda _provider, _id: {"name": "Example Show", "episodes": episodes})
+    monkeypatch.setattr(vod, "_selection_changed", lambda: None)
+    monkeypatch.setattr(vod.iptv_backup, "refresh", lambda *_args: None)
+    return provider, episodes
+
+
+def test_series_add_api_preserves_rules_and_future_episodes(listener, series_catalog):
+    provider, episodes = series_catalog
+    vod = wurlitzer.iptv_vod
+    headers = {"Content-Type": "application/json", "X-Wurlitzer": "1",
+               "Origin": f"http://127.0.0.1:{listener.server_port}"}
+    base = {"provider_id": "p1", "id": "7", "kind": "series"}
+    def add(**kwargs):
+        return request(listener, "POST", "/api/add", json.dumps({**base, **kwargs}), headers)[0]
+    def selected():
+        return {ep["id"] for ep in vod.get_vod_snapshot("p1")["episodes"]}
+    assert add(mode="custom", episodes=["missing"]) == 400
+    assert add(mode="custom", episodes=["101"]) == 200
+    assert selected() == {"101"}
+    episodes.append({"id": "103", "name": "New", "season": 1, "episode": 3, "extension": "mp4"})
+    vod._refresh_series(provider, "7")
+    assert selected() == {"101"}
+    assert add(mode="custom", seasons=[2]) == 200
+    episodes.append({"id": "202", "name": "New season 2", "season": 2, "episode": 2, "extension": "mp4"})
+    vod._refresh_series(provider, "7")
+    assert selected() == {"101", "201", "202"}
+    assert add(mode="all") == 200
+    episodes.append({"id": "301", "name": "New season", "season": 3, "episode": 1, "extension": "mp4"})
+    vod._refresh_series(provider, "7")
+    assert selected() == {ep["id"] for ep in episodes}
+    assert add(mode="custom", episodes=["101"]) == 200
+    with closing(vod._db()) as db:
+        assert db.execute("SELECT mode FROM series_rules WHERE provider='p1' AND series_id='7'").fetchone() == ("all",)
+
+
+def test_series_choices_and_compact_settings_in_browser(listener, series_catalog, tmp_path):
+    playwright = pytest.importorskip("playwright.sync_api")
+    chrome = (shutil.which("google-chrome") or shutil.which("chromium") or
+              "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    if not Path(chrome).is_file():
+        pytest.skip("Chrome/Chromium is not available")
+    from e2proxy.webui import page_settings
+    with playwright.sync_playwright() as runtime:
+        browser = runtime.chromium.launch(executable_path=chrome, headless=True, args=["--no-sandbox"])
+        try:
+            page = browser.new_page(viewport={"width": 390, "height": 844}, locale="en")
+            page.goto(f"http://127.0.0.1:{listener.server_port}/")
+            page.locator("#query").fill("example show")
+            page.locator("#submit").click()
+            page.get_by_role("button", name="Choose").click()
+            page.get_by_label("Episode to preview or select").select_option(label="S1 E1 · First")
+            page.on("dialog", lambda dialog: dialog.accept())
+            page.get_by_role("button", name="Add selected episode").click()
+            page.get_by_text("Saved. Jellyfin sync is not configured or unavailable.").wait_for()
+            assert {ep["id"] for ep in wurlitzer.iptv_vod.get_vod_snapshot("p1")["episodes"]} == {"101"}
+            page.get_by_label("Season 2", exact=True).check()
+            page.get_by_role("button", name="Add selected seasons").click()
+            page.wait_for_function("document.querySelector('#status').textContent.startsWith('Saved')")
+            page.wait_for_function("""async () => {
+                const r=await fetch('/api/series?provider=p1&id=7'); const d=await r.json();
+                return d.selected_seasons.includes(2);
+            }""")
+            assert {ep["id"] for ep in wurlitzer.iptv_vod.get_vod_snapshot("p1")["episodes"]} == {"101", "201"}
+            page.get_by_role("button", name="Add whole series").click()
+            page.wait_for_function("""async () => {
+                const r=await fetch('/api/series?provider=p1&id=7'); return (await r.json()).mode === 'all';
+            }""")
+            page.screenshot(path=str(tmp_path / "wurlitzer-series.png"), full_page=True)
+            settings = browser.new_page(viewport={"width": 1280, "height": 900}, locale="en")
+            settings.set_content(page_settings.build_settings_ui(), wait_until="domcontentloaded")
+            settings.locator("#tab-wurlitzer").evaluate("(el) => { el.style.display = 'block'; }")
+            for ident in ("wz-prefixes", "wz-excluded"):
+                field = settings.locator("#" + ident)
+                assert field.bounding_box()["height"] <= 190
+                field.fill("DE -\nEN -")
+                assert field.input_value() == "DE -\nEN -"
+            settings.locator("#wz-search").screenshot(path=str(tmp_path / "wurlitzer-settings.png"))
+        finally:
+            browser.close()
+
+
 def test_shared_selection_and_removal_are_filtered_and_guarded(listener, monkeypatch):
     vod = wurlitzer.iptv_vod
     with closing(vod._db()) as db, db:
