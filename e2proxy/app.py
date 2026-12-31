@@ -35,6 +35,7 @@ from e2proxy.http_proxy import ProxyHandler
 from e2proxy import backup, extensions, iptv, node, sync
 import e2proxy.recorder  # noqa: F401  (registers the optional recorder extension)
 import e2proxy.logo_server  # noqa: F401
+import e2proxy.wurlitzer  # noqa: F401
 
 # ── Main ──────────────────────────────────────────────────
 

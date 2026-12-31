@@ -73,12 +73,13 @@ def _pages():
     from e2proxy.webui.page_settings import build_settings_ui
     from e2proxy.webui.page_iptv import build_iptv_ui
     from e2proxy.webui.page_channel_media import build_channel_media_ui
+    from e2proxy.webui.wurlitzer_ui import PAGE as wurlitzer_page
     return {"main": lambda: build_web_ui([]), "help": build_help_ui,
             "favorites": lambda: build_favorites_ui([]),
             "epg": build_epg_browser,
             "settings": build_settings_ui, "iptv": build_iptv_ui,
             "iptv-settings": lambda: build_settings_ui(iptv_mode=True),
-            "iptv-logos": build_channel_media_ui}
+            "iptv-logos": build_channel_media_ui, "wurlitzer": lambda: wurlitzer_page}
 
 
 @pytest.mark.skipif(not (shutil.which("google-chrome") or shutil.which("chromium")),

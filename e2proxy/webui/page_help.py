@@ -100,6 +100,11 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v11.3</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-31</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Wurlitzer.</b> Eine eigene Seite auf Port 8890 durchsucht Filme und Serien, bietet eine Vorschau und übernimmt ausgewählte Titel für Jellyfin. Filme und Serien lassen sich nach Bestätigung aus der gemeinsamen Auswahl entfernen; dies betrifft alle Benutzer, Plex und Jellyfin. Präfixe, Ausschlüsse und Anbieter sind in den Einstellungen anpassbar; nicht angesehene Vorschauen erfordern eine Bestätigung. Der Zugriff ist ohne Anmeldung und ausschließlich für ein vertrauenswürdiges lokales Netz gedacht, nicht für das Internet. Grund: IPTV-Titel einfach finden, prüfen und verwalten.</div>
+        </div>
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
           <b style="color:var(--accent);font-family:monospace;font-size:11px">v11.2</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2026-12-30</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Umziehen und Reserve-Verbindung getrennt.</b> Am Provider gibt es jetzt „Zu einem neuen Provider umziehen“ und „Reserve-Verbindung einrichten“, beides für Sender, Filme und Serien. Die Reserve springt ein, wenn beim Hauptprovider alle Verbindungen belegt sind oder er ablehnt; der nächste Start versucht wieder den Hauptprovider. Mitten im Film wechselt e2proxy nur bei gleich großer Datei. Filme und Serien mit Reserve laufen immer über diesen Knoten. Das Verbindungslimit gilt je Provider. <b>Vergleichen:</b> spielt beide Treffer nebeneinander ab, bevor sie übernommen werden. Alle verbundenen Knoten sollten v11.2 haben, bevor Reserven eingerichtet werden. Grund: „Alten als Reserve behalten“ galt nur für Sender; Filme und Serien zogen immer ganz um, und ein falscher Treffer war vorher nicht zu erkennen.</div>

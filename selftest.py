@@ -1235,6 +1235,49 @@ def check_central_catalog():
     node._cache.update(mtime=None, data=None)
 
 
+def check_wurlitzer():
+    """Search synthetic VOD through the restricted listener without touching installation data."""
+    from contextlib import closing
+
+    from e2proxy import central_catalog, iptv, iptv_catalog, iptv_vod, wurlitzer
+
+    with tempfile.TemporaryDirectory() as d, patch.object(iptv, "DATA_DIR", d), \
+         patch.object(iptv, "get_providers", return_value=[{"id": "test", "name": "Test"}]), \
+         patch.object(central_catalog, "owner", return_value=None), \
+         patch.object(iptv_vod, "_selection_changed"):
+        with closing(iptv_catalog._db()) as db, db:
+            db.execute("INSERT INTO items VALUES (?,?,?,?,?,?,?,?)",
+                       ("test", "movies", "1", "DE - Example", "", "", "mp4", "de - example"))
+        with closing(iptv_vod._db()) as db, db:
+            db.execute("INSERT INTO movies VALUES (?,?,?,?)", ("test", "1", "Example", "mp4"))
+        server = wurlitzer.Server(("127.0.0.1", 0))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            with urllib.request.urlopen(url + "/api/search?q=example", timeout=5) as response:
+                data = json.load(response)
+            assert data["items"][0]["id"] == "1", data
+            with urllib.request.urlopen(url + "/api/selected", timeout=5) as response:
+                assert json.load(response)["items"][0]["id"] == "1"
+            body = json.dumps({"provider_id": "test", "id": "1", "kind": "movies"}).encode()
+            removal = urllib.request.Request(url + "/api/remove", data=body, headers={
+                "Content-Type": "application/json", "X-Wurlitzer": "1", "Origin": url})
+            with urllib.request.urlopen(removal, timeout=5) as response:
+                assert json.load(response)["ok"]
+            with urllib.request.urlopen(url + "/api/selected", timeout=5) as response:
+                assert not json.load(response)["items"]
+            try:
+                urllib.request.urlopen(url + "/api/config", timeout=5)
+                raise AssertionError("administration route exposed")
+            except urllib.request.HTTPError as error:
+                assert error.code == 404, error.code
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="e2proxy-selftest-") as data_dir, \
          patch.dict(os.environ, {"E2PROXY_DATA_DIR": data_dir}):
@@ -1259,7 +1302,7 @@ def run_checks():
               ("iptv-route", check_iptv_route),
               ("iptv-accesses", check_iptv_accesses), ("iptv-duplicates", check_iptv_duplicates), ("iptv-undo", check_iptv_undo),
               ("iptv-backup", check_iptv_backup),
-              ("central-catalog", check_central_catalog)]
+              ("central-catalog", check_central_catalog), ("wurlitzer", check_wurlitzer)]
     failed = 0
     for name, fn in checks:
         try:

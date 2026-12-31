@@ -10,7 +10,7 @@ from e2proxy.recordings import get_recordings_config
 from e2proxy.compression import get_compression_config
 from e2proxy.webui.base import html_page
 from e2proxy.recorder import ui as recorder_ui
-from e2proxy.webui import backup_ui, iptv_accesses_ui, node_ui
+from e2proxy.webui import backup_ui, iptv_accesses_ui, node_ui, wurlitzer_settings
 from e2proxy.webui.iptv_nav import IPTV_CATALOG_STATUS_JS, IPTV_WORKSPACE_CSS, iptv_nav
 import e2proxy.xtream_config  # noqa: F401  register gateway settings routes
 
@@ -274,6 +274,7 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
     {recorder_ui.SETTINGS_TAB_BUTTON}
     {backup_ui.SETTINGS_TAB_BUTTON}
     {node_ui.SETTINGS_TAB_BUTTON}
+    {wurlitzer_settings.TAB}
     <button class="tab-btn" onclick="switchTab('usage', this)">📊 <span data-i18n="set.tab_usage">Auswertung</span></button>
     <button class="tab-btn" onclick="switchTab('help', this)">📖 <span data-i18n="set.tab_api">API</span> / <span data-i18n="nav.help">Help</span></button>
   </div>
@@ -791,6 +792,7 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
 {recorder_ui.SETTINGS_PANEL}
 {backup_ui.SETTINGS_PANEL}
 {node_ui.SETTINGS_PANEL}
+{wurlitzer_settings.PANEL}
   <div class="tab-panel" id="tab-usage">
 
     <div class="card">
@@ -1488,6 +1490,7 @@ function switchTab(name, btn) {{
   if (name === 'recorder') rcdLoad();
   if (name === 'backup') bkpLoad();
   if (name === 'node') nodeLoad();
+  if (name === 'wurlitzer') wzLoad();
 }}
 """
     iptv_script = f"""
@@ -3590,7 +3593,7 @@ function testRxAlerts() {{
             + IPTV_CATALOG_STATUS_JS + iptv_script + fmt_script + "loadIptv();</script>"
         )
     else:
-        body += script + recorder_ui.SETTINGS_JS + backup_ui.SETTINGS_JS + node_ui.SETTINGS_JS
+        body += script + recorder_ui.SETTINGS_JS + backup_ui.SETTINGS_JS + node_ui.SETTINGS_JS + wurlitzer_settings.JS
     return html_page("Media Management" if iptv_mode else "Settings", body,
                      css + IPTV_WORKSPACE_CSS + iptv_accesses_ui.CSS if iptv_mode else css)
 
