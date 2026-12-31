@@ -1,6 +1,7 @@
 """One shared IPTV catalogue for several nodes and the synced VOD selection (v11.0)."""
 import http.server as http_server
 import json
+import sqlite3
 import threading
 from contextlib import closing
 
@@ -139,6 +140,59 @@ def search(q="", kind="movies"):
 
 def names(answer):
     return [item["name"] for item in answer[0]["items"]]
+
+
+def test_wurlitzer_search_orders_and_filters_before_pagination(sites):
+    rows = [
+        ("movies", "1", "Other Film", "", "", "mp4"),
+        ("series", "2", "DE - Film Serie", "", "", ""),
+        ("movies", "3", "4K-DE - Film", "", "", "mp4"),
+        ("movies", "4", "4K-DE - Film sample", "", "", "mp4"),
+    ]
+    fill(rows)
+    prefixes = ["4K-DE -", "DE -"]
+    first = iptv_catalog.search_vod(["p1"], "film", prefixes, ["SAMPLE"], 1, 0)
+    second = iptv_catalog.search_vod(["p1"], "film", prefixes, ["SAMPLE"], 1, 1)
+    assert first["items"][0]["id"] == "3" and first["more"]
+    assert second["items"][0]["id"] == "2" and second["more"]
+    assert iptv_catalog.search_vod(["p1"], "film", prefixes, ["sample"], 1, 2)["items"][0]["id"] == "1"
+
+
+def test_wurlitzer_search_queries_central_owner(sites):
+    server = sites()
+    configure("both", peers=[server], catalog_owner="vm")
+    answer = iptv_catalog.search_vod(["p1"], "film", ["DE -"], [], 50, 0)
+    assert [item["name"] for item in answer["items"]] == ["Ein Film", "Zweiter Film"]
+    assert any("wurlitzer_search" in request for request in server.requests)
+
+
+def test_wurlitzer_search_without_preferred_prefixes(sites):
+    fill()
+    answer = iptv_catalog.search_vod(["p1"], "film", [], [], 50, 0)
+    assert [item["name"] for item in answer["items"]] == ["Ein Film", "Zweiter Film"]
+
+
+def test_wurlitzer_search_reports_pagination_limit(sites):
+    rows = [("movies", str(i), f"Film {i:05d}", "", "", "mp4") for i in range(10002)]
+    fill(rows)
+    answer = iptv_catalog.search_vod(["p1"], "film", [], [], 1, 10000)
+    assert len(answer["items"]) == 1
+    assert answer["truncated"] and not answer["more"]
+
+
+def test_wurlitzer_search_times_out_without_partial_results(sites, monkeypatch):
+    rows = [("movies", str(i), f"Film {i}", "", "", "mp4") for i in range(500)]
+    fill(rows)
+    monkeypatch.setattr(iptv_catalog, "VOD_SEARCH_TIMEOUT", -1)
+    with pytest.raises(sqlite3.OperationalError, match="interrupted"):
+        iptv_catalog.search_vod(["p1"], "film", [], [], 30, 0)
+
+
+@pytest.mark.parametrize("query,limit,offset", [("", 50, 0), ("film", 51, 0),
+                                               ("film", 50, -1), ("x" * 101, 50, 0)])
+def test_wurlitzer_search_rejects_unbounded_inputs(sites, query, limit, offset):
+    with pytest.raises(ValueError):
+        iptv_catalog.search_vod(["p1"], query, [], [], limit, offset)
 
 
 def test_single_node_asks_nobody(sites, monkeypatch):

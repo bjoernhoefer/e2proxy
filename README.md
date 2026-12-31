@@ -23,6 +23,7 @@ Pure-stdlib Python package, runs in Docker on a Raspberry Pi, manages SAT receiv
 - **Bilingual UI** — English/German with browser language auto-detection
 - **IPTV account setup** — store an Xtream Codes server URL, username, password and optional expiry; dated renewals and duplicate search keep selections; test authentication without starting a stream
 - **IPTV VOD for Plex** — choose movies, full series, seasons or individual episodes; Plex sees them as real `.mkv`/`.mp4` files via an rclone HTTP mount of `/iptv/plexfs/`, streamed on demand through e2proxy (no local copies)
+- **Wurlitzer** — a separate, LAN-only search and preview page for adding IPTV movies and series to the shared Jellyfin selection
 - **Dark/Light Theme** — Switchable in settings
 
 ## Quick Start
@@ -757,6 +758,54 @@ connection. A 429 with an explicit message is returned when a different
 transponder needs another tuner and none is free.
 The Vienna-to-Azure path still needs roughly **5–8
 Mbit/s upload for each HD channel**, despite the lower CPU use and latency.
+
+### Wurlitzer: IPTV search for Jellyfin
+
+On `iptv` and `both` nodes Wurlitzer starts by default on port **8890**. Open
+`http://<private-IP>:8890/` from a trusted IPv4 LAN, and use **Settings →
+Wurlitzer** to disable it, change the port, choose providers, set ordered
+preferred title prefixes and exclude text. A port conflict is shown in the
+service status; e2proxy itself continues running. Changes to the port or
+enabled state restart only this listener. SAT-only nodes do not start it.
+The listener accepts direct private IPv4 or loopback connections with a
+private IP/localhost in the Host header; forwarded requests and cross-site
+browser requests are rejected.
+
+**There is no login. Anyone on the trusted LAN who can reach the port can
+search, preview and change the shared selection. Do not expose this port via
+Cloudflare Tunnel or the internet.** The listener does not expose e2proxy's
+administration API, but this is not a substitute for authentication. Future
+Cloudflare Access integration must validate access at the origin or tunnel and
+prevent origin bypass; a tunnel alone does not provide this protection.
+User mapping, per-user providers and private Jellyfin libraries are not yet
+implemented.
+
+Search starts only when a query is submitted. Results combine movies and
+series from the imported catalogues; the default preferred prefixes are
+`4K-DE -` then `DE -`. Exclusions match text case-insensitively. A series can
+be added in full or by season without removing existing selections. Preview
+uses the existing provider connection limit and browser-supported formats;
+after at least one second of playback the current preview counts as viewed
+for this browser session. Adding without it asks for confirmation. A preview
+of one episode does not verify every episode.
+
+**Manage shared selection** lists selected movies and series from the providers
+enabled for Wurlitzer. Removing a title requires confirmation and removes the
+shared selection for all users, including its Plex and Jellyfin exports; it is
+not a per-user removal. Individual season and episode selections can still be
+edited in the IPTV management page. The Wurlitzer list is paginated and shows
+the first 10,020 titles; use IPTV management for additional titles.
+
+The selection is stored even if Jellyfin is unavailable. Actual import requires
+an enabled Xtream gateway, the relevant VOD category selected in the Jellyfin
+plugin and configured Jellyfin auto-sync (see below). The existing sync
+coalesces changes for approximately 30 seconds; the page reports the latest
+operation without claiming that the particular title is already visible.
+If the plugin task fails, check Jellyfin and retry the selection or use **Sync
+now** in IPTV settings. Recent Wurlitzer activity appears in its settings and
+the normal rotated application logs without search terms or credentials.
+For central catalogues the owner must also support Wurlitzer searches; an older
+or unavailable owner is not silently replaced by the local partial catalogue.
 
 ### Xtream gateway for Jellyfin
 

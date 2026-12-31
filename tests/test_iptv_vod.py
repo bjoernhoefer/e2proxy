@@ -94,6 +94,62 @@ def test_vod_folder_management_and_assignment(server, provider):
     assert iptv_vod.get_vod_snapshot(pid)["movies"][0]["folder_ids"] == ["movies"]
 
 
+def test_additive_series_selection_preserves_existing_rules(server, provider):
+    from e2proxy import iptv_vod
+
+    pid = provider["id"]
+    url = server + "/api/iptv/plex/series"
+    base = {"provider_id": pid, "id": "7", "mode": "custom"}
+    assert http_request(url, "POST", {**base, "seasons": [1], "episodes": ["102"]})[0] == 200
+    assert http_request(url, "POST", {**base, "seasons": [2], "additive": True})[0] == 200
+    with iptv_vod._db() as db:
+        mode, seasons, episodes = db.execute(
+            "SELECT mode,seasons,episodes FROM series_rules WHERE provider=? AND series_id='7'", (pid,)
+        ).fetchone()
+    assert mode == "custom"
+    assert json.loads(seasons) == [1, 2]
+    assert json.loads(episodes) == ["102"]
+    assert http_request(url, "POST", {**base, "mode": "all"})[0] == 200
+    assert http_request(url, "POST", {**base, "seasons": [1], "additive": True})[0] == 200
+    with iptv_vod._db() as db:
+        assert db.execute("SELECT mode FROM series_rules WHERE provider=? AND series_id='7'",
+                          (pid,)).fetchone()[0] == "all"
+
+
+def test_additive_series_selection_keeps_concurrent_seasons(server, provider):
+    from concurrent.futures import ThreadPoolExecutor
+    from e2proxy import iptv_vod
+
+    pid = provider["id"]
+    url = server + "/api/iptv/plex/series"
+    def add(season):
+        return http_request(url, "POST", {"provider_id": pid, "id": "7", "mode": "custom",
+                                          "seasons": [season], "additive": True})[0]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(add, [1, 2])) == [200, 200]
+    with iptv_vod._db() as db:
+        row = db.execute("SELECT seasons FROM series_rules WHERE provider=? AND series_id='7'",
+                         (pid,)).fetchone()
+    assert json.loads(row[0]) == [1, 2]
+
+
+def test_additive_selection_keeps_episodes_missing_from_provider_response(server, provider, monkeypatch):
+    from e2proxy import iptv_vod
+
+    pid = provider["id"]
+    url = server + "/api/iptv/plex/series"
+    base = {"provider_id": pid, "id": "7", "mode": "custom"}
+    assert http_request(url, "POST", {**base, "seasons": [1]})[0] == 200
+    load = iptv_vod._load_series
+    def only_second_season(provider, series_id):
+        details = load(provider, series_id)
+        details["episodes"] = [ep for ep in details["episodes"] if ep["season"] == 2]
+        return details
+    monkeypatch.setattr(iptv_vod, "_load_series", only_second_season)
+    assert http_request(url, "POST", {**base, "seasons": [2], "additive": True})[0] == 200
+    assert {episode["id"] for episode in iptv_vod.get_vod_snapshot(pid)["episodes"]} >= {"101", "102"}
+
+
 def test_hourly_xtream_refresh_only_dedicated_selected_series(monkeypatch, iptv_store):
     from e2proxy import iptv_vod, xtream_config
     with iptv_vod._db() as db, db:

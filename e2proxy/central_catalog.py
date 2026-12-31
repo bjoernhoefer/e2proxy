@@ -268,6 +268,17 @@ def _channels(args):
                                     limit, offset)
 
 
+def _wurlitzer_search(args):
+    from e2proxy import iptv_catalog
+
+    providers = _strings(args.get("providers"))
+    known = {provider["id"] for provider in iptv.get_providers()}
+    if any(provider not in known for provider in providers):
+        raise ValueError("Unknown provider")
+    return iptv_catalog.search_vod(providers, args.get("q"), args.get("prefixes"),
+                                   args.get("excluded"), args.get("limit"), args.get("offset"))
+
+
 def _page_ops():
     """Web handlers a client forwards unchanged: op → (handler, HTTP method)."""
     from e2proxy import iptv_catalog as catalog
@@ -278,7 +289,8 @@ def _page_ops():
             "update": (catalog.update_catalogue, "POST")}
 
 
-_LOOKUPS = {"items": _items, "overview": _overview, "match": _match, "channels": _channels}
+_LOOKUPS = {"items": _items, "overview": _overview, "match": _match, "channels": _channels,
+            "wurlitzer_search": _wurlitzer_search}
 _NEEDS = {"bouquets": "live", "bouquet": "live"}
 
 

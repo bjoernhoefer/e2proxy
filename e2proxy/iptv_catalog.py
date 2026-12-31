@@ -34,6 +34,7 @@ MAX_EPG_DOWNLOAD = 256 * 1024 * 1024
 EPG_KEEP_PAST = 12 * 3600
 EPG_SHARED_ID_NAMES = 32   # more distinct channel names per id = provider placeholder
 EPG_MAX_AGE = 20 * 3600
+VOD_SEARCH_TIMEOUT = 3.0
 KINDS = {"live": ("get_live_streams", "stream_id"),
          "movies": ("get_vod_streams", "stream_id"),
          "series": ("get_series", "series_id")}
@@ -233,6 +234,60 @@ def search_live(provider_ids, query, limit, offset):
             WHERE kind='live' AND provider IN ({placeholders}) AND search LIKE ? ESCAPE '\\'
             ORDER BY search,provider,item_id LIMIT ? OFFSET ?""",
                                                 (*provider_ids, "%" + search + "%", limit, offset))]
+
+
+def search_vod(provider_ids, query, prefixes, excluded, limit, offset):
+    """Search movies and series together, applying ordering before pagination."""
+    if (not isinstance(provider_ids, list) or len(provider_ids) > 64 or
+            any(not isinstance(p, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", p)
+                for p in provider_ids) or
+            not isinstance(query, str) or not query.strip() or len(query) > 100 or
+            not all(isinstance(items, list) and len(items) <= 20 and all(
+                isinstance(item, str) and 0 < len(item) <= 100 for item in items)
+                for items in (prefixes, excluded)) or
+            type(limit) is not int or not 1 <= limit <= 50 or
+            type(offset) is not int or not 0 <= offset <= 10000):
+        raise ValueError("Invalid catalogue search")
+    if not provider_ids:
+        return {"items": [], "more": False}
+    try:
+        remote = central_catalog.call("wurlitzer_search", {
+            "providers": provider_ids, "q": query, "prefixes": prefixes, "excluded": excluded,
+            "limit": limit, "offset": offset,
+        })
+    except central_catalog.CentralError as error:
+        if error.reason == "central_failed" and error.status == 400:
+            raise central_catalog.CentralError(
+                "central_search_unavailable", error.peer_id,
+                "Combined search was refused; check the catalogue node's version and providers", 503
+            ) from None
+        raise
+    if remote is not None:
+        return remote
+    placeholders = ",".join("?" for _ in provider_ids)
+    escaped = _normalize(query.strip()).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    rank = "CASE " + " ".join(
+        f"WHEN substr(search,1,?)=? THEN {index}" for index in range(len(prefixes))
+    ) + f" ELSE {len(prefixes)} END" if prefixes else "CASE WHEN 1 THEN 0 END"
+    exclusion = "".join(" AND instr(search,?)=0" for _ in excluded)
+    prefix_args = []
+    for prefix in prefixes:
+        normalized = _normalize(prefix)
+        prefix_args.extend((len(normalized), normalized))
+    with closing(_db()) as db:
+        deadline = time.monotonic() + VOD_SEARCH_TIMEOUT
+        db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        rows = db.execute(f"""SELECT provider,kind,item_id,name,category,extension FROM items
+            WHERE provider IN ({placeholders}) AND kind IN ('movies','series')
+              AND search LIKE ? ESCAPE '\\' {exclusion}
+            ORDER BY {rank},search,provider,kind,item_id LIMIT ? OFFSET ?""",
+                          (*provider_ids, "%" + escaped + "%",
+                           *(_normalize(word) for word in excluded), *prefix_args,
+                           limit + 1, offset)).fetchall()
+    has_more = len(rows) > limit
+    truncated = has_more and offset + limit > 10000
+    return {"items": [dict(zip(("provider_id", "kind", "id", "name", "category", "extension"), row))
+                      for row in rows[:limit]], "more": has_more and not truncated, "truncated": truncated}
 
 
 def _normalize(value):

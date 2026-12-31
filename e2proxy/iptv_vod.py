@@ -518,6 +518,34 @@ def get_state(req):
     }
 
 
+def selected_titles(provider_ids, offset=0, limit=30):
+    """Return a bounded page of selected titles for the supplied providers."""
+    if not 0 <= offset <= 10000 or not 1 <= limit <= 100:
+        raise ValueError("Invalid selection page")
+    if not provider_ids:
+        return {"items": [], "more": False, "truncated": False}
+    placeholders = ",".join("?" for _ in provider_ids)
+    with closing(_db()) as db:
+        rows = db.execute(f"""
+            SELECT provider, item_id, name, kind, mode, seasons FROM (
+                SELECT m.provider, m.item_id, COALESCE(d.name,m.name) AS name,
+                       'movies' AS kind, '' AS mode, '[]' AS seasons
+                FROM movies m {_MOVIE_NAME_JOIN}
+                UNION ALL
+                SELECT s.provider, s.series_id, COALESCE(d.name,s.name),
+                       'series', s.mode, s.seasons
+                FROM series_rules s {_SERIES_NAME_JOIN}
+            ) WHERE provider IN ({placeholders})
+            ORDER BY name COLLATE NOCASE, provider, kind, item_id
+            LIMIT ? OFFSET ?""", (*provider_ids, limit + 1, offset)).fetchall()
+    items = [{"provider_id": provider, "id": item, "name": name, "kind": kind,
+              "mode": mode, "seasons": json.loads(seasons)}
+             for provider, item, name, kind, mode, seasons in rows[:limit]]
+    more = len(rows) > limit
+    return {"items": items, "more": more and offset + limit <= 10000,
+            "truncated": more and offset + limit > 10000}
+
+
 @extensions.route("POST", "/api/iptv/plex/settings")
 def save_settings(req):
     global _max_streams
@@ -662,7 +690,9 @@ def save_display_name(req):
 def select_series(req):
     provider_id, series_id = req.data.get("provider_id"), req.data.get("id")
     mode, selected = req.data.get("mode"), req.data.get("selected", True)
+    additive = req.data.get("additive", False)
     if (not _id(provider_id) or not _id(series_id) or not isinstance(selected, bool) or
+            type(additive) is not bool or (additive and not selected) or
             (selected and mode not in ("all", "custom"))):
         return {"ok": False, "error": "Invalid series selection"}, 400
     provider = iptv.get_provider(provider_id)
@@ -706,9 +736,22 @@ def select_series(req):
                 any(not _id(v) or v not in all_episodes for v in episode_ids) or
                 len(set(episode_ids)) != len(episode_ids)):
             return {"ok": False, "error": "Invalid season or episode selection"}, 400
-        chosen = [episode for episode in details["episodes"]
-                  if mode == "all" or episode["season"] in seasons or episode["id"] in episode_ids]
         with closing(_db()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if additive:
+                rule = db.execute(
+                    "SELECT mode,seasons,episodes FROM series_rules WHERE provider=? AND series_id=?",
+                    (provider_id, series_id),
+                ).fetchone()
+                if rule and rule[0] == "all":
+                    mode = "all"
+                elif rule and mode != "all":
+                    seasons = sorted(set(seasons) | set(json.loads(rule[1])))
+                    episode_ids = sorted(set(episode_ids) | set(json.loads(rule[2])))
+            if mode == "all":
+                seasons, episode_ids = [], []
+            chosen = [episode for episode in details["episodes"]
+                      if mode == "all" or episode["season"] in seasons or episode["id"] in episode_ids]
             previous = {row[0] for row in db.execute(
                 "SELECT episode_id FROM episodes WHERE provider=? AND series_id=?",
                 (provider_id, series_id))}
@@ -720,8 +763,9 @@ def select_series(req):
                   SELECT 1 FROM vod_memberships a JOIN vod_folders f ON f.id=a.folder_id
                   WHERE f.kind='series' AND a.provider=? AND a.item_id=?)""",
                        (provider_id, series_id, provider_id, series_id))
-            db.execute("DELETE FROM episodes WHERE provider=? AND series_id=?",
-                       (provider_id, series_id))
+            if not additive:
+                db.execute("DELETE FROM episodes WHERE provider=? AND series_id=?",
+                           (provider_id, series_id))
             for episode in chosen:
                 if episode["extension"]:
                     if episode["id"] not in previous:
