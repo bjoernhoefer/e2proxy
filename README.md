@@ -796,6 +796,9 @@ Series results and **Manage shared selection** have an arrow disclosure with
 Episodes appear as lists inside expandable seasons, not dropdowns: each search
 episode has **Preview** and **Add episode**, each managed episode has **Remove
 episode**. Long seasons reveal 50 more episodes per click.
+CI explicitly runs the desktop/touch removal and phone-list pagination browser
+regressions after installing Playwright, so they cannot be skipped merely because
+the earlier general pytest step runs before that installation.
 Management lists selected movies and series from the enabled providers. Expand
 a series and then a season to remove one episode, that season, or the whole
 series. Each confirmation names the scope and warns that the change affects
