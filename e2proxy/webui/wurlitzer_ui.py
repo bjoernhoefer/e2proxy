@@ -92,12 +92,12 @@ dialog::backdrop{background:#000b}dialog h2{font-size:18px;overflow-wrap:anywher
     if(run===syncGeneration)status.textContent=tr('Gespeichert. Noch kein Ergebnis des Jellyfin-Abgleichs bestätigt.',
                                                 'Saved. No Jellyfin sync result has been confirmed yet.');
   }
-  async function add(item, mode, seasons, episode) {
+  async function add(item, mode, seasons, episode, episodeIds) {
     const key=item.provider_id+':'+item.kind+':'+item.id+(episode?':'+episode.id:'');
     if(!seen.has(key) && !window.confirm(tr('Du hast die Vorschau nicht angesehen. Trotzdem hinzufügen?',
       'You have not watched the preview. Add anyway?'))) return;
     const payload={provider_id:item.provider_id,id:item.id,kind:item.kind};
-    if(item.kind==='series'){payload.mode=mode;payload.seasons=seasons;}
+    if(item.kind==='series'){payload.mode=mode;payload.seasons=seasons;payload.episodes=episodeIds||[];}
     try {
       const data=await request('/api/add',{method:'POST',headers:{'Content-Type':'application/json','X-Wurlitzer':'1'},body:JSON.stringify(payload)});
       syncFeedback(data);
@@ -166,7 +166,7 @@ dialog::backdrop{background:#000b}dialog h2{font-size:18px;overflow-wrap:anywher
         if(details.childElementCount){details.replaceChildren();return;}
         try {
           const d=await request('/api/series?'+new URLSearchParams({provider:item.provider_id,id:item.id}));
-          const label=document.createElement('label');label.textContent=tr('Folge für die Vorschau','Episode to preview');
+          const label=document.createElement('label');label.textContent=tr('Folge für Vorschau oder Auswahl','Episode to preview or select');
           const episodes=document.createElement('select'), options=[];
           for(const season of d.seasons) for(const ep of season.episodes) if(ep.extension){
             const option=document.createElement('option');option.value=String(options.length);
@@ -175,6 +175,15 @@ dialog::backdrop{background:#000b}dialog h2{font-size:18px;overflow-wrap:anywher
           label.append(episodes);details.append(label);
           const preview=button(tr('Vorschau','Preview'),()=>{if(options.length)play(item,options[Number(episodes.value)]);});
           preview.disabled=!options.length;details.append(preview);
+          const addEpisode=button(tr('Gewählte Folge hinzufügen','Add selected episode'),()=>{
+            const episode=options[Number(episodes.value)];
+            if(episode)add(item,'custom',[],episode,[episode.id]);
+          });
+          addEpisode.disabled=!options.length;details.append(addEpisode);
+          const hint=document.createElement('p');hint.className='message';
+          hint.textContent=tr('Ganze Serien und gewählte Staffeln enthalten auch zukünftige Folgen. Bereits ausgewählte Titel bleiben erhalten.',
+            'Whole series and selected seasons include future episodes. Existing selections are kept.');
+          details.append(hint);
           const seasonBoxes=[];
           for(const season of d.seasons){
             const l=document.createElement('label'), check=document.createElement('input');check.type='checkbox';
