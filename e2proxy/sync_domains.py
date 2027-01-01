@@ -786,6 +786,161 @@ def vod_exclusions_join(_key, local, remote):
     return (merged, local != remote) if _valid_exclusions(merged) else None
 
 
+def wz_users_export():
+    from e2proxy import wurlitzer_users
+    return {user["id"]: wurlitzer_users.shared(user) for user in wurlitzer_users.users()}
+
+
+def wz_users_apply(changes, _fetch=None):
+    from e2proxy import wurlitzer_users
+    return wurlitzer_users.apply_shared(changes)
+
+
+def wz_users_merge(_user_id, winner, loser):
+    """A removed or deactivated login must not come back through a concurrent edit."""
+    if winner is None or loser is None:
+        return None
+    return {**winner, "active": winner["active"] and loser["active"],
+            "epoch": max(winner["epoch"], loser["epoch"])}
+
+
+def _per_user_export(export):
+    """The same items as the shared selection, per Wurlitzer user: ``<user id>/<item>``."""
+    from e2proxy import wurlitzer_users
+
+    def run():
+        result = {}
+        for user in wurlitzer_users.users():
+            with wurlitzer_users.use(user):
+                result.update({f"{user['id']}/{key}": value for key, value in export().items()})
+        return result
+    return run
+
+
+def _per_user_apply(apply):
+    from e2proxy import wurlitzer_users
+
+    def run(changes, _fetch=None):
+        known = {user["id"]: user for user in wurlitzer_users.users()}
+        grouped, failed = {}, []
+        for item_id, value in changes.items():
+            user_id, _, key = item_id.partition("/")
+            if user_id in known:
+                grouped.setdefault(user_id, {})[key] = value
+            elif value is not None:
+                failed.append(item_id)  # retried once the user is here (or removed there)
+        for user_id, subset in grouped.items():
+            with wurlitzer_users.use(known[user_id]):
+                failed += [f"{user_id}/{key}" for key in apply(subset)]
+        return failed
+    return run
+
+
+# A user's series rule is shared element by element (every chosen or excluded season and
+# episode is its own item), so concurrent additions and removals on two nodes never
+# overwrite each other. Only the series itself and its mode travel in ``wz_vod``.
+_RULE_LISTS = ("pick-season", "pick-episode", "skip-season", "skip-episode")
+_NO_PICKS = {"seasons": [], "episodes": []}
+
+
+def _wz_vod_export():
+    return {key: {k: v for k, v in value.items() if k not in _NO_PICKS} if key.startswith("series/")
+            else value for key, value in vod_export().items()}
+
+
+def _wz_vod_apply(changes, _fetch=None):
+    from e2proxy import iptv_vod
+    complete = {}
+    with closing(iptv_vod._db()) as db:
+        for key, value in changes.items():
+            if key.startswith("series/") and isinstance(value, dict):
+                rule = db.execute("SELECT seasons,episodes FROM series_rules WHERE provider=? AND series_id=?",
+                                  tuple(key.split("/", 2)[1:])).fetchone()
+                value = {**value, **({"seasons": json.loads(rule[0]), "episodes": json.loads(rule[1])}
+                                     if rule else _NO_PICKS)}
+            complete[key] = value
+    return vod_apply(complete)
+
+
+def wz_vod_join(item_id, local, remote):
+    key = item_id.partition("/")[2]
+    if not key.startswith("series/"):
+        return vod_join(key, local, remote)
+    joined = vod_join(key, {**local, **_NO_PICKS}, {**remote, **_NO_PICKS})
+    return joined and ({k: v for k, v in joined[0].items() if k not in _NO_PICKS}, joined[1])
+
+
+def wz_vod_merge(item_id, winner, loser):
+    """"All episodes" must survive a concurrent change of the same series entry."""
+    if winner and loser and item_id.split("/")[1] == "series" and "all" in (winner["mode"], loser["mode"]):
+        return {**winner, "mode": "all"}
+    return NotImplemented
+
+
+def _wz_rules_export():
+    from e2proxy import iptv_vod
+    items = {}
+    with closing(iptv_vod._db()) as db:
+        db.execute("BEGIN")
+        for lists, rows in (
+                (_RULE_LISTS[:2], db.execute("SELECT provider,series_id,seasons,episodes FROM series_rules")),
+                (_RULE_LISTS[2:], db.execute("SELECT * FROM series_exclusions"))):
+            for provider, series, *values in rows.fetchall():
+                for name, value in zip(lists, values):
+                    items.update({f"{provider}/{series}/{name}/{entry}": True for entry in json.loads(value)})
+    return items
+
+
+def _wz_rules_apply(changes, _fetch=None):
+    from e2proxy import iptv_vod
+    failed, grouped, reload = [], {}, []
+    for key, value in changes.items():
+        provider, series, name, entry = (key.split("/") + [""] * 4)[:4]
+        if name.endswith("season"):
+            entry = int(entry) if entry.isdigit() and int(entry) <= 999 else None
+        elif not _PROVIDER_ID.fullmatch(entry):
+            entry = None
+        if (entry is None or name not in _RULE_LISTS or value not in (True, None)
+                or not _PROVIDER_ID.fullmatch(provider) or not _PROVIDER_ID.fullmatch(series)):
+            failed.append(key)
+        else:
+            grouped.setdefault((provider, series), []).append((key, name, entry, value))
+    try:
+        with closing(iptv_vod._db()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            for (provider, series), elements in grouped.items():
+                rule = db.execute("SELECT seasons,episodes FROM series_rules WHERE provider=? AND series_id=?",
+                                  (provider, series)).fetchone()
+                lists = dict(zip(_RULE_LISTS, [set(json.loads(v)) for v in rule or ("[]", "[]")] +
+                                 list(iptv_vod.series_exclusions(db, provider, series))))
+                for key, name, entry, value in elements:
+                    if value and not rule and name.startswith("pick"):
+                        failed.append(key)  # retried in case the series itself arrives later
+                    elif value:
+                        lists[name].add(entry)
+                    else:
+                        lists[name].discard(entry)
+                if any(len(lists[name]) > (1000 if name.endswith("season") else iptv_vod.MAX_EPISODES)
+                       for name in _RULE_LISTS):
+                    failed += [element[0] for element in elements]
+                    continue
+                picks = [iptv_vod._json_text(sorted(lists[name])) for name in _RULE_LISTS[:2]]
+                if rule:
+                    db.execute("UPDATE series_rules SET seasons=?,episodes=? WHERE provider=? AND series_id=?",
+                               (*picks, provider, series))
+                    reload.append((provider, series))
+                iptv_vod.store_series_exclusions(db, provider, series,
+                                                 lists["skip-season"], lists["skip-episode"])
+    except (OSError, sqlite3.Error) as error:
+        log.error("Synced series rules could not be saved: %s", type(error).__name__)
+        return list(changes)
+    if grouped:
+        iptv_vod._selection_changed()
+    if reload:
+        iptv_vod.load_synced_series(reload)
+    return failed
+
+
 def default_domains():
     """Domains in apply order (bouquets before favorites: memberships need the bouquets)."""
     return [
@@ -798,5 +953,12 @@ def default_domains():
         Domain("vod", vod_export, vod_apply, roles=IPTV_ROLES, join=vod_join),
         Domain("vod_exclusions", vod_exclusions_export, vod_exclusions_apply,
                roles=IPTV_ROLES, join=vod_exclusions_join),
+        # Wurlitzer users before their lists: a new user's items need the login first.
+        Domain("wz_users", wz_users_export, wz_users_apply, roles=IPTV_ROLES, secret=True,
+               merge=wz_users_merge),
+        Domain("wz_vod", _per_user_export(_wz_vod_export), _per_user_apply(_wz_vod_apply),
+               roles=IPTV_ROLES, join=wz_vod_join, merge=wz_vod_merge),
+        Domain("wz_vod_rules", _per_user_export(_wz_rules_export), _per_user_apply(_wz_rules_apply),
+               roles=IPTV_ROLES),
         Domain("xtream", xtream_export, xtream_apply, roles=IPTV_ROLES, secret=True),
     ]

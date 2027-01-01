@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from e2proxy import extensions, iptv, iptv_catalog, node, wurlitzer
+from e2proxy import extensions, iptv, iptv_catalog, node, wurlitzer, wurlitzer_users
 
 
 @pytest.fixture
@@ -58,6 +58,37 @@ def test_rejects_forwarded_and_untrusted_hosts(listener):
     assert wurlitzer._host_allowed("127.0.0.1", 80)
     assert wurlitzer._same_origin("http://127.0.0.1", "127.0.0.1:80")
     assert not wurlitzer._same_origin("http://127.0.0.1.attacker.example", "127.0.0.1:80")
+
+
+def test_external_access_needs_the_switch_and_a_named_login(listener, monkeypatch):
+    monkeypatch.setattr(wurlitzer, "_failed_logins", type(wurlitzer._failed_logins)())
+    outside = {"Host": "wurlitzer.example", "X-Forwarded-For": "203.0.113.7", "X-Forwarded-Proto": "https"}
+    post = {**outside, "Origin": "https://wurlitzer.example", "Content-Type": "application/json",
+            "X-Wurlitzer": "1"}
+
+    def login(name, headers=post):
+        return request(listener, "POST", "/api/login", json.dumps({"name": name}), headers)
+
+    wurlitzer_users.create("michael")
+    assert request(listener, "GET", "/", headers=outside)[0] == 403       # off by default
+    wurlitzer._write({"external": True}, wurlitzer._access_path())
+    assert request(listener, "GET", "/", headers=outside)[0] == 200
+    assert request(listener, "GET", "/api/search?q=example", headers=outside)[0] == 401
+    assert login("michael", {**post, "Origin": "https://attacker.example"})[0] == 403
+    status, headers, _ = login("michael")
+    assert status == 200 and headers["Set-Cookie"].endswith("; Secure")
+    cookie = {"Cookie": headers["Set-Cookie"].split(";")[0]}
+    assert request(listener, "GET", "/api/search?q=example", headers={**outside, **cookie})[0] == 200
+
+    assert {login(f"guess{n}")[0] for n in range(wurlitzer._FAILED_LIMIT)} == {403}
+    assert login("michael")[0] == 429
+    local = {"Origin": f"http://127.0.0.1:{listener.server_port}", "Content-Type": "application/json",
+             "X-Wurlitzer": "1"}
+    status, headers, _ = login("michael", local)
+    assert status == 200 and "Secure" not in headers["Set-Cookie"]
+
+    wurlitzer_users.delete(wurlitzer_users.users()[0]["id"])
+    assert request(listener, "GET", "/", headers=outside)[0] == 403       # no users, nothing outside
 
 
 def test_unknown_episode_cannot_be_proxied(listener, monkeypatch):
@@ -567,11 +598,17 @@ def test_shared_selection_confirmation_in_browser(listener, monkeypatch, tmp_pat
 def test_settings_are_private_and_validated(listener, monkeypatch):
     monkeypatch.setattr(node, "has_iptv", lambda: False)
     request_data = extensions.Request("POST", "/api/wurlitzer/settings", {},
-                                      {**wurlitzer.DEFAULTS, "enabled": False}, "127.0.0.1",
+                                      {**wurlitzer.DEFAULTS, "enabled": False, "external": True}, "127.0.0.1",
                                       {"Content-Type": "application/json"})
     assert wurlitzer.save_settings_api(request_data)["ok"]
     assert not wurlitzer.settings()["enabled"]
+    assert wurlitzer.external_access()
+    assert "external" not in wurlitzer.settings()          # older versions must still read the file
     assert (listener.server_port != wurlitzer.settings()["port"])
+    request_data.data["external"] = "no"
+    assert wurlitzer.save_settings_api(request_data)[1] == 400
+    assert wurlitzer.external_access()
+    del request_data.data["external"]
     request_data.data["port"] = -1
     assert wurlitzer.save_settings_api(request_data)[1] == 400
     request_data.client_ip = "8.8.8.8"

@@ -10,7 +10,7 @@ from e2proxy.recordings import get_recordings_config
 from e2proxy.compression import get_compression_config
 from e2proxy.webui.base import html_page
 from e2proxy.recorder import ui as recorder_ui
-from e2proxy.webui import backup_ui, iptv_accesses_ui, node_ui, wurlitzer_settings
+from e2proxy.webui import backup_ui, iptv_accesses_ui, node_ui, wurlitzer_settings, wurlitzer_users_ui
 from e2proxy.webui.iptv_nav import IPTV_CATALOG_STATUS_JS, IPTV_WORKSPACE_CSS, iptv_nav
 import e2proxy.xtream_config  # noqa: F401  register gateway settings routes
 
@@ -325,6 +325,7 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
       <div class="flex"><button class="btn" onclick="newIptv()" data-i18n="iptv.add">Add provider</button></div>
       <div id="iptv-editor-home"></div>
     </div>
+{wurlitzer_users_ui.SOURCES_CARD}
     <div class="card">
       <div class="card-title" data-i18n="iptv.catalog">Provider catalogue</div>
       <p class="card-desc" data-i18n="iptv.catalog_hint">Import and search channels, movies and series. Manage selected Plex VOD media on the IPTV page.</p>
@@ -3589,7 +3590,8 @@ function testRxAlerts() {{
             '<button class="theme-toggle" id="theme-toggle-btn" onclick="toggleTheme()">☀</button></div></div>'
             + iptv_nav("settings") + '<div class="settings-wrap media-workspace-content">'
             + iptv_panel.replace('class="tab-panel"', 'class="tab-panel active"', 1)
-            + "</div>" + iptv_accesses_ui.I18N_PATCH + "<script>" + iptv_accesses_ui.JS
+            + "</div>" + iptv_accesses_ui.I18N_PATCH + wurlitzer_users_ui.I18N_PATCH + wurlitzer_users_ui.JS
+            + "<script>" + iptv_accesses_ui.JS
             + IPTV_CATALOG_STATUS_JS + iptv_script + fmt_script + "loadIptv();</script>"
         )
     else:

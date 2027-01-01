@@ -65,6 +65,9 @@ class Domain:
     # Both nodes joined with differing data: (item, local, remote) → (merged, something lost) or
     # None. Must be commutative, associative and idempotent so that all nodes converge.
     join: Callable[[str, dict, dict], tuple | None] | None = None
+    # Concurrent edits: (item, winner, loser) → merged value (None = delete), or
+    # NotImplemented to keep the winner. Must be commutative so both nodes converge.
+    merge: Callable[[str, dict | None, dict | None], object] | None = None
 
     def is_local(self, item_id):
         return bool(self.local and self.local(item_id))
@@ -391,6 +394,24 @@ class Engine:
                     continue
             # concurrent edits (or two nodes that both joined with differing data)
             vector = _merge_vectors(local["c"], incoming["c"])
+            if domain.merge and (local["h"] is None or item_id in values):
+                local_value = None if local["h"] is None else values[item_id]
+                remote_wins = _rank(incoming) > _rank(local)
+                winner, loser = (value, local_value) if remote_wins else (local_value, value)
+                merged = domain.merge(item_id, winner, loser)
+                if merged is not NotImplemented:
+                    best = max(local, incoming, key=_rank)
+                    entry = {"v": list(best["v"]), "c": vector,
+                             "h": None if merged is None else item_hash(merged)}
+                    if entry["h"] == local["h"]:
+                        items[item_id] = entry
+                    else:
+                        self._conflict(domain, item_id, loser=local, loser_value=local_value,
+                                       winner=incoming)
+                        changes[item_id], pending[item_id] = merged, entry
+                    stats["conflicts"] += 1
+                    dirty = True
+                    continue
             if _rank(incoming) > _rank(local):
                 self._conflict(domain, item_id, loser=local, loser_value=values.get(item_id),
                                winner=incoming)
