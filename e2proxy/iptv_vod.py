@@ -17,6 +17,7 @@ import socket
 import sqlite3
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -27,6 +28,8 @@ from e2proxy import central_catalog, extensions, iptv, iptv_backup, iptv_catalog
 from e2proxy.logs import log
 
 MAX_SERIES_INFO = 4 * 1024 * 1024
+SERIES_TIMEOUT = 12  # per provider server
+SERIES_BUDGET = 25  # all servers together, so a browser request cannot hang for minutes
 MAX_EPISODES = 5000
 MAX_EXPORT_FILES = 50000
 MAX_STREAMS_LIMIT = 8
@@ -381,22 +384,92 @@ def _series_catalog_name(provider_id, series_id):
     return row[0] if row else None
 
 
-def _load_series(provider, series_id):
-    query = urllib.parse.urlencode({
+def _fetch_series(provider, series_id):
+    """``get_series_info`` from the first provider server that delivers it."""
+    from e2proxy import iptv_servers
+
+    path = "/player_api.php?" + urllib.parse.urlencode({
         "username": provider["username"], "password": provider["password"],
         "action": "get_series_info", "series_id": series_id,
     })
-    request = urllib.request.Request(
-        provider["url"] + "/player_api.php?" + query,
-        headers={"User-Agent": "e2proxy"},
-    )
-    with urllib.request.build_opener(iptv.NoRedirect).open(request, timeout=12) as response:
-        raw = response.read(MAX_SERIES_INFO + 1)
-    if len(raw) > MAX_SERIES_INFO:
-        raise ValueError("series_info_too_large")
-    payload = json.loads(raw)
-    if not isinstance(payload, dict) or not isinstance(payload.get("episodes"), dict):
-        raise ValueError("invalid_series_info")
+    deadline = time.monotonic() + SERIES_BUDGET
+
+    def fetch(url):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("series_info_budget")
+        request = urllib.request.Request(url, headers={"User-Agent": "e2proxy"})
+        try:
+            with urllib.request.build_opener(iptv.NoRedirect).open(
+                    request, timeout=min(SERIES_TIMEOUT, remaining)) as response:
+                raw = response.read(MAX_SERIES_INFO + 1)
+        except urllib.error.HTTPError as error:
+            error.close()
+            raise
+        if len(raw) > MAX_SERIES_INFO:
+            raise ValueError("series_info_too_large")
+        payload = json.loads(raw)
+        if not isinstance(payload, dict) or not isinstance(payload.get("episodes"), dict):
+            raise ValueError("invalid_series_info")
+        return payload
+
+    return iptv_servers.open_with_failover(provider, path, fetch, remember_success=False)
+
+
+def _account_may_be_rejected(provider_id, error):
+    """The provider answered, but not with data: worth verifying the account."""
+    from e2proxy import iptv_route
+
+    if getattr(error, "status", None) == 429 or not (
+            getattr(error, "refused", False) or
+            isinstance(error, (urllib.error.HTTPError, ValueError))):
+        return False
+    try:
+        # A routed provider sees the exit site's address; asking from here proves nothing.
+        return not iptv_route.peer_of(provider_id)
+    except iptv_route.RouteError:
+        return False
+
+
+_REJECTIONS = {
+    "expired": "The IPTV provider reports this subscription as expired",
+    "banned": "The IPTV provider reports this account as banned",
+    "disabled": "The IPTV provider reports this account as disabled",
+    "credentials": "The IPTV provider rejects the account credentials",
+}
+
+
+def _series_failure(provider_id, error, message):
+    """Log a failed series request and name a verified account problem."""
+    from e2proxy import iptv_access
+
+    reason = ""
+    if _account_may_be_rejected(provider_id, error):
+        provider = iptv.get_provider(provider_id)
+        if provider:
+            reason = iptv_access.rejection(provider)
+    log.warning("IPTV series request failed provider=%s error=%s status=%s account=%s",
+                provider_id, type(error).__name__, getattr(error, "status", None) or "-",
+                reason or "-", extra={"component": "iptv"})
+    return {"ok": False, "error": _REJECTIONS.get(reason, message)}, 502
+
+
+def _load_series(provider, series_id):
+    try:
+        payload = _fetch_series(provider, series_id)
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        if not _account_may_be_rejected(provider.get("id"), error):
+            raise
+        from e2proxy import iptv_access
+
+        # Like playback: only a verified rejection switches early to a working renewal.
+        iptv_access.check(provider.get("id"))
+        current = iptv.get_provider(provider.get("id"))
+        if not current or all(current.get(key) == provider.get(key)
+                              for key in ("username", "password")):
+            raise
+        provider = current
+        payload = _fetch_series(provider, series_id)
     info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
     name = info.get("name")
     if not isinstance(name, str) or not name.strip():
@@ -746,10 +819,8 @@ def get_series(req):
         return error.response()
     try:
         return _series_response(provider_id, series_id, _load_series(provider, series_id))
-    except (OSError, ValueError, UnicodeError, sqlite3.Error) as error:
-        log.warning("IPTV series details failed provider=%s error=%s",
-                    provider_id, type(error).__name__, extra={"component": "iptv"})
-        return {"ok": False, "error": "Series details could not be loaded"}, 502
+    except (OSError, ValueError, UnicodeError, sqlite3.Error, http.client.HTTPException) as error:
+        return _series_failure(provider_id, error, "Series details could not be loaded")
 
 
 @extensions.route("POST", "/api/iptv/plex/movie")
@@ -947,10 +1018,8 @@ def select_series(req):
         _selection_changed()
         return {"ok": True, "selected_episodes": sum(bool(item["extension"]) for item in chosen),
                 "series": _series_response(provider_id, series_id, details)}
-    except (OSError, ValueError, UnicodeError, sqlite3.Error) as error:
-        log.warning("IPTV series selection failed provider=%s error=%s",
-                    provider_id, type(error).__name__, extra={"component": "iptv"})
-        return {"ok": False, "error": "Could not load or save series selection"}, 502
+    except (OSError, ValueError, UnicodeError, sqlite3.Error, http.client.HTTPException) as error:
+        return _series_failure(provider_id, error, "Could not load or save series selection")
 
 
 _MOVIE_NAME_JOIN = """LEFT JOIN display_names d

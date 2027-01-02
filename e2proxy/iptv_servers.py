@@ -78,11 +78,13 @@ def remember(provider_id, url):
         log.warning("IPTV server state could not be saved", extra={"component": "iptv"})
 
 
-def open_with_failover(provider, path, opener):
+def open_with_failover(provider, path, opener, remember_success=True):
     """Call ``opener(base_url + path)`` per server until one works.
 
     ``opener`` raises an exception with an optional ``status`` attribute on
-    failure; the last error is re-raised once every server was tried.
+    failure; the last error is re-raised once every server was tried. Metadata
+    requests pass ``remember_success=False``: a server answering the API may
+    still refuse streams, so they must not replace the remembered server.
     """
     last, refused = None, False
     for base in candidates(provider):
@@ -98,7 +100,8 @@ def open_with_failover(provider, path, opener):
             if status in NO_FAILOVER_STATUS:
                 break
             continue
-        remember(provider.get("id", ""), base)
+        if remember_success:
+            remember(provider.get("id", ""), base)
         return result
     if last is None:
         raise ValueError("IPTV provider has no server URL")

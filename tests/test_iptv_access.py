@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import urllib.error
+import urllib.request
 from contextlib import closing
 
 import pytest
@@ -391,3 +392,65 @@ def test_routed_provider_is_not_checked_from_here(data, monkeypatch):
     monkeypatch.setattr(iptv_route, "peer_of", lambda provider_id: "vm")
     iptv_access.check_planned()
     assert asked == []
+
+
+def series_api(monkeypatch, refused):
+    """Fake player_api: ``refused`` maps a URL part to an HTTP status or exception."""
+    catalogue("p1", ("series", "20", "Show"))
+    opened = []
+
+    class Opener:
+        def open(self, request, timeout):
+            opened.append(request.full_url.split("/player_api.php")[0] + "|" +
+                          ("new" if "username=new" in request.full_url else "old"))
+            for part, reply in refused.items():
+                if part in request.full_url:
+                    raise http_error(reply) if isinstance(reply, int) else reply
+            return io.BytesIO(json.dumps({"info": {"name": "Show"}, "episodes": {
+                "1": [{"id": 1, "episode_num": 1, "title": "Pilot"}]}}).encode())
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: Opener())
+    return opened
+
+
+def series_details():
+    result = iptv_vod.get_series(extensions.Request(
+        "GET", "/api/iptv/plex/series", {"provider": "p1", "id": "20"}, {}, "127.0.0.1"))
+    return result if isinstance(result, tuple) else (result, 200)
+
+
+def test_series_details_use_the_alternative_server_without_moving_playback(data, monkeypatch):
+    store(provider(jellyfin_url="http://backup.example"))
+    opened = series_api(monkeypatch, {"old.example": 403})
+    result, status = series_details()
+    assert status == 200 and result["seasons"][0]["episodes"][0]["name"] == "Pilot"
+    assert opened == ["http://old.example|old", "http://backup.example|old"]
+    assert iptv_servers.candidates(iptv.get_provider("p1"))[0] == "http://old.example"
+
+
+def test_series_details_continue_with_the_renewal_when_the_subscription_expired(data, monkeypatch):
+    store(provider(accesses=[access(5)]))
+    answers(monkeypatch, {"old": EXPIRED, "new": ACTIVE})
+    opened = series_api(monkeypatch, {"username=old": 403})
+    assert series_details()[1] == 200
+    assert opened == ["http://old.example|old", "http://new.example|new"]
+
+
+@pytest.mark.parametrize("reply, account, message", [
+    (403, EXPIRED, "The IPTV provider reports this subscription as expired"),
+    (401, REJECTED, "The IPTV provider rejects the account credentials"),
+    (403, ACTIVE, "Series details could not be loaded"),
+    (429, EXPIRED, "Series details could not be loaded"),
+    (TimeoutError(), EXPIRED, "Series details could not be loaded"),
+])
+def test_series_failure_names_only_a_verified_account_problem(data, monkeypatch, caplog, reply, account, message):
+    store(provider(accesses=[access(5)]))
+    asked = answers(monkeypatch, {"old": account, "new": TimeoutError()})
+    series_api(monkeypatch, {"": reply})
+    result, status = series_details()
+    assert (status, result["error"]) == (502, message)
+    if reply == 429 or isinstance(reply, Exception):
+        assert asked == []
+    else:
+        assert "status=%s" % reply in caplog.text
+    assert "secret" not in caplog.text and "old.example/player_api" not in caplog.text

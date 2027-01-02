@@ -1147,6 +1147,36 @@ def check_iptv_accesses():
             "access list incomplete or exposes a password"
 
 
+def check_iptv_series_details():
+    """Series details try every provider server and name a verified account problem."""
+    import urllib.error
+
+    from e2proxy import iptv, iptv_access, iptv_servers, iptv_vod
+
+    provider = {"id": "selftest-series", "url": "http://a.invalid", "urls": ["http://a.invalid"],
+                "jellyfin_url": "http://b.invalid", "username": "u", "password": "p"}
+
+    class Opener:
+        def open(self, request, timeout):
+            if request.full_url.startswith("http://a.invalid"):
+                raise urllib.error.HTTPError(request.full_url, 403, "no", {}, io.BytesIO())
+            return io.BytesIO(b'{"episodes": {}}')
+
+    saved = dict(iptv_servers._state)
+    with tempfile.TemporaryDirectory() as d, patch.object(iptv_servers, "DATA_DIR", d), \
+         patch("urllib.request.build_opener", return_value=Opener()):
+        iptv_servers._state.update(loaded=False, servers={})
+        assert iptv_vod._fetch_series(provider, "1") == {"episodes": {}}
+        assert iptv_servers.candidates(provider)[0] == "http://a.invalid", "metadata moved playback"
+        with patch.object(iptv_access, "rejection", return_value="expired"), \
+             patch.object(iptv, "get_provider", return_value=provider):
+            body, status = iptv_vod._series_failure(
+                "selftest-series", urllib.error.HTTPError("", 403, "no", {}, None), "generic")
+        assert status == 502 and "expired" in body["error"], body
+    iptv_servers._state.clear()
+    iptv_servers._state.update(saved)
+
+
 def check_iptv_duplicates():
     """Only one exact title is preselected; ambiguous titles stay the user's choice."""
     from contextlib import closing
@@ -1331,7 +1361,8 @@ def run_checks():
               ("backup", check_backup), ("node", check_node),
               ("sync", check_sync), ("peer-relay", check_peer_relay),
               ("iptv-route", check_iptv_route),
-              ("iptv-accesses", check_iptv_accesses), ("iptv-duplicates", check_iptv_duplicates), ("iptv-undo", check_iptv_undo),
+              ("iptv-accesses", check_iptv_accesses), ("iptv-series-details", check_iptv_series_details),
+              ("iptv-duplicates", check_iptv_duplicates), ("iptv-undo", check_iptv_undo),
               ("iptv-backup", check_iptv_backup),
               ("central-catalog", check_central_catalog), ("wurlitzer", check_wurlitzer)]
     failed = 0
