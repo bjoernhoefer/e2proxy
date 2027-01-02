@@ -14,7 +14,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
-from e2proxy import channel_media, epg, iptv, iptv_backup, iptv_catalog, iptv_route, iptv_vod
+from e2proxy import channel_media, epg, iptv, iptv_backup, iptv_catalog, iptv_route, iptv_vod, wurlitzer_users
 from e2proxy.config import get_config, get_proxy_host
 from e2proxy.favorites import exports_favorite, get_channel_folders, get_favorites, normalize_ref, source_refs
 from e2proxy.logs import log
@@ -320,10 +320,13 @@ def _select_category(items, category):
     return [item for item in items if not category or str(item["category_id"]) == category]
 
 
-def _query_api(handler, query, settings, username, password):
+def _query_api(handler, query, settings, username, password, user=None):
     action = query.get("action", "")
     if not action:
         handler.send_json(_account(settings, username, password))
+        return
+    if user and action in ("get_live_categories", "get_live_streams"):
+        handler.send_json([])  # user accounts carry only the personal VOD lists
         return
     provider = _provider(settings)
     if action in ("get_live_categories", "get_live_streams", "get_simple_data_table"):
@@ -434,13 +437,24 @@ def handle(handler, parsed):
         handler.end_headers()
         return True
     try:
-        authenticated = xtream_config.verify_credentials(username, password)
+        user = wurlitzer_users.gateway_user(username, password)
+        authenticated = bool(user) or xtream_config.verify_credentials(username, password)
     finally:
         _auth_slot.release()
     if not authenticated:
         handler.send_text("Unauthorized", 401)
         return True
     settings = xtream_config.get_settings()
+    if user:
+        # A Wurlitzer user's account: only the own selection, from the own provider, no live TV.
+        settings = {**settings, "provider_id": wurlitzer_users.provider_for(user)}
+    with wurlitzer_users.use(user):
+        _serve(handler, path, query, settings, username, password, filename if is_media else "",
+               kind if is_media else "", user)
+    return True
+
+
+def _serve(handler, path, query, settings, username, password, filename, kind, user):
     proxy_entry = None
     requires_snapshot = path != "/player_api.php" or bool(query.get("action"))
     if requires_snapshot and not _work_slot.acquire(timeout=3):
@@ -449,26 +463,31 @@ def handle(handler, parsed):
         handler.send_header("Content-Length", "0")
         handler.send_header("Connection", "close")
         handler.end_headers()
-        return True
+        return
     try:
         if path == "/player_api.php":
             if handler.command == "HEAD":
                 handler.send_text("Method not allowed", 405)
             else:
-                _query_api(handler, query, settings, username, password)
+                _query_api(handler, query, settings, username, password, user)
         elif path == "/xmltv.php":
-            _query_guide(handler, settings)
+            if user:
+                _send_xml(handler, '<?xml version="1.0" encoding="UTF-8"?><tv generator-info-name="e2proxy"></tv>')
+            else:
+                _query_guide(handler, settings)
         else:
             match = re.fullmatch(r"([0-9]{1,10})\.([A-Za-z0-9]{1,10})", filename)
             if not match:
                 handler.send_text("Invalid media identifier", 400)
-                return True
+                return
             provider = _provider(settings)
             # A redirect would bypass the exit site configured for this provider.
             def proxied(provider_id):
                 return settings.get("delivery") == "proxy" or bool(iptv_route.peer_of(provider_id))
 
-            if kind == "live":
+            if kind == "live" and user:
+                handler.send_text("Not found", 404)
+            elif kind == "live":
                 _, streams = _live_snapshot(provider)
                 stream = next((item for item in streams if item["stream_id"] == int(match[1])), None)
                 if stream:
@@ -535,7 +554,6 @@ def handle(handler, parsed):
             _work_slot.release()
     if proxy_entry is not None:
         _proxy_vod(handler, proxy_entry)
-    return True
 
 
 def _vod_entry(kind, item):

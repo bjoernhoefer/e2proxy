@@ -23,7 +23,7 @@ Pure-stdlib Python package, runs in Docker on a Raspberry Pi, manages SAT receiv
 - **Bilingual UI** — English/German with browser language auto-detection
 - **IPTV account setup** — store an Xtream Codes server URL, username, password and optional expiry; dated renewals and duplicate search keep selections; test authentication without starting a stream
 - **IPTV VOD for Plex** — choose movies, full series, seasons or individual episodes; Plex sees them as real `.mkv`/`.mp4` files via an rclone HTTP mount of `/iptv/plexfs/`, streamed on demand through e2proxy (no local copies)
-- **Wurlitzer** — a separate, LAN-only search and preview page for adding IPTV movies and series to the shared Jellyfin selection
+- **Wurlitzer** — a separate search and preview page (LAN-only unless external access is enabled) for adding IPTV movies and series to the shared selection, or per named user to personal Jellyfin libraries
 - **Dark/Light Theme** — Switchable in settings
 
 ## Quick Start
@@ -224,7 +224,7 @@ are configured. Switching it on or off takes effect immediately (no restart).
 | Shared | Local (never synced) |
 |--------|----------------------|
 | favorites (incl. order), favorite bouquets, transcode/device profiles + default device profile, custom logos (images + source URL) and logo aliases | receivers, default receiver, zap wait, `node.json`, proxy host/port, public logo URL, logging, recorder/recordings/compression incl. timers, Plex DVR token, TMDB/TVDB keys, Jellyfin auto-sync settings/key, caches, stats, backups |
-| **only to `iptv`/`both` peers:** IPTV providers (incl. passwords, copied exactly) and Xtream gateway settings (password hash) | VOD selections + display names (⚠️ not yet synced, see below) |
+| **only to `iptv`/`both` peers:** IPTV providers (incl. passwords, copied exactly), Xtream gateway settings (password hash), VOD selections, folders, display names and series exceptions, and since 12.0 Wurlitzer users with their own lists (see [Personal lists per user](#personal-lists-per-user-120)) | — |
 
 - **Local profiles:** profile names listed under *Local profiles* are neither sent nor overwritten.
 - **How it works:** every 30 s a node hashes its shared items; a changed item gets a new version
@@ -246,8 +246,7 @@ are configured. Switching it on or off takes effect immediately (no restart).
   written; a SAT node never receives provider credentials; secrets are never logged. The state file
   `/data/sync_state.json` (0600) is derivable and therefore not part of backups. Status and conflict
   log (`/api/node/sync/status`) answer only direct private-network clients.
-- ⚠️ OFFEN: VOD selections and display names live in a SQLite file bound to the local provider
-  catalogue and are not synced yet; memory/CPU of sync on the Pi is not yet measured.
+- ⚠️ OFFEN: memory/CPU of sync on the Pi is not yet measured.
 
 ### SAT relay and SAT EPG from peers (v9.6, opt-in)
 
@@ -768,17 +767,104 @@ preferred title prefixes and exclude text. A port conflict is shown in the
 service status; e2proxy itself continues running. Changes to the port or
 enabled state restart only this listener. SAT-only nodes do not start it.
 The listener accepts direct private IPv4 or loopback connections with a
-private IP/localhost in the Host header; forwarded requests and cross-site
-browser requests are rejected.
+private IP/localhost in the Host header; cross-site browser requests are
+rejected, and so is everything else unless **external access** is enabled.
 
-**There is no login. Anyone on the trusted LAN who can reach the port can
-search, preview and change the shared selection. Do not expose this port via
-Cloudflare Tunnel or the internet.** The listener does not expose e2proxy's
-administration API, but this is not a substitute for authentication. Future
-Cloudflare Access integration must validate access at the origin or tunnel and
-prevent origin bypass; a tunnel alone does not provide this protection.
-User mapping, per-user providers and private Jellyfin libraries are not yet
-implemented.
+**There is no password.** Anyone who can reach the port and types a user name
+can search, preview and change that user's list (without users: the shared
+selection, LAN only). The listener does not expose e2proxy's administration API.
+
+#### Access from outside (12.0)
+
+**Settings → Wurlitzer → Allow access from outside** (off by default) also
+serves public clients, reverse proxies and tunnels (forwarded headers, any host
+name, `https` origins). From outside:
+
+- sign-in is required, so without Wurlitzer users everything stays blocked;
+- after 20 failed sign-ins in 5 minutes outside sign-ins answer 429 (local
+  sign-in keeps working);
+- behind HTTPS (`X-Forwarded-Proto: https`) the cookie is marked `Secure`.
+
+The user name is then the **only** protection: anyone who knows or guesses it
+can use your IPTV account for previews and change that list. Use names that are
+hard to guess and HTTPS. The proxy must pass the original `Host` header
+through. Publish **only** port 8890, never 8888 (administration without any
+authentication). The tunnel, DNS and firewall/NSG rules are set up outside
+e2proxy. The setting is local to the node (`wurlitzer_access.json`, not
+synced); an older version ignores it after a rollback and stays LAN-only. For
+stronger protection put an identity check (e.g. Cloudflare Access) in front and
+prevent origin bypass.
+
+#### Personal lists per user (12.0)
+
+Under **Settings → Wurlitzer → Users** add users. As long as no user exists the
+Wurlitzer behaves as before (shared selection, no sign-in). With at least one
+user the page asks for the **user name only** (no password). The name is kept in
+an `HttpOnly`, `SameSite=Strict` cookie for 7 days; every visit extends it by
+another 7 days, **Sign out** ends it, and deactivating a user ends all of that
+user's sessions. **A name is not a password:** this separates lists for comfort,
+not for security.
+
+Each user has an own movie and series list (including own exceptions and future
+episodes); the shared selection, its exports and Live TV stay unchanged. Lists
+start empty. Users search their own IPTV provider — choose it per user in the
+user settings or under IPTV sources; without a choice the gateway's default
+provider is used. Users remove their titles themselves on the Wurlitzer page
+(**Manage my movies and series**). Deleting a user removes the personal lists
+and disables its plugin entry; the Jellyfin account and libraries are kept.
+
+**Jellyfin** needs the configured auto-sync (URL + API key), an enabled Xtream
+gateway and the Xtream Library plugin. **Create Jellyfin libraries** adds, for
+this user, an own plugin provider (own gateway account, folder
+`<root>/<name>-<id>` next to the current plugin library) and the two libraries
+(default `<name>s Filme` / `<name>s Serien`, renamable). The step is safe to
+repeat. Then assign an existing Jellyfin user or create one — the generated
+password is shown **once** and never stored or logged. New users only see their
+own libraries. **Jellyfin users with access to all libraries (and
+administrators) also see personal libraries**: use **Preview** and **Apply**
+under *Jellyfin libraries and access* to switch non-admin users to an explicit
+library list without the libraries of others. Administrators always see
+everything. Changed users no longer get new libraries automatically.
+Adding or removing a title triggers the Jellyfin sync immediately; the page
+reports the call, while import and scan can take a few minutes. A change made
+while a sync is already running starts **one further sync right after it**
+(Jellyfin ignores a start request for a running task), so it is not lost.
+
+The per-user plugin entries use a full, not incremental, sync: otherwise the
+plugin would not write a title again that was removed and re-added. After the
+plugin task e2proxy asks Jellyfin to scan the personal folders. Jellyfin skips a
+completely empty library folder, so when a user removes the last title e2proxy
+deletes the leftover entries itself.
+
+**Two nodes:** with **Config sync** enabled, users, their settings (name,
+library names, provider, active, Jellyfin account, "set up" state), their lists
+and their exceptions are shared with `iptv`/`both` peers. Names are unique
+across nodes (the same name on both nodes becomes one user); lists created
+separately before the first sync are merged. Concurrent edits: newer wins,
+except that a **deactivation always wins** and **delete wins** over an edit.
+Movies, and each chosen or excluded season/episode of a series, are merged one
+by one: changes to different entries are both kept, and for the same entry the
+later change wins (as noticed by the sync, about 30 s; a removal and re-add
+within one round counts as unchanged). Switching a series to "all episodes"
+survives a concurrent episode change; removing a whole series wins over it.
+Deleting on one node deletes the lists
+on the other. The Jellyfin plugin entry, its folder and the cookie secret stay
+local: run **Create Jellyfin libraries** only on the node whose gateway the
+plugin uses and enable auto-sync there. Changes from the other node arrive
+within the sync interval (about 30 s) and then trigger Jellyfin. A peer older
+than 12.0 ignores users and lists (it keeps working as before); after a
+rollback the data stays and is used again after the next update, but the older
+version's gateway does not serve personal accounts meanwhile.
+
+**Live TV:** the Xtream Library plugin groups live channels into categories
+(your favorite bouquets) only while exactly one provider is configured. The
+first personal list account therefore removes that grouping (channel numbers
+and streams stay). e2proxy asks for confirmation first, and **refuses** when
+the plugin uses categories as tags while a Jellyfin user is restricted by tags
+(that user would see no channels at all).
+
+Limits: included in backups. The plugin stores the gateway password of each
+personal account in its own configuration. Up to 20 users.
 
 Search starts only when a query is submitted. Results combine movies and
 series from the imported catalogues; the default preferred prefixes are

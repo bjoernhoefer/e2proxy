@@ -930,7 +930,7 @@ def check_node():
 
 def check_sync():
     """Config sync endpoint is token-protected; synthetic engines converge without touching data."""
-    from e2proxy import sync
+    from e2proxy import sync, sync_domains
 
     request = urllib.request.Request(BASE + "/api/node/sync",
                                      headers={"Authorization": "Bearer " + "x" * 40})
@@ -959,6 +959,11 @@ def check_sync():
         b.merge("a", json.loads(body))
         a.merge("b", json.loads(b.document("both")[0]))
         assert stores["a"] == stores["b"] == {"x": 1, "y": 2}, "sync engines did not converge"
+    names = {domain.name for domain in sync_domains.default_domains()}
+    assert {"wz_users", "wz_vod", "wz_vod_rules"} <= names, "Wurlitzer user lists are not synced"
+    on = {"active": True, "epoch": 1}
+    merged = sync_domains.wz_users_merge("u", dict(on), {"active": False, "epoch": 2})
+    assert merged == {"active": False, "epoch": 2}, "a deactivated user came back through a conflict"
 
 
 def check_peer_relay():
@@ -1239,7 +1244,7 @@ def check_wurlitzer():
     """Search synthetic VOD through the restricted listener without touching installation data."""
     from contextlib import closing
 
-    from e2proxy import central_catalog, iptv, iptv_catalog, iptv_vod, wurlitzer
+    from e2proxy import central_catalog, iptv, iptv_catalog, iptv_vod, wurlitzer, wurlitzer_users
 
     with tempfile.TemporaryDirectory() as d, patch.object(iptv, "DATA_DIR", d), \
          patch.object(iptv, "get_providers", return_value=[{"id": "test", "name": "Test"}]), \

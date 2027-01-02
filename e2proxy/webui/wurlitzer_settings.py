@@ -1,44 +1,55 @@
 """Wurlitzer administration in the existing settings page."""
 import json
 
+from e2proxy.webui import wurlitzer_users_ui
+
 _I18N = {
     "en": {
         "wz.service": "Wurlitzer service", "wz.enabled": "Enable on IPTV-capable nodes",
-        "wz.warning": "Unauthenticated LAN access. Do not expose this port to the internet.",
+        "wz.warning": "Without external access, only direct clients in the local network are served.",
+        "wz.external": "Allow access from outside (internet, reverse proxy, tunnel)",
+        "wz.externalwarning": "From outside, a user name is the only protection: anyone who knows or guesses it "
+                              "can search, preview with your IPTV account and change that user's lists. Use HTTPS "
+                              "and publish only the Wurlitzer port, never the administration port 8888. "
+                              "Without Wurlitzer users, outside access stays blocked.",
         "wz.port": "Port", "wz.providers": "Search providers", "wz.all": "All configured providers",
         "wz.prefixes": "Preferred prefixes, one per line", "wz.excluded": "Excluded text, one per line",
         "wz.order": "Prefixes are ranked in the listed order. Exclusions ignore case.",
         "wz.save": "Save", "wz.activity": "Recent activity", "wz.none": "No activity yet.",
-        "wz.future": "User mapping and per-user access are planned but not available.",
         "wz.running": "Running", "wz.stopped": "Stopped", "wz.error": "Error",
         "wz.saved": "Saved", "wz.failure": "Could not save settings",
     },
     "de": {
         "wz.service": "Wurlitzer-Dienst", "wz.enabled": "Auf IPTV-fähigen Knoten aktivieren",
-        "wz.warning": "LAN-Zugriff ohne Anmeldung. Diesen Port nicht im Internet veröffentlichen.",
+        "wz.warning": "Ohne Zugriff von außen werden nur direkte Geräte im lokalen Netz bedient.",
+        "wz.external": "Zugriff von außen erlauben (Internet, Reverse-Proxy, Tunnel)",
+        "wz.externalwarning": "Von außen schützt nur der Benutzername: Wer ihn kennt oder errät, kann suchen, "
+                              "mit deinem IPTV-Konto Vorschauen abspielen und die Listen dieses Benutzers ändern. "
+                              "HTTPS verwenden und nur den Wurlitzer-Port veröffentlichen, nie den "
+                              "Verwaltungs-Port 8888. Ohne Wurlitzer-Benutzer bleibt der Zugriff von außen gesperrt.",
         "wz.port": "Port", "wz.providers": "Durchsuchte Anbieter", "wz.all": "Alle konfigurierten Anbieter",
         "wz.prefixes": "Bevorzugte Präfixe, eines pro Zeile", "wz.excluded": "Ausgeschlossene Texte, einer pro Zeile",
         "wz.order": "Präfixe werden in dieser Reihenfolge vorgereiht. Ausschlüsse ignorieren Groß-/Kleinschreibung.",
         "wz.save": "Speichern", "wz.activity": "Letzte Aktivitäten", "wz.none": "Noch keine Aktivitäten.",
-        "wz.future": "Benutzerzuordnung und benutzerspezifischer Zugriff sind geplant, aber noch nicht verfügbar.",
         "wz.running": "Aktiv", "wz.stopped": "Gestoppt", "wz.error": "Fehler",
         "wz.saved": "Gespeichert", "wz.failure": "Einstellungen konnten nicht gespeichert werden",
     },
 }
 
-TAB = '<button class="tab-btn role-iptv" onclick="switchTab(\'wurlitzer\', this)">Wurlitzer</button>'
+TAB = '<button class="tab-btn role-iptv" onclick="switchTab(\'wurlitzer\', this)">🎵 Wurlitzer</button>'
 PANEL = ("<script>(function(){if(typeof I18N==='undefined')return;var p="
          + json.dumps(_I18N, ensure_ascii=False)
-         + ";Object.assign(I18N.en,p.en);Object.assign(I18N.de,p.de);})();</script>") + r"""
+         + ";Object.assign(I18N.en,p.en);Object.assign(I18N.de,p.de);})();</script>") + wurlitzer_users_ui.I18N_PATCH + r"""
 <div class="tab-panel" id="tab-wurlitzer">
   <div class="card" id="wz-service">
     <div class="card-title" data-i18n="wz.service">Wurlitzer service</div>
-    <p class="card-desc" data-i18n="wz.warning">Unauthenticated LAN access. Do not expose this port to the internet.</p>
+    <p class="card-desc" data-i18n="wz.warning">Without external access, only direct clients in the local network are served.</p>
     <p class="card-desc" id="wz-status" role="status"></p>
     <div class="field"><label><input id="wz-enabled" type="checkbox"> <span data-i18n="wz.enabled">Enable on IPTV-capable nodes</span></label></div>
+    <div class="field"><label><input id="wz-external" type="checkbox"> <span data-i18n="wz.external">Allow access from outside (internet, reverse proxy, tunnel)</span></label>
+      <p class="card-desc" data-i18n="wz.externalwarning">From outside, a user name is the only protection: anyone who knows or guesses it can search, preview with your IPTV account and change that user's lists. Use HTTPS and publish only the Wurlitzer port, never the administration port 8888. Without Wurlitzer users, outside access stays blocked.</p></div>
     <div class="field"><label class="label" for="wz-port" data-i18n="wz.port">Port</label>
       <input class="input" type="number" id="wz-port" min="1" max="65535"></div>
-    <p class="card-desc" data-i18n="wz.future">User mapping and per-user access are planned but not available.</p>
   </div>
   <div class="card" id="wz-search">
     <div class="card-title" data-i18n="wz.providers">Search providers</div>
@@ -56,18 +67,20 @@ PANEL = ("<script>(function(){if(typeof I18N==='undefined')return;var p="
     <div class="card-title" data-i18n="wz.activity">Recent activity</div>
     <div id="wz-activity" class="card-desc"></div>
   </div>
-</div>
+""" + wurlitzer_users_ui.CARDS + """</div>
 """
 
-JS = r"""<script>
+JS = wurlitzer_users_ui.JS + r"""<script>
 function wzText(key) { return typeof t==='function'?t(key):key; }
 async function wzLoad() {
+  wzuLoad();
   const out=document.getElementById('wz-result');
   try {
     const response=await fetch('/api/wurlitzer/settings'), data=await response.json();
     if(!response.ok||!data.ok)throw new Error(data.error||wzText('wz.failure'));
     const cfg=data.settings, state=data.status;
     document.getElementById('wz-enabled').checked=cfg.enabled;
+    document.getElementById('wz-external').checked=cfg.external;
     document.getElementById('wz-port').value=cfg.port;
     document.getElementById('wz-prefixes').value=cfg.prefixes.join('\n');
     document.getElementById('wz-excluded').value=cfg.excluded.join('\n');
@@ -97,6 +110,7 @@ async function wzSave() {
   const lines=id=>document.getElementById(id).value.split('\n').map(s=>s.trim()).filter(Boolean);
   const all=document.getElementById('wz-all').checked;
   const data={enabled:document.getElementById('wz-enabled').checked,
+    external:document.getElementById('wz-external').checked,
     port:Number(document.getElementById('wz-port').value),
     providers:all?null:[...document.querySelectorAll('#wz-providers input:checked')].map(e=>e.value),
     prefixes:lines('wz-prefixes'),excluded:lines('wz-excluded')};

@@ -377,14 +377,18 @@ def ensure(provider_id, kind, ident):
 
 
 def _wanted():
-    from e2proxy import iptv_adopt
+    from e2proxy import iptv_adopt, iptv_vod
 
+    rows = {}
+    for store in [None, *iptv_vod.user_stores()]:  # personal lists need their rows too
+        with iptv_vod.use_store(store):
+            for provider in iptv.get_providers():
+                rows.setdefault(provider["id"], []).extend(iptv_adopt._selected(provider["id"]))
     result = {}
-    for provider in iptv.get_providers():
-        rows = iptv_adopt._selected(provider["id"])
-        kinds = {kind: [row[1] for row in rows if row[0] == kind] for kind in KINDS}
+    for provider_id, selected in rows.items():
+        kinds = {kind: list(dict.fromkeys(row[1] for row in selected if row[0] == kind)) for kind in KINDS}
         if any(kinds.values()):
-            result[provider["id"]] = kinds
+            result[provider_id] = kinds
     return result
 
 

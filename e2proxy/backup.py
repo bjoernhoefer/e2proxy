@@ -45,8 +45,8 @@ OPENSSL_ARGS = ["-aes-256-cbc", "-md", "sha256", "-pbkdf2", "-iter", "500000", "
 DECRYPT_HINT = "openssl enc -d " + " ".join(OPENSSL_ARGS[:-1]) + " -in <file>.tar.gz.enc -out backup.tar.gz"
 
 FILES = ("config.json", "config_default.json", "favorites.json", "iptv.json", "xtream.json", "routing.json", "logo_server.key",
-         "jellyfin_sync.json", "node.json", "online_epg.json", "wurlitzer.json",
-         "custom_logos.json", "custom_logo_sources.json", "logo_aliases.json",
+         "jellyfin_sync.json", "node.json", "online_epg.json", "wurlitzer.json", "wurlitzer_access.json",
+         "custom_logos.json", "custom_logo_sources.json", "logo_aliases.json", "wurlitzer_users.json",
          "recorder/series.json", "recorder/recordings.json")
 DIRS = ("custom_logos",)
 SQLITE = ("iptv_plex.sqlite3",)     # VOD selections + folders (snapshot via SQLite backup API)
@@ -217,6 +217,15 @@ def _scratch_dir(directory: str) -> str:
     raise BackupError("no scratch space for backup")
 
 
+def _user_stores() -> tuple:
+    """Per-user Wurlitzer selections (no import of iptv_vod: backups run before config load)."""
+    try:
+        names = os.listdir(os.path.join(DATA_DIR, "wurlitzer_users"))
+    except FileNotFoundError:
+        return ()
+    return tuple(f"wurlitzer_users/{name}" for name in sorted(names) if name.endswith(".sqlite3"))
+
+
 def _write_archive(out, kind: str, version: str, scratch: str) -> list[str]:
     included, skipped = [], []
     with gzip.GzipFile(fileobj=out, mode="wb", compresslevel=6) as gz, \
@@ -231,7 +240,7 @@ def _write_archive(out, kind: str, version: str, scratch: str) -> list[str]:
             if os.path.isdir(path):
                 tar.add(path, arcname=rel)
                 included.append(rel + "/")
-        for rel in SQLITE:
+        for rel in SQLITE + _user_stores():
             path = os.path.join(DATA_DIR, rel)
             if os.path.isfile(path):
                 snap = os.path.join(scratch, os.path.basename(rel))

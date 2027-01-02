@@ -70,6 +70,24 @@ def get_settings() -> dict:
     return data
 
 
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, _ITERATIONS)
+    return f"pbkdf2_sha256${_ITERATIONS}${salt.hex()}${digest.hex()}"
+
+
+def password_matches(password: str, encoded: str) -> bool:
+    if not isinstance(password, str) or len(password) > 1024 or not _valid_hash(encoded) or not encoded:
+        return False
+    parts = encoded.split("$")
+    try:
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"),
+                                     bytes.fromhex(parts[2]), _ITERATIONS)
+        return hmac.compare_digest(digest, bytes.fromhex(parts[3]))
+    except (UnicodeError, ValueError):
+        return False
+
+
 def verify_credentials(username: str, password: str) -> bool:
     """Authenticate gateway credentials, returning False when disabled or invalid."""
     if not isinstance(username, str) or not isinstance(password, str):
@@ -178,9 +196,7 @@ def save_settings_api(req):
                 data["delivery"] = payload["delivery"]
             password = payload.get("password", "")
             if password:
-                salt = secrets.token_bytes(16)
-                digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, _ITERATIONS)
-                data["password_hash"] = f"pbkdf2_sha256${_ITERATIONS}${salt.hex()}${digest.hex()}"
+                data["password_hash"] = hash_password(password)
             if (data["provider_id"]
                     and (data["enabled"] or data["provider_id"] != old["provider_id"])
                     and not iptv.get_provider(data["provider_id"])):

@@ -6,6 +6,7 @@ Files carry the provider's real container extension; GET/HEAD are proxied to
 the provider with single byte-range passthrough. File sizes come from a local
 cache so directory scans never open provider connections.
 """
+import contextvars
 import hashlib
 import html
 import http.client
@@ -19,7 +20,7 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from email.utils import formatdate
 
 from e2proxy import central_catalog, extensions, iptv, iptv_backup, iptv_catalog, jellyfin_sync
@@ -36,6 +37,12 @@ PROBE_RETRY_SECONDS = 600  # failed probes (often: account connection busy) retr
 # on a one-connection account every probe blocks the provider slot for minutes.
 PROBE_MAX_RETRY_SECONDS = 86400
 PLEXFS_PREFIX = "/iptv/plexfs/"
+# Selection database of the current thread: None = the shared one, else a Wurlitzer user's
+# own (path relative to DATA_DIR). Only the selection differs; providers, limits and
+# playback are common.
+_store = contextvars.ContextVar("vod_store", default=None)
+_USER_STORE = re.compile(r"[0-9a-f]{12}\.sqlite3\Z")
+USER_STORE_DIR = "wurlitzer_users"
 _refresh_lock = threading.Lock()
 _refresh_status_lock = threading.Lock()
 _refresh_status = {"running": False, "done": 0, "total": 0, "errors": 0,
@@ -52,9 +59,29 @@ _CONTENT_TYPES = {"mkv": "video/x-matroska", "mp4": "video/mp4", "m4v": "video/m
                   "mpg": "video/mpeg", "mpeg": "video/mpeg"}
 
 
-def _db():
-    os.makedirs(iptv.DATA_DIR, exist_ok=True)
-    db = sqlite3.connect(os.path.join(iptv.DATA_DIR, "iptv_plex.sqlite3"), timeout=10)
+@contextmanager
+def use_store(name):
+    """Run the block on another selection database (``None``: the shared one)."""
+    token = _store.set(name)
+    try:
+        yield
+    finally:
+        _store.reset(token)
+
+
+def user_stores():
+    """Relative paths of all per-user selection databases."""
+    try:
+        names = os.listdir(os.path.join(iptv.DATA_DIR, USER_STORE_DIR))
+    except FileNotFoundError:
+        return []
+    return [os.path.join(USER_STORE_DIR, name) for name in sorted(names) if _USER_STORE.match(name)]
+
+
+def _db(shared=False):
+    store = None if shared else _store.get()
+    os.makedirs(os.path.join(iptv.DATA_DIR, USER_STORE_DIR) if store else iptv.DATA_DIR, exist_ok=True)
+    db = sqlite3.connect(os.path.join(iptv.DATA_DIR, store or "iptv_plex.sqlite3"), timeout=10)
     db.execute("""CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS movies (
@@ -99,8 +126,8 @@ def _db():
             db.execute("BEGIN IMMEDIATE")
             if not db.execute("SELECT 1 FROM settings WHERE key='vod_folders_migrated'").fetchone():
                 db.executemany("INSERT INTO vod_folders VALUES (?,?,?,?)",
-                               [("movies", "movie", "Movies", 0),
-                                ("series", "series", "Series", 0)])
+                               [("movies", "movie", "Filme" if store else "Movies", 0),
+                                ("series", "series", "Serien" if store else "Series", 0)])
                 db.execute("INSERT INTO vod_memberships SELECT 'movies',provider,item_id FROM movies")
                 db.execute("INSERT INTO vod_memberships SELECT 'series',provider,series_id FROM series_rules")
                 db.execute("INSERT INTO settings VALUES ('vod_folders_migrated','1')")
@@ -116,7 +143,7 @@ def _json_text(value):
 
 
 def _settings():
-    with closing(_db()) as db:
+    with closing(_db(shared=True)) as db:
         return dict(db.execute("SELECT key,value FROM settings"))
 
 
@@ -637,6 +664,13 @@ def get_state(req):
         "refresh": status,
         "providers": [{"id": p["id"], "name": p["name"]} for p in providers.values()],
     }
+
+
+def has_selection():
+    """Whether anything is selected in the current store, whatever the provider."""
+    with closing(_db()) as db:
+        return bool(db.execute("SELECT EXISTS(SELECT 1 FROM movies) OR EXISTS(SELECT 1 FROM series_rules) "
+                               "OR EXISTS(SELECT 1 FROM episodes)").fetchone()[0])
 
 
 def selected_titles(provider_ids, offset=0, limit=30):
@@ -1524,11 +1558,15 @@ def _probe_loop():
 
 
 def _selection_changed():
-    _invalidate_tree()
-    _probe_wake.set()
-    threading.Thread(target=lambda: _notify_plex(_settings()), name="iptv-plex-notify",
-                     daemon=True).start()
-    jellyfin_sync.notify()
+    if not _store.get():  # user lists are not part of the Plex tree
+        _invalidate_tree()
+        _probe_wake.set()
+        threading.Thread(target=lambda: _notify_plex(_settings()), name="iptv-plex-notify",
+                         daemon=True).start()
+    if _store.get():  # a person just changed their own list: push it to Jellyfin almost at once
+        jellyfin_sync.notify(3)
+    else:
+        jellyfin_sync.notify()
     central_catalog.schedule()
 
 
@@ -1611,7 +1649,13 @@ def _refresh_series(provider, series_id):
 
 def load_synced_series(pairs):
     """Fetch the episodes of series selected on another node (background, one by one)."""
+    store = _store.get()  # threads do not inherit the caller's selection database
+
     def run():
+        with use_store(store):
+            load()
+
+    def load():
         providers = _providers()
         for provider_id, series_id in pairs:
             try:
@@ -1625,20 +1669,28 @@ def load_synced_series(pairs):
     threading.Thread(target=run, name="iptv-vod-sync", daemon=True).start()
 
 
+def _series_rules(provider_id=None):
+    """(store, provider, series) of all selected series, shared list first.
+
+    ``provider_id`` narrows the shared list (the gateway's provider); user lists use
+    their own providers and are always complete.
+    """
+    rules = []
+    for store in [None, *user_stores()]:
+        query, values = "SELECT provider,series_id FROM series_rules", ()
+        if provider_id is not None and not store:
+            query, values = query + " WHERE provider=?", (provider_id,)
+        with use_store(store), closing(_db()) as db:
+            rules += [(store, *row) for row in db.execute(query + " ORDER BY provider,series_id", values)]
+    return rules
+
+
 @extensions.route("POST", "/api/iptv/plex/refresh")
 def refresh_selected(req, provider_id=None):
     if not _refresh_lock.acquire(blocking=False):
         return {"ok": False, "error": "Refresh already running"}, 409
     try:
-        with closing(_db()) as db:
-            if provider_id is None:
-                rules = db.execute(
-                    "SELECT provider,series_id FROM series_rules ORDER BY provider,series_id"
-                ).fetchall()
-            else:
-                rules = db.execute(
-                    """SELECT provider,series_id FROM series_rules WHERE provider=?
-                       ORDER BY provider,series_id""", (provider_id,)).fetchall()
+        rules = _series_rules(provider_id)
     except Exception:
         _refresh_lock.release()
         raise
@@ -1648,12 +1700,15 @@ def refresh_selected(req, provider_id=None):
     def run():
         try:
             providers = _providers()
-            for provider_id, series_id in rules:
+            for store, provider_id, series_id in rules:
                 try:
                     provider = providers.get(provider_id)
                     if not provider:
                         raise ValueError("provider_missing")
-                    _refresh_series(provider, series_id)
+                    if store and not os.path.exists(os.path.join(iptv.DATA_DIR, store)):
+                        continue  # the user was removed meanwhile
+                    with use_store(store):
+                        _refresh_series(provider, series_id)
                 except (OSError, ValueError, UnicodeError, sqlite3.Error) as error:
                     with _refresh_status_lock:
                         _refresh_status["errors"] += 1

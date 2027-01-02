@@ -28,7 +28,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from e2proxy import extensions, iptv
+from e2proxy import extensions, iptv, wurlitzer_users
 from e2proxy.logs import log
 
 TASK_KEY = "XtreamLibrarySync"
@@ -36,6 +36,7 @@ DEBOUNCE_SECONDS = 30
 TIMEOUT_SECONDS = 5
 TASK_WAIT_SECONDS = 600
 POLL_SECONDS = 5
+RETRY_SECONDS = 300  # a queued sync that could not start is retried
 CLEANUP_DELAYS = (10, 30, 60, 120)
 MAX_CLEANUP_DELETES = 20
 MAX_CLEANUP_EPISODES = 200
@@ -56,8 +57,10 @@ _STREAM_URL = re.compile(r"^https?://[^/]+/(movie|series)/([^/]+)/[^/]+/(\d+)\.\
 _FILE = "jellyfin_sync.json"
 _DEFAULT = {"enabled": False, "url": "", "api_key": ""}
 _lock = threading.Lock()
+_sync_lock = threading.Lock()
 _wake = threading.Condition()
 _state = {"due": 0.0, "running": False, "fingerprint": None, "live_fingerprint": None,
+          "following": False, "requested": 0,
           "guide_generation": 0, "live_changed": 0.0,
           # unknown before the first fetch: assume Jellyfin cached a copy just before start-up
           "guide_fetch": time.monotonic(),
@@ -117,14 +120,17 @@ def _public(data):
 _opener = urllib.request.build_opener(iptv.NoRedirect)
 
 
-def _call(settings, method, path, limit=1 << 20):
+def _call(settings, method, path, limit=1 << 20, body=None, timeout=None):
+    headers = {"Authorization": f'MediaBrowser Token="{settings["api_key"]}"',
+               "Accept": "application/json",
+               "User-Agent": "e2proxy"}
+    data = b"" if method == "POST" else None
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
     request = urllib.request.Request(
-        settings["url"].rstrip("/") + path, method=method,
-        data=b"" if method == "POST" else None,
-        headers={"Authorization": f'MediaBrowser Token="{settings["api_key"]}"',
-                 "Accept": "application/json",
-                 "User-Agent": "e2proxy"})
-    with _opener.open(request, timeout=TIMEOUT_SECONDS) as response:
+        settings["url"].rstrip("/") + path, method=method, data=data, headers=headers)
+    with _opener.open(request, timeout=timeout or TIMEOUT_SECONDS) as response:
         return response.status, response.read(limit)
 
 
@@ -153,6 +159,24 @@ def _start(settings, key=TASK_KEY, label="Sync Xtream Library"):
         return False, f"HTTP {exc.code}", None
     except (OSError, ValueError) as exc:
         return False, type(exc).__name__, None
+
+
+def _busy(settings, task_id):
+    _status, body = _call(settings, "GET", "/ScheduledTasks/" + task_id)
+    task = json.loads(body)
+    return isinstance(task, dict) and task.get("State") in ("Running", "Cancelling")
+
+
+def wait_idle(settings):
+    """Wait until the sync task is not running: Jellyfin ignores a start request meanwhile,
+    so a change made during a run needs a fresh run afterwards. False after the deadline."""
+    task_id = _task_id(settings)
+    deadline = time.monotonic() + TASK_WAIT_SECONDS
+    while task_id and _busy(settings, task_id):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(POLL_SECONDS)
+    return True
 
 
 def _wait_for_task(settings, task_id, started):
@@ -234,14 +258,15 @@ def find_stale(movies, series, episodes, username=""):
     return stale
 
 
-def find_orphans(movies, series, episodes, username, exported):
+def find_orphans(movies, series, episodes, username, exported, wiped=False):
     """Folders and single episodes whose gateway streams are no longer exported at all.
 
     Returns (folders, episodes) as lists of (jellyfin_id, name). Items without a stream of
     this gateway account are never returned; an empty export returns nothing, because an
-    empty selection is more likely a fault than a wish to wipe the library.
+    empty selection is more likely a fault than a wish to wipe the library – unless
+    ``wiped`` says the stored selection itself is empty.
     """
-    if not exported:
+    if not exported and not wiped:
         return [], []
     folders, loose = [], []
     for movie in movies:
@@ -264,28 +289,53 @@ def find_orphans(movies, series, episodes, username, exported):
     return valid, [(ident, name) for ident, name in loose if isinstance(ident, str) and ident.isalnum()]
 
 
-def _exported():
+def _exported(user=None):
+    """Streams the gateway currently exports to the shared account or to one user."""
     from e2proxy import xtream_config, xtream_gateway
 
-    provider = xtream_gateway._provider(xtream_config.get_settings())
-    _categories, movies, _series, episodes = xtream_gateway._vod_snapshot(provider)
+    settings = xtream_config.get_settings()
+    with wurlitzer_users.use(user):
+        if user:
+            settings = {**settings, "provider_id": wurlitzer_users.provider_for(user)}
+        provider = xtream_gateway._provider(settings)
+        _categories, movies, _series, episodes = xtream_gateway._vod_snapshot(provider)
     return ({("movie", str(item["stream_id"])) for item in movies}
             | {("series", str(item["id"])) for item in episodes})
 
 
-def cleanup(settings):
-    """Delete superseded duplicates and orphans once; returns the number of removed items."""
-    from e2proxy import xtream_config
+def _accounts():
+    """(gateway username, exported streams, emptied on purpose) of the shared and user accounts.
+
+    Jellyfin skips a library folder that became completely empty, so a user who removed the
+    last title needs the cleanup even though nothing is exported any more.
+    """
+    from e2proxy import iptv_vod, xtream_config
 
     username = xtream_config.get_settings().get("username", "")
+    users = [user for user in wurlitzer_users.users() if user["gateway_username"]]
+    # Without a name the shared filter would also match the user libraries.
+    result = [(username, _exported(), False)] if username or not users else []
+    for user in users:
+        with wurlitzer_users.use(user):
+            wiped = not iptv_vod.has_selection()
+        result.append((user["gateway_username"], _exported(user), wiped))
+    return result
+
+
+def cleanup(settings):
+    """Delete superseded duplicates and orphans once; returns the number of removed items."""
     fields = "Path,MediaSources,DateCreated"
     movies = _library(settings, "Movie", fields)
     series = _library(settings, "Series", "Path,DateCreated")
     episodes = _library(settings, "Episode", fields + ",SeriesId")
-    stale = find_stale(movies, series, episodes, username)
-    gone = {ident for ident, _name in stale}
-    folders, loose = find_orphans(movies, series, episodes, username, _exported())
-    folders = [entry for entry in folders if entry[0] not in gone]
+    stale, folders, loose = [], [], []
+    for username, exported, wiped in _accounts():
+        replaced = find_stale(movies, series, episodes, username)
+        gone = {ident for ident, _name in replaced}
+        orphaned, single = find_orphans(movies, series, episodes, username, exported, wiped)
+        stale += replaced
+        folders += [entry for entry in orphaned if entry[0] not in gone]
+        loose += single
     if len(stale) + len(folders) > MAX_CLEANUP_DELETES or len(loose) > MAX_CLEANUP_EPISODES:
         log.warning(f"Jellyfin cleanup skipped: {len(stale) + len(folders)} folders / {len(loose)} episodes "
                     f"exceed the limit of {MAX_CLEANUP_DELETES} / {MAX_CLEANUP_EPISODES}",
@@ -296,6 +346,23 @@ def cleanup(settings):
             _call(settings, "DELETE", "/Items/" + ident)
             log.info(f"Jellyfin cleanup removed {reason} entry {name!r}", extra={"component": "jellyfin"})
     return len(stale) + len(folders) + len(loose)
+
+
+def _scan_personal_libraries(settings):
+    """Report the Wurlitzer users' folders as changed: Jellyfin does not watch new libraries by
+    default, so synced titles would otherwise only appear with the next scheduled library scan."""
+    from e2proxy.wurlitzer_jellyfin import KINDS
+
+    paths = [posixpath.join(user["library_path"], sub) for user in wurlitzer_users.users()
+             if user["library_path"] for _key, _type, sub in KINDS]
+    if not paths:
+        return
+    try:
+        _call(settings, "POST", "/Library/Media/Updated",
+              body={"Updates": [{"Path": path, "UpdateType": "Modified"} for path in paths]})
+    except (OSError, ValueError) as exc:
+        log.warning(f"Jellyfin scan of user libraries failed: {type(exc).__name__}",
+                    extra={"component": "jellyfin"})
 
 
 def sync_and_cleanup(settings, task_id, started, earlier=0):
@@ -309,6 +376,7 @@ def sync_and_cleanup(settings, task_id, started, earlier=0):
         if status != "Completed":
             _record(False, f"sync {status}, cleanup skipped")
             return
+        _scan_personal_libraries(settings)
         removed, waited = 0, 0
         for delay in CLEANUP_DELAYS:
             time.sleep(delay - waited)
@@ -318,6 +386,9 @@ def sync_and_cleanup(settings, task_id, started, earlier=0):
                 break
         _record(True, f"sync completed, {earlier + removed} old entries removed")
         if removed and not earlier:
+            if not wait_idle(settings):
+                _record(False, "second sync skipped: sync task still running")
+                return
             started = time.time()
             ok, message, task_id = _start(settings)
             if ok:
@@ -331,13 +402,74 @@ def sync_and_cleanup(settings, task_id, started, earlier=0):
 
 
 def _start_and_follow(settings):
-    started = time.time()
-    ok, message, task_id = _start(settings)
+    """Start a sync that sees every change made before this call.
+
+    One follower thread at a time; requests made while it works are covered by one further
+    run that starts after it (and after any sync Jellyfin is already running).
+    """
+    queued = "queued after the running sync"
+    with _sync_lock:
+        _state["requested"] += 1
+        if _state["following"]:
+            _record(True, queued)
+            return True, queued
+        _state["following"] = True
+        covered = _state["requested"]
+    task_id, started, ok, message = None, 0.0, True, queued
+    try:
+        current = _task_id(settings)
+        if not current or not _busy(settings, current):
+            started = time.time()
+            ok, message, task_id = _start(settings)
+    except urllib.error.HTTPError as exc:
+        ok, message = False, f"HTTP {exc.code}"
+    except (OSError, ValueError) as exc:
+        ok, message = False, type(exc).__name__
     _record(ok, message)
     if ok:
-        threading.Thread(target=sync_and_cleanup, args=(settings, task_id, started),
+        threading.Thread(target=_follow, args=(settings, task_id, started, covered),
                          name="jellyfin-cleanup", daemon=True).start()
+    else:
+        with _sync_lock:
+            _state["following"] = False
+            pending = _state["requested"] != covered
+        if pending:
+            _retry_later()
     return ok, message
+
+
+def _follow(settings, task_id, started, covered):
+    try:
+        while True:
+            if task_id is None:  # queued: start once the running sync is done
+                with _sync_lock:
+                    covered = _state["requested"]
+                if not wait_idle(settings):
+                    _record(False, "sync task still running, retrying later")
+                    break
+                started = time.time()
+                ok, message, task_id = _start(settings)
+                _record(ok, message)
+                if not ok:
+                    break
+            sync_and_cleanup(settings, task_id, started)
+            with _sync_lock:
+                if _state["requested"] == covered:
+                    _state["following"] = False
+                    return
+            task_id = None
+    except urllib.error.HTTPError as exc:
+        _record(False, f"queued sync HTTP {exc.code}")
+    except Exception as exc:  # background thread: report, never crash
+        _record(False, f"queued sync {type(exc).__name__}")
+    with _sync_lock:
+        _state["following"] = False
+    _retry_later()
+
+
+def _retry_later():
+    _state["fingerprint"] = None  # the pending change was not synced yet
+    notify(RETRY_SECONDS)
 
 
 def _record(ok, message):
@@ -351,12 +483,23 @@ def _record(ok, message):
 def _fingerprint():
     from e2proxy import xtream_config, xtream_gateway
 
-    provider = xtream_gateway._provider(xtream_config.get_settings())
-    if not provider:
+    settings = xtream_config.get_settings()
+    provider = xtream_gateway._provider(settings)
+    accounts = [user for user in wurlitzer_users.users() if user["gateway_username"]]
+    if not provider and not accounts:
         return None
-    # Only what clients see: a title that merely moved to another provider needs no sync.
-    snapshot = [[xtream_gateway._public_live(item) for item in items]
+
+    def visible():
+        # Only what clients see: a title that merely moved to another provider needs no sync.
+        return [[xtream_gateway._public_live(item) for item in items]
                 for items in xtream_gateway._vod_snapshot(provider)]
+
+    snapshot = visible() if provider else []
+    for user in accounts:
+        with wurlitzer_users.use(user):
+            provider = xtream_gateway._provider(
+                {**settings, "provider_id": wurlitzer_users.provider_for(user)})
+            snapshot.append([user["gateway_username"], visible() if provider else []])
     content = json.dumps(snapshot, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
     return hashlib.sha256(content.encode("ascii")).hexdigest()
 
@@ -459,10 +602,10 @@ def _worker():
         _record(False, f"live TV {type(exc).__name__}")
 
 
-def notify():
+def notify(delay=None):
     """Schedule a debounced check after a VOD selection, live favorite or folder change."""
     with _wake:
-        _state["due"] = time.monotonic() + DEBOUNCE_SECONDS
+        _state["due"] = time.monotonic() + (DEBOUNCE_SECONDS if delay is None else delay)
         _wake.notify_all()
         if _state["running"]:
             return
