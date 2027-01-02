@@ -299,9 +299,11 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
       <div class="field"><label class="label" for="xtream-delivery" data-i18n="xtream.delivery">Delivery</label>
         <select class="input" id="xtream-delivery">
           <option value="redirect" data-i18n="xtream.delivery_redirect">Redirect to the provider</option>
+          <option value="vod_redirect" data-i18n="xtream.delivery_vod">Movies and series direct, live TV through e2proxy</option>
           <option value="proxy" data-i18n="xtream.delivery_proxy">Proxy through e2proxy</option>
         </select>
-        <p class="card-desc" data-i18n="xtream.delivery_hint">Proxy keeps provider credentials off the client and counts every connection against the account limit; the stream then flows through this node.</p></div>
+        <p class="card-desc" data-i18n="xtream.delivery_hint">Proxy keeps provider credentials off the client and counts every connection against the account limit; the stream then flows through this node.</p>
+        <p class="card-desc" data-i18n="xtream.delivery_vod_hint">Movies and series direct: Jellyfin gets the address and credentials of the matching provider and plays from there – without backup connection, connection limit or usage statistics. Providers with a traffic route still run through that node.</p></div>
       <p class="card-desc" data-i18n="media.delivery_explain">Direct delivery cannot observe provider failures or stream duration, or control failover after redirect. Proxy delivery retains control.</p>
       <button class="btn btn-primary" onclick="saveXtream()" data-i18n="common.save">Save</button>
       <div id="xtream-status" class="card-desc" role="status"></div>
@@ -816,7 +818,7 @@ textarea.input{min-height:380px;resize:vertical;font-size:11px;line-height:1.5;}
     <div class="card role-iptv" id="usage-card-iptv">
       <div class="card-title">🌐 <span data-i18n="usage.iptv_title">IPTV-Nutzung</span></div>
       <p class="card-desc" data-i18n="usage.iptv_hint">Verteilung auf Live-TV, Serien und Filme. Ein Stream zählt, sobald er endet; bei Filmen und Serien zählt die Übertragungszeit ab einer Minute.</p>
-      <p class="card-desc" id="usage-iptv-redirect" style="display:none;color:var(--amber)" data-i18n="usage.iptv_redirect">Das Xtream-Gateway leitet Player direkt zum Anbieter um – diese Nutzung ist hier nicht messbar. Mit Auslieferung „Über e2proxy durchleiten“ wird sie erfasst.</p>
+      <p class="card-desc" id="usage-iptv-redirect" style="display:none;color:var(--amber)" data-i18n="usage.iptv_redirect">Das Xtream-Gateway schickt Player direkt zum Anbieter (je nach Auslieferung nur bei Filmen und Serien) – diese Nutzung ist hier nicht messbar. Mit Auslieferung „Über e2proxy durchleiten“ wird sie erfasst.</p>
       <div id="usage-iptv" style="overflow-x:auto">Lade…</div>
     </div>
 

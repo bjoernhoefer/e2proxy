@@ -455,7 +455,8 @@ def handle(handler, parsed):
 
 
 def _serve(handler, path, query, settings, username, password, filename, kind, user):
-    proxy_entry = None
+    proxy_entry = title = live_channel = None  # streams start after the work slot is free
+    direct_vod = settings.get("delivery") == "vod_redirect"
     requires_snapshot = path != "/player_api.php" or bool(query.get("action"))
     if requires_snapshot and not _work_slot.acquire(timeout=3):
         handler.send_response(503)
@@ -483,7 +484,8 @@ def _serve(handler, path, query, settings, username, password, filename, kind, u
             provider = _provider(settings)
             # A redirect would bypass the exit site configured for this provider.
             def proxied(provider_id):
-                return settings.get("delivery") == "proxy" or bool(iptv_route.peer_of(provider_id))
+                return (settings.get("delivery") == "proxy" or direct_vod and kind == "live"
+                        or bool(iptv_route.peer_of(provider_id)))
 
             if kind == "live" and user:
                 handler.send_text("Not found", 404)
@@ -491,14 +493,12 @@ def _serve(handler, path, query, settings, username, password, filename, kind, u
                 _, streams = _live_snapshot(provider)
                 stream = next((item for item in streams if item["stream_id"] == int(match[1])), None)
                 if stream:
-                    from e2proxy import live_sources, source_policy
+                    from e2proxy import source_policy
 
                     if source_policy.configured():
                         favorite = stream["_favorite"]
                         if proxied(provider["id"] if provider else ""):
-                            live_sources.try_serve(
-                                handler, {"channel": [favorite["channel_id"]]}, "jellyfin",
-                                handler.client_address[0])
+                            live_channel = favorite["channel_id"]
                         else:
                             plan = source_policy.resolve(
                                 favorite, "jellyfin", handler.client_address[0])
@@ -518,9 +518,7 @@ def _serve(handler, path, query, settings, username, password, filename, kind, u
                                             direct_provider, "live", item_id,
                                             item.get("extension") or "ts"))
                                 else:
-                                    live_sources.try_serve(
-                                        handler, {"channel": [favorite["channel_id"]]},
-                                        "jellyfin", handler.client_address[0])
+                                    live_channel = favorite["channel_id"]
                     else:
                         _, owner, _ = (stream["_ref"].split(":", 2) + ["", ""])[:3]
                         _send_redirect(handler, _live_url(stream, provider, stream["_ref"].startswith("iptv:")
@@ -534,6 +532,19 @@ def _serve(handler, path, query, settings, username, password, filename, kind, u
                 item = next((item for item in items if str(item[field]) == match[1]), None)
                 if not item:
                     handler.send_text("Not found", 404)
+                elif direct_vod:
+                    title = _vod_entry(kind, item)
+                    assigned = (user or {}).get("provider_id")
+                    entry = (assigned and assigned != title.provider
+                             and iptv_backup.at_provider(title, assigned)) or title
+                    owner = iptv.get_provider(entry.provider)
+                    if not owner:
+                        raise ValueError("IPTV provider not found")
+                    location = _media_url(owner, kind, entry.item_id, entry.extension)
+                    if proxied(entry.provider):
+                        proxy_entry = entry
+                    else:
+                        _send_redirect(handler, location)
                 elif _SAFE_EXTENSION.fullmatch(item["container_extension"] or "") and (
                         proxied(item["_provider"]) or iptv_backup.resolve(_vod_entry(kind, item))[0]):
                     proxy_entry = _vod_entry(kind, item)  # a redirect could not change to the backup
@@ -553,7 +564,11 @@ def _serve(handler, path, query, settings, username, password, filename, kind, u
         if requires_snapshot:
             _work_slot.release()
     if proxy_entry is not None:
-        _proxy_vod(handler, proxy_entry)
+        _proxy_vod(handler, proxy_entry, failover=not direct_vod, title=title)
+    elif live_channel is not None:
+        from e2proxy import live_sources
+
+        live_sources.try_serve(handler, {"channel": [live_channel]}, "jellyfin", handler.client_address[0])
 
 
 def _vod_entry(kind, item):
@@ -562,8 +577,8 @@ def _vod_entry(kind, item):
                           item["container_extension"].lower(), 0, 0)
 
 
-def _proxy_vod(handler, entry):
-    """Stream a selected movie/episode through this node (delivery mode ``proxy``)."""
+def _proxy_vod(handler, entry, failover=True, title=None):
+    """Stream a selected movie/episode through this node (proxy delivery, routed provider)."""
     from e2proxy import iptv_vod
 
     if handler.command == "HEAD":
@@ -574,4 +589,5 @@ def _proxy_vod(handler, entry):
         handler.send_header("Connection", "close")
         handler.end_headers()
         return
-    iptv_vod._proxy_file(handler, entry, record=False, source="Xtream-Gateway")
+    iptv_vod._proxy_file(handler, entry, record=False, source="Xtream-Gateway",
+                         failover=failover, title=title)

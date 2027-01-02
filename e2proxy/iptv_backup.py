@@ -151,6 +151,48 @@ def _resolve(entry):
     return backup, entry.size or (size[0] if size and size[0] else 0)
 
 
+def at_provider(entry, provider_id):
+    """The same title at ``provider_id`` when a backup link names it, in either direction.
+
+    Links belong to the shared selection, the entry may come from a user's own one.
+    """
+    from e2proxy import iptv_vod
+
+    if not iptv.get_provider(provider_id):
+        return None
+    try:
+        kind, item_id, place = "movie", entry.item_id, None
+        if entry.kind != "movie":
+            with closing(iptv_vod._db()) as db:
+                row = _series_of(db, entry)
+            if not row:
+                return None
+            kind, item_id, place = "series", row[0], (row[1], row[2])
+        with closing(iptv_vod._db(shared=True)) as db:
+            value = get(db, kind, entry.provider, item_id)
+            if value and value["provider"] == provider_id:
+                target, table = value["id"], "backup_episodes"
+                found = (target, value["extension"]) if kind == "movie" else None
+            else:
+                target = next((key[2] for key, link in all_links(db).items()
+                               if key[:2] == (kind, provider_id)
+                               and (link["provider"], link["id"]) == (entry.provider, item_id)), None)
+                if target is None:
+                    return None
+                table = "episodes"
+                found = db.execute("SELECT item_id,extension FROM movies WHERE provider=? AND item_id=?",
+                                   (provider_id, target)).fetchone() if kind == "movie" else None
+            if place:
+                found = db.execute(f"""SELECT episode_id,extension FROM {table}
+                                       WHERE provider=? AND series_id=? AND season=? AND episode=?""",
+                                   (provider_id, target, *place)).fetchone()
+    except (OSError, ValueError, sqlite3.Error) as error:
+        log.error("IPTV backup lookup failed: %s", type(error).__name__, extra={"component": "iptv"})
+        return None
+    return found and iptv_vod._File(provider_id, entry.kind, target if place else "",
+                                    found[0], found[1].lower(), 0, 0)
+
+
 def remembered(client, entry, from_start):
     """(provider, size) of the file this client was reading, if it still counts."""
     now = time.monotonic()

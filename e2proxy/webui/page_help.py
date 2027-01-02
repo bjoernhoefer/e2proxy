@@ -100,9 +100,15 @@ def build_help_ui():
       <div style="display:flex;flex-direction:column;gap:12px">
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">
-          <b style="color:var(--accent);font-family:monospace;font-size:11px">v12.1</b>
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v12.2</b>
           <span style="font-size:10px;color:var(--muted);margin-left:8px">2027-01-02</span>
           <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Seriendetails: Server-Ausweichen und klare Kontofehler.</b> Das Aufklappen einer Serie (und das Speichern der Auswahl) fragt jetzt alle gespeicherten Server eines Anbieters ab, statt nur den aktiven (zusammen höchstens 25 s); der für die Wiedergabe gemerkte Server bleibt unverändert. Lehnt der Anbieter den Zugang nachweislich ab (z. B. Abo abgelaufen), wechselt e2proxy wie bei der Wiedergabe früh auf eine funktionierende geplante Verlängerung; sonst nennt die Meldung den Grund statt nur „Series details could not be loaded“. Im Log steht zusätzlich der HTTP-Status (ohne URLs oder Zugangsdaten). Grund: Ein abgelaufenes Abo war nicht erkennbar.</div>
+        </div>
+
+        <div style="border-left:3px solid var(--accent);padding-left:14px">
+          <b style="color:var(--accent);font-family:monospace;font-size:11px">v12.1</b>
+          <span style="font-size:10px;color:var(--muted);margin-left:8px">2027-01-02</span>
+          <div style="font-size:11px;margin-top:4px;color:var(--muted)"><b>Filme und Serien direkt vom Anbieter.</b> Neue Auslieferung im Xtream-Gateway: „Filme und Serien direkt, Live-TV über e2proxy“. Jellyfin bekommt beim Start Adresse und Zugangsdaten des passenden Anbieters und spielt von dort; e2proxy weicht nicht mehr auf den nächsten freien Anbieter oder die Backup-Verbindung aus. Persönliche Benutzer nutzen ihren zugeordneten Anbieter, wenn eine Backup-Verbindung den Titel mit ihm verknüpft. Live-TV bleibt geteilt über e2proxy; Anbieter mit eigenem Verkehrsweg laufen weiter über den dortigen Knoten. Für direkte Titel gibt es kein Verbindungslimit, keine Streamanzeige und keine Nutzungsstatistik. Standard unverändert. Wichtig: Alle synchronisierten IPTV-Knoten brauchen 12.1; vor einem Rückschritt auf eine ältere Version eine andere Auslieferung wählen. Grund: Gehört jeder Anbieter fest zu einem Benutzer, ist kein Vermittler nötig. Behoben: Mit Quellen-Regeln blockierte ein laufender Live-Zuschauer am Gateway alle Film- und Serienstarts.</div>
         </div>
 
         <div style="border-left:3px solid var(--accent);padding-left:14px">

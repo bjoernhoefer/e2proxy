@@ -1354,8 +1354,10 @@ def _open_any(handler, entry, range_header, failover, peer):
     raise first
 
 
-def _proxy_file(handler, entry, record=True, source="Plex (plexfs)", failover=True):
-    """Stream one file with Range support; ``source=None`` serves a peer (no usage booking)."""
+def _proxy_file(handler, entry, record=True, source="Plex (plexfs)", failover=True, title=None):
+    """Stream one file with Range support; ``source=None`` serves a peer (no usage booking).
+
+    ``title`` books the usage when ``entry`` is the file of a selected title elsewhere."""
     if not iptv.get_provider(entry.provider):
         _send_simple(handler, "GET", 404, "Not found")
         return
@@ -1391,7 +1393,8 @@ def _proxy_file(handler, entry, record=True, source="Plex (plexfs)", failover=Tr
             handler.send_header("Connection", "close")
             handler.end_headers()
             if source:
-                session = usage.begin_vod(entry.provider, entry.kind, entry.item_id, entry.series_id,
+                title = title or entry
+                session = usage.begin_vod(title.provider, title.kind, title.item_id, title.series_id,
                                           source=source, **usage.client_of(handler))
             while chunk := response.read1(64 * 1024):
                 handler.wfile.write(chunk)
