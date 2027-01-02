@@ -431,6 +431,63 @@ def test_xtream_keeps_titles_with_a_backup_on_this_node(server, gateway, monkeyp
     assert answers["Other"][0] == 302 and answers["Other"][1]["Location"].endswith("/43.mp4")
 
 
+@pytest.mark.parametrize("routed", [False, True])
+def test_vod_redirect_never_brokers_movies_but_keeps_live_here(server, gateway, monkeypatch, routed):
+    """Movies play from their own provider even with a backup; a routed one stays on its route."""
+    from e2proxy import iptv_backup, iptv_route, iptv_vod
+
+    settings, provider = gateway[:2]
+    settings["delivery"] = "vod_redirect"
+    monkeypatch.setattr(iptv_vod.iptv, "get_provider", lambda pid: provider)
+    monkeypatch.setattr(iptv_route, "peer_of", lambda pid: "wien" if routed else "")
+    monkeypatch.setattr(iptv_vod, "get_vod_snapshot", lambda provider_id: {
+        "folders": [{"id": "movies", "kind": "movie", "name": "Movies"}],
+        "movies": [{"id": "42", "name": "Demo", "extension": "mp4", "folder_ids": ["movies"]}],
+        "series": [], "episodes": []})
+    monkeypatch.setattr(iptv_backup, "resolve", lambda entry: (
+        iptv_vod._File("spare", "movie", "", "7", "mkv", 0, 0), 0))
+    opened = []
+
+    def proxy(handler, entry, *args, **kwargs):
+        opened.append((entry.provider, entry.item_id, kwargs["failover"]))
+        handler.send_text("movie")
+
+    monkeypatch.setattr(iptv_vod, "_proxy_file", proxy)
+    _, movies = _api(server, "get_vod_streams")
+    status, headers = _response(server + f"/movie/gateway/gateway-pass/{movies[0]['stream_id']}.mp4")
+    if routed:
+        assert status == 200 and opened == [("dedicated", "42", False)]
+    else:
+        assert status == 302 and opened == []
+        assert headers["Location"] == "https://provider.invalid/movie/provider-user/provider-pass/42.mp4"
+    _, categories = _api(server, "get_live_categories")
+    category = next(c for c in categories if c["category_name"] == "IPTV")
+    _, streams = _api(server, "get_live_streams", category_id=category["category_id"])
+    status, headers = _response(server + f"/live/gateway/gateway-pass/{streams[0]['stream_id']}.ts")
+    assert status == 302 and headers["Location"].startswith("/stream?ref=iptv")
+
+
+def test_live_viewer_with_source_policies_does_not_block_other_requests(server, gateway, monkeypatch):
+    from e2proxy import live_sources, source_policy, xtream_gateway
+
+    gateway[0]["delivery"] = "vod_redirect"
+    monkeypatch.setattr(xtream_gateway, "_live_snapshot", lambda provider: (
+        [], [{"stream_id": 9, "_favorite": {"channel_id": "one"}, "_ref": "iptv:dedicated:1"}]))
+    monkeypatch.setattr(source_policy, "configured", lambda: True)
+    free = []
+
+    def serve(handler, *args):
+        free.append(xtream_gateway._work_slot.acquire(blocking=False))
+        if free[0]:
+            xtream_gateway._work_slot.release()
+        handler.send_text("live")
+        return True
+
+    monkeypatch.setattr(live_sources, "try_serve", serve)
+    status, _ = _response(server + "/live/gateway/gateway-pass/9.ts")
+    assert status == 200 and free == [True]
+
+
 def test_xtream_uses_real_provider_scoped_vod_selections(server, gateway, monkeypatch, tmp_path):
     from e2proxy import iptv, iptv_vod
     from e2proxy.extensions import Request

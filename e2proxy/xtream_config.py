@@ -16,7 +16,8 @@ from e2proxy.logs import log
 
 _ITERATIONS = 310_000
 _lock = threading.Lock()
-DELIVERY_MODES = ("redirect", "proxy")
+# "vod_redirect": movies and series go straight to their provider, live TV stays pooled here.
+DELIVERY_MODES = ("redirect", "vod_redirect", "proxy")
 _DEFAULT = {"enabled": False, "username": "", "password_hash": "",
             "max_connections": 1, "provider_id": "", "delivery": "redirect"}
 
