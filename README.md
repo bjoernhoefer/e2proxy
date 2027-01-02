@@ -589,6 +589,10 @@ credentials, optional expiry and connection limit; at most 12 per provider) with
   switch. Checked after a refused stream (at most every 5 minutes) and hourly. Remembered per node in
   `/data/iptv_access.json` (hashes only, never synced). There is no way back to an old access after its
   successor's date.
+- **Series details** (12.2) try all saved servers of the active access (at most 25 s together) without
+  changing the server remembered for playback, and use the same early switch. If the account stays
+  rejected, the message names the reason (expired, banned, disabled, wrong credentials); the log
+  records the HTTP status, never URLs or credentials. Routed providers are not checked from here.
 - **Existing second entry:** **Use an existing provider as renewal** compares both catalogues by ID and
   name, then moves its credentials and own selection into the kept entry and removes the second one. A
   manual backup is written first; differing catalogues need an explicit confirmation. Channels whose first

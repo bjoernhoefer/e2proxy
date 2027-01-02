@@ -201,6 +201,12 @@ def _probe(provider_id, access):
     return bool(refusal), refusal, False
 
 
+def rejection(provider):
+    """Why no server accepts this access ("expired", "credentials", …), else ""."""
+    rejected, reason = _probe(provider.get("id", ""), provider)[:2]
+    return reason if rejected else ""
+
+
 def check(provider_id, force=False):
     """Switch early when the current access is rejected and the next one works.
 
