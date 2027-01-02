@@ -3,7 +3,9 @@ import json
 import shutil
 import tarfile
 import threading
+import urllib.error
 import urllib.parse
+import urllib.request
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -130,6 +132,61 @@ def test_gateway_account_exports_only_the_own_lists(two_providers, server, monke
     assert status == 200 and [item["name"] for item in json.loads(body)] == ["DE - Example"]
     assert json.loads(api("get_live_streams")[1]) == []
     assert api("get_vod_streams", "wrong")[0] == 401
+
+
+@pytest.mark.parametrize("link", ["added", "moved"])
+@pytest.mark.parametrize("assigned, kind, location", [
+    ("", "movie", "http://one.invalid/movie/u1/w1/1.mp4"),
+    ("p1", "movie", "http://one.invalid/movie/u1/w1/1.mp4"),
+    ("p2", "movie", "http://two.invalid/movie/u2/w2/7.mkv"),
+    ("p2", "series", "http://two.invalid/series/u2/w2/72.mkv")])
+def test_direct_titles_use_the_assigned_provider(two_providers, server, monkeypatch,
+                                                 link, assigned, kind, location):
+    """A title picked at p1 plays from p2 when the shared selection links both, in any direction."""
+    from e2proxy import iptv_backup
+
+    providers = [{**PROVIDERS[0], "username": "u1", "password": "w1", "server_url": "http://one.invalid"},
+                 {**PROVIDERS[1], "username": "u2", "password": "w2", "server_url": "http://two.invalid"}]
+    monkeypatch.setattr(xtream_gateway.iptv, "get_providers", lambda: providers)
+    monkeypatch.setattr(xtream_gateway.iptv, "get_provider",
+                        lambda ident: next((p for p in providers if p["id"] == ident), None))
+    monkeypatch.setattr(xtream_gateway.iptv, "direct_base_url", lambda provider: provider["server_url"])
+    monkeypatch.setattr(xtream_config, "get_settings", lambda: {
+        "enabled": True, "username": "gateway", "password_hash": "unused", "provider_id": "p2",
+        "max_connections": 1, "delivery": "vod_redirect"})
+    with closing(iptv_vod._db(shared=True)) as db, db:
+        if link == "added":
+            iptv_backup.put(db, "movie", "p1", "1", {"provider": "p2", "id": "7", "extension": "mkv"})
+            iptv_backup.put(db, "series", "p1", "5", {"provider": "p2", "id": "70"})
+            iptv_backup.put_episodes(db, "p2", "70", [
+                {"season": 1, "episode": n, "id": f"7{n}", "extension": "mkv"} for n in (1, 2)])
+        else:
+            db.execute("INSERT INTO movies VALUES ('p2','7','Example','mkv')")
+            iptv_backup.put(db, "movie", "p2", "7", {"provider": "p1", "id": "1", "extension": "mp4"})
+            iptv_backup.put(db, "series", "p2", "70", {"provider": "p1", "id": "5"})
+            db.executemany("INSERT INTO episodes VALUES ('p2','70',?,'Episode',1,?,'mkv')",
+                           [("71", 1), ("72", 2)])
+    michael = wurlitzer_users.create("michael")
+    fields = {"provider_id": assigned} if assigned else {}
+    wurlitzer_users.set_fields(michael["id"], gateway_username="wz-michael", **fields,
+                               gateway_password_hash=xtream_config.hash_password("s3cret"))
+    with wurlitzer_users.use(michael), closing(iptv_vod._db()) as db, db:
+        db.execute("INSERT INTO movies VALUES ('p1','1','Example','mp4')")
+        db.execute("INSERT INTO episodes VALUES ('p1','5','52','Episode',1,2,'mp4')")
+    item = {"movie": {"_provider": "p1", "_item_id": "1", "stream_id": 9, "container_extension": "mp4"},
+            "series": {"_provider": "p1", "_item_id": "52", "_series_id": "5", "id": "9",
+                       "container_extension": "mp4"}}[kind]
+    monkeypatch.setattr(xtream_gateway, "_vod_snapshot", lambda provider: (
+        [], [item] if kind == "movie" else [], [], [item] if kind == "series" else []))
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args):
+            return None
+
+    with pytest.raises(urllib.error.HTTPError) as error:
+        urllib.request.build_opener(NoRedirect).open(
+            f"{server}/{kind}/wz-michael/s3cret/9.mp4", timeout=10)
+    assert error.value.code == 302 and error.value.headers["Location"] == location
 
 
 class _Jellyfin(BaseHTTPRequestHandler):

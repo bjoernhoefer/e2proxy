@@ -408,6 +408,12 @@ def check_xtream_gateway():
         provider["url"] = "https://second.invalid"
         response = call(f"/live/gateway/gateway-test/{live['stream_id']}.ts")
         assert response.headers["Location"].startswith("https://second.invalid/live/")
+        request = Request("POST", "/api/xtream/settings", {}, {"delivery": "vod_redirect"}, "127.0.0.1")
+        assert xtream_config.save_settings_api(request)["ok"]
+        response = call(f"/movie/gateway/gateway-test/{movie['stream_id']}.mp4")
+        assert response.headers["Location"].startswith("https://second.invalid/movie/")
+        response = call(f"/live/gateway/gateway-test/{live['stream_id']}.ts")
+        assert response.headers["Location"].startswith("/stream?"), "live TV left the pool"
         assert call("/xmltv.php?username=gateway&password=gateway-test").status == 200
         assert call("/live/gateway/wrong/1.ts").status == 401
 

@@ -306,6 +306,22 @@ or with `iptv_relay` = `off`, a node behaves exactly like v9.7 (standalone-safe)
   node's `/stream?ref=iptv:…&profile=jellyfin` (shared hub, limit), selected movies/episodes are
   streamed through this node (single Range passthrough, no credentials in responses). Use `proxy` on
   the central IPTV node so Jellyfin's connections are counted, too.
+- **Movies and series direct** (`delivery` = `vod_redirect`, 12.1, opt-in): for setups where every
+  account has enough connections of its own, e.g. one provider per user. Starting a movie or episode
+  answers with the address and credentials of its provider; Jellyfin then plays from there and no
+  video passes e2proxy. Live TV stays on this node (shared hubs, limits, failover).
+  - **No broker:** the title's own provider is used, never the next free one. A backup connection
+    is ignored, also for titles on a traffic route. A [personal user](#personal-lists-per-user-120)
+    with an assigned provider plays from there when a backup connection links the title to it
+    (in either direction), otherwise from the title's provider.
+  - **Still through e2proxy:** titles of a provider with a traffic route, because a redirect would
+    bypass the exit site.
+  - **Not available for direct titles:** connection limit, stream list/stop and usage statistics.
+    e2proxy does not see these connections, so live TV, previews and size checks on the same account
+    can still collide with them. Jellyfin sees the provider credentials.
+  - e2proxy must be reachable when playback starts or seeks; selection, stable IDs and access
+    renewals keep working. All synchronized IPTV nodes need 12.1: older ones reject the setting.
+    Before going back to an older version choose another delivery, otherwise its gateway stays off.
 - **Metrics:** `GET /api/iptv/connections` (private client or peer token) – per provider: limit,
   active connections with kind/channel/name/start/duration and consumers (node, client, app),
   counters `opened` / `rejected_limit` / `provider_errors` (in memory, reset on restart) and the
@@ -475,7 +491,7 @@ can share an upstream and try another allowed provider before answering.
 It uses bounded existing buffers, not an additional transcoder. Proxy is
 recommended for controlled Jellyfin failover; existing delivery defaults are
 not silently changed. SAT always uses e2proxy/a SAT peer in either mode.
-VOD delivery and selection behavior are unchanged.
+`vod_redirect` combines both: movies and series direct, live TV as with `proxy`.
 
 Explicit logo and EPG choices belong to the logical channel, independent of
 the currently playing source. EPG can keep the existing automatic priority or
@@ -607,7 +623,9 @@ have the same size, otherwise the player has to start again. If both refuse, the
 reported. Limits:
 
 - Movies and series with a backup always flow through this node, even if the Xtream gateway is set to direct
-  redirects, because a redirected player could not change over. This costs the node's bandwidth.
+  redirects, because a redirected player could not change over. This costs the node's bandwidth. Exception: delivery
+  `vod_redirect` never
+  changes over: it plays from the title's provider, or for a personal user from the assigned one.
 - Plex (`/iptv/plexfs/`) uses the backup only when its file has the known size of the main file.
 - A connection used by another device outside e2proxy is noticed only when the provider refuses.
 - Movies and series show their backup in the selection list and can drop it there. Backups are synchronized;
@@ -1312,7 +1330,7 @@ series). Values recorded before v9.11 are kept and count as SAT. How it is measu
   player that buffers a whole file quickly is undercounted, a longer media analysis by Plex or
   Jellyfin counts as watching.
 - With gateway delivery `redirect` (default) players fetch directly from the provider; e2proxy
-  sees none of it. The report shows a hint, `proxy` makes this usage measurable.
+  sees none of it (`vod_redirect`: none of the movies and series). The report shows a hint, `proxy` makes this usage measurable.
 - Statistics are local to each node. IPTV relayed through an `iptv` node counts on both nodes – do
   not add them up. The `iptv` node counts a relayed channel once, however many viewers share it
   (the client that opened it decides whether it counts as a recording), and does not see live
